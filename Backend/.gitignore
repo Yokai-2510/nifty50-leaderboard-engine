@@ -1,0 +1,63 @@
+# ===========================================
+# Vijay Trading Setup - .gitignore
+# ===========================================
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Data
+data/
+snapshots/
+*.csv
+*.json.gz
+*.xlsx
+
+# Credentials (CRITICAL - never commit these)
+*_credentials.json
+source/credentials.json
+source/telegram_credentials.json
+source/gsheets_credentials.json
+access_token.json
+*.pem
+*.key
+GUI/app_config.enc
+GUI/gui_preferences.json
+
+# Logs
+*.log
+logs/
+
+# Tests & Coverage
+tests/
+.pytest_cache/
+.coverage
+htmlcov/
+test_results/
+
+# Notes & Personal Files
+notes.txt
+notes/
+TODO.txt
+*.md.bak
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.obsidian/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

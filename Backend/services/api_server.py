@@ -1,0 +1,496 @@
+"""
+api_server — FastAPI REST server for GUI / frontend integration.
+
+Starts EARLY in main.py (step 3, right after config loads) so the
+frontend can connect even while the rest of the backend is still
+initialising (auth, instruments, websocket, etc.).
+
+All lock access is wrapped in try/except so endpoints work even
+during early startup when state is sparse.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict
+
+ROOT = Path(__file__).parent.parent
+
+_state_ref: Dict[str, Any] = {}
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+def start_api_server(state: Dict[str, Any]) -> bool:
+    cfg = state.get("config", {}).get("api_server", {})
+    if not cfg.get("enabled", False):
+        print("[API] Disabled")
+        return False
+
+    _state_ref.update(state)
+
+    host = cfg.get("host", "0.0.0.0")
+    port = cfg.get("port", 8080)
+
+    threading.Thread(
+        target=_run_server, name="APIServer",
+        args=(host, port), daemon=True,
+    ).start()
+
+    print(f"[API] Started on {host}:{port} "
+          f"| instance={cfg.get('instance_id', 'local')}")
+    return True
+
+
+def _run_server(host: str, port: int) -> None:
+    try:
+        import uvicorn
+        uvicorn.run(_build_app(), host=host, port=port, log_level="error")
+    except ImportError:
+        print("[API] uvicorn/fastapi not installed — API server disabled")
+    except Exception as e:
+        print(f"[API] Server error: {e}")
+
+
+# ---------------------------------------------------------------------------
+# FastAPI app factory
+# ---------------------------------------------------------------------------
+
+def _build_app():
+    from fastapi import FastAPI, HTTPException
+    from fastapi.middleware.cors import CORSMiddleware
+
+    cfg         = _state_ref.get("config", {}).get("api_server", {})
+    instance_id = cfg.get("instance_id", "local")
+
+    app = FastAPI(title="Rank Momentum API", version="2.0", docs_url="/docs")
+    cors_origins = cfg.get("cors_origins", ["*"])
+    if not cors_origins:
+        cors_origins = ["*"]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins, allow_methods=["*"], allow_headers=["*"],
+    )
+
+    # ── Auth ──────────────────────────────────────────────────────────────
+
+    @app.post("/auth/login")
+    def auth_login(body: dict):
+        gui_auth = _state_ref.get("config", {}).get("gui_auth", {})
+        stored_user = gui_auth.get("username", "admin")
+        stored_pass = gui_auth.get("password", "trading123")
+
+        if (body.get("username") == stored_user
+                and body.get("password") == stored_pass):
+            return {"ok": True, "message": "Authenticated"}
+        raise HTTPException(401, "Invalid credentials")
+
+    # ── Health ────────────────────────────────────────────────────────────
+
+    @app.get("/health")
+    def health():
+        return {
+            "status":      "ok",
+            "is_running":  _state_ref.get("system", {}).get("is_running", False),
+            "instance_id": instance_id,
+            "timestamp":   datetime.now().isoformat(),
+        }
+
+    # ── Status ────────────────────────────────────────────────────────────
+
+    @app.get("/status")
+    def status():
+        state  = _state_ref
+        system = state.get("system", {})
+
+        # Positions + PnL (safe for early startup)
+        active_cnt = closed_cnt = 0
+        pnl = {}
+        try:
+            with state["locks"]["positions"]:
+                all_pos    = state["positions"]["positions"]
+                active_cnt = sum(1 for p in all_pos
+                                 if p.get("position_details", {}).get("status") == "ACTIVE")
+                closed_cnt = sum(1 for p in all_pos
+                                 if p.get("position_details", {}).get("status") == "CLOSED")
+                pnl = dict(state["positions"]["pnl"])
+        except (KeyError, TypeError):
+            pass
+
+        # Capital (safe for early startup)
+        capital = {}
+        paper_capital = {}
+        try:
+            with state["locks"]["capital"]:
+                eq = state["capital"].get("equity", {})
+                capital = {
+                    "available_margin": eq.get("available_margin", 0),
+                    "used_margin":      eq.get("used_margin", 0),
+                    "payin_amount":     eq.get("payin_amount", 0),
+                    "notional_cash":    eq.get("notional_cash", 0),
+                    "last_updated":     state["capital"].get("last_updated", 0),
+                }
+                pc = state["capital"].get("paper", {})
+                paper_capital = {
+                    "starting_capital": pc.get("starting_capital", 0),
+                    "current_capital":  pc.get("current_capital",  0),
+                    "total_pnl":        pc.get("total_pnl",        0),
+                    "total_charges":    pc.get("total_charges",    0),
+                    "total_pnl_net":    pc.get("total_pnl_net",    0),
+                    "trades_count":     pc.get("trades_count",     0),
+                    "wins":             pc.get("wins",             0),
+                    "losses":           pc.get("losses",           0),
+                }
+        except (KeyError, TypeError):
+            pass
+
+        # Signals / trades metrics (safe for early startup)
+        metrics = {}
+        try:
+            with state["locks"]["signals"]:
+                sig_stats = state["signals"]["stats"]
+                metrics = {
+                    "total_signals_generated": sig_stats.get("total_generated", 0),
+                    "total_signals_rejected":  sig_stats.get("total_rejected",  0),
+                    # total_trades_executed ≈ number of closed positions
+                    "total_trades_executed":   closed_cnt,
+                }
+        except (KeyError, TypeError):
+            pass
+
+        return {
+            "is_running":       system.get("is_running", False),
+            "trading_active":   system.get("trading_active", True),
+            "session_date":     system.get("session_date", ""),
+            "market_status":    system.get("market_status", "CLOSED"),
+            "mode":             state.get("config", {}).get("strategy", {})
+                                     .get("trading_mode", {}).get("mode", "paper"),
+            "instance_id":      instance_id,
+            "heartbeats":       dict(system.get("heartbeats", {})),
+            "active_positions": active_cnt,
+            "closed_positions": closed_cnt,
+            "pnl":              pnl,
+            "capital":          capital,
+            "paper_capital":    paper_capital,
+            "metrics":          metrics,
+            "last_updated":     datetime.now().isoformat(),
+        }
+
+    # ── Positions ─────────────────────────────────────────────────────────
+
+    @app.get("/positions")
+    def positions(status_filter: str = "all"):
+        try:
+            with _state_ref["locks"]["positions"]:
+                all_pos = list(_state_ref["positions"]["positions"])
+        except (KeyError, TypeError):
+            all_pos = []
+
+        if status_filter != "all":
+            all_pos = [p for p in all_pos
+                       if p.get("position_details", {}).get("status", "").upper()
+                       == status_filter.upper()]
+        return {"positions": all_pos, "count": len(all_pos)}
+
+    # ── Config file R/W ───────────────────────────────────────────────────
+
+    _CFG_MAP = {
+        "strategy":    ROOT / "source" / "strategy_configs.json",
+        "system":      ROOT / "source" / "system_configs.json",
+        "credentials": ROOT / "source" / "credentials.json",
+    }
+
+    @app.get("/config/file/{name}")
+    def get_config_file(name: str):
+        path = _CFG_MAP.get(name)
+        if path is None:
+            raise HTTPException(404, f"Unknown config: {name}")
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise HTTPException(404, f"Not found: {path.name}")
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.post("/config/file/{name}")
+    def save_config_file(name: str, body: dict):
+        """Write config → update SSOT first, then JSON file."""
+        path = _CFG_MAP.get(name)
+        if path is None:
+            raise HTTPException(404, f"Unknown config: {name}")
+        try:
+            # 1. SSOT update
+            state = _state_ref
+            if state.get("config"):
+                try:
+                    with state["locks"]["config"]:
+                        if name == "strategy":
+                            state["config"].setdefault("strategy", {}).update(body)
+                        elif name == "system":
+                            _apply_system_to_ssot(state, body)
+                except Exception:
+                    pass
+
+            # 2. Disk write
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(body, indent=2), encoding="utf-8")
+            return {"ok": True, "file": path.name}
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.patch("/config/live/{name}")
+    def patch_config_live(name: str, body: dict):
+        """Update a single dot-path key → SSOT first, then JSON file.
+        Body: {"key_path": "exit_conditions.stop_loss.percentage", "value": -8.0}
+        """
+        path = _CFG_MAP.get(name)
+        if path is None:
+            raise HTTPException(404, f"Unknown config: {name}")
+
+        key_path = body.get("key_path", "")
+        value    = body.get("value")
+        if not key_path:
+            raise HTTPException(400, "key_path required")
+
+        state = _state_ref
+
+        # 1. Strategy: fast single-key SSOT update (strategy dict is fully nested)
+        if name == "strategy" and state.get("config"):
+            try:
+                with state["locks"]["config"]:
+                    _set_nested(state["config"].get("strategy", {}), key_path, value)
+            except Exception:
+                pass
+
+        # 2. Disk update (read → patch → write)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            _set_nested(data, key_path, value)
+            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except Exception as e:
+            raise HTTPException(500, f"Disk write failed: {e}")
+
+        # 3. System: reload full SSOT from patched JSON (fixes categorical→flat mismatch)
+        if name == "system" and state.get("config"):
+            try:
+                from utils.config_loader import apply_system_config_to_ssot
+                with state["locks"]["config"]:
+                    apply_system_config_to_ssot(state, data)
+            except Exception:
+                pass
+
+        return {"ok": True, "key_path": key_path}
+
+    # ── Credential testing ────────────────────────────────────────────────
+
+    @app.post("/test/credentials")
+    def test_credentials(body: dict):
+        """
+        Test Upstox API key by hitting the profile endpoint.
+        Body: {api_key: str}   — only api_key is used for this check.
+        Returns: {ok: true, profile_name} or {ok: false, error}
+        Does NOT save credentials.
+        """
+        import urllib.request as _ureq
+        import json as _json
+
+        api_key = (body.get("api_key") or "").strip()
+        if not api_key:
+            return {"ok": False, "error": "api_key is required"}
+
+        try:
+            req = _ureq.Request(
+                "https://api.upstox.com/v2/user/profile",
+                headers={"Authorization": f"Bearer {api_key}",
+                         "Accept":        "application/json"},
+                method="GET"
+            )
+            with _ureq.urlopen(req, timeout=5) as resp:
+                data  = _json.loads(resp.read())
+                udata = data.get("data", {})
+                name  = (udata.get("name") or udata.get("user_name") or "Verified")
+                return {"ok": True, "profile_name": name}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # ── Connectivity tests ────────────────────────────────────────────────
+
+    @app.get("/test/connectivity")
+    def test_connectivity():
+        """Test Upstox API, Google Sheets, and backend state in one call."""
+        results = {"backend": False, "upstox": False, "google_sheets": False}
+
+        # Backend state
+        try:
+            results["backend"] = bool(
+                _state_ref.get("config") and _state_ref.get("system"))
+        except Exception:
+            pass
+
+        # Upstox API
+        try:
+            headers = _state_ref.get("config", {}).get("headers")
+            if headers:
+                from brokers.upstox.capital import get_capital
+                cap = get_capital(headers, timeout=5)
+                results["upstox"] = cap is not None
+        except Exception:
+            pass
+
+        # Google Sheets
+        try:
+            gs_cfg   = _state_ref.get("config", {}).get("google_sheets", {})
+            gs_creds = _state_ref.get("config", {}).get("credentials", {}).get("gsheets", {})
+            if gs_cfg.get("enabled") and gs_creds:
+                from google.oauth2.service_account import Credentials
+                Credentials.from_service_account_info(
+                    gs_creds,
+                    scopes=["https://www.googleapis.com/auth/spreadsheets"])
+                results["google_sheets"] = True
+        except Exception:
+            pass
+
+        return results
+
+    # ── Control ───────────────────────────────────────────────────────────
+
+    @app.post("/control/start")
+    def control_start():
+        _state_ref.get("system", {})["trading_active"] = True
+        return {"ok": True, "message": "Trading resumed"}
+
+    @app.post("/control/stop")
+    def control_stop():
+        _state_ref.get("system", {})["trading_active"] = False
+        return {"ok": True, "message": "Trading paused"}
+
+    @app.post("/control/shutdown")
+    def control_shutdown():
+        _state_ref.get("system", {})["is_running"] = False
+        return {"ok": True, "message": "Shutdown initiated"}
+
+    @app.post("/control/restart")
+    def control_restart():
+        try:
+            from run_loop import run_loop_state
+            run_loop_state["restart_requested"] = True
+        except ImportError:
+            pass
+        _state_ref.get("system", {})["is_running"] = False
+        return {"ok": True, "message": "Restart initiated"}
+
+    @app.post("/control/exit_position/{position_id}")
+    def control_exit_position(position_id: str):
+        """Set exit trigger on a single position by ID. The monitor loop executes the exit."""
+        try:
+            with _state_ref["locks"]["positions"]:
+                all_pos = _state_ref["positions"]["positions"]
+                for p in all_pos:
+                    if (p.get("position_details", {}).get("id") == position_id
+                            and p.get("position_details", {}).get("status") == "ACTIVE"):
+                        p["exit_details"]["trigger"] = "MANUAL"
+                        return {"ok": True, "message": f"Manual exit set for {position_id}"}
+            raise HTTPException(404, f"Active position not found: {position_id}")
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.post("/control/exit_positions")
+    def control_exit_positions():
+        try:
+            from utils.eod_exit import exit_all_positions_eod
+            exit_all_positions_eod(_state_ref)
+            return {"ok": True, "message": "Exit all triggered"}
+        except Exception as e:
+            return {"ok": False, "message": str(e)}
+
+    # ── Logs ──────────────────────────────────────────────────────────────
+
+    @app.get("/logs/files")
+    def list_log_files():
+        data_dir = ROOT / "data"
+        if not data_dir.exists():
+            return []
+        today = datetime.now().strftime("%Y-%m-%d")
+        today_dir = data_dir / today
+        # Only list today's log files; fall back to all if today dir missing
+        search_root = today_dir if today_dir.exists() else data_dir
+        files = sorted(search_root.rglob("*.log"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+        result = []
+        for fp in files[:20]:
+            try:
+                size = fp.stat().st_size
+                result.append({
+                    "path":     str(fp.relative_to(ROOT)),
+                    "name":     fp.name,
+                    "folder":   fp.parent.name,
+                    "size":     size,
+                    "size_str": (f"{size / 1024:.1f} KB" if size < 1_048_576
+                                 else f"{size / 1_048_576:.1f} MB"),
+                    "mtime":    fp.stat().st_mtime,
+                })
+            except Exception:
+                continue
+        return result
+
+    @app.get("/logs/content")
+    def get_log_content(filepath: str, level: str = "ALL",
+                        search: str = "", tags: str = ""):
+        full = ROOT / filepath
+        try:
+            lines = full.read_text(encoding="utf-8", errors="replace").splitlines(True)
+        except Exception as e:
+            raise HTTPException(404, str(e))
+
+        tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
+        out = []
+        for line in lines:
+            if level != "ALL" and level not in line:
+                continue
+            if search and search.lower() not in line.lower():
+                continue
+            if tag_list and not any(t.lower() in line.lower() for t in tag_list):
+                continue
+            out.append(line)
+        return out
+
+    return app
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _set_nested(d: dict, key_path: str, value) -> None:
+    keys = key_path.split(".")
+    for k in keys[:-1]:
+        if not isinstance(d.get(k), dict):
+            d[k] = {}
+        d = d[k]
+    d[keys[-1]] = value
+
+
+def _apply_system_to_ssot(state: dict, sys_cfg: dict) -> None:
+    """Mirror relevant system_configs sections into the flat SSOT."""
+    try:
+        with state["locks"]["config"]:
+            cfg = state["config"]
+            for key in ("display", "google_sheets", "api_server", "gui_auth"):
+                if key in sys_cfg:
+                    cfg[key] = sys_cfg[key]
+            mkt = sys_cfg.get("market", {})
+            if mkt:
+                cfg["ignore_market_hours"] = mkt.get(
+                    "ignore_market_hours", cfg.get("ignore_market_hours", False))
+                if "timing" in mkt:
+                    cfg.setdefault("timing", {}).update(mkt["timing"])
+    except Exception:
+        pass

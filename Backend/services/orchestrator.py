@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+
+"""
+main — system entry point and startup orchestrator.
+
+Flow:
+  1.  Initialize SSOT state.
+  2.  Bootstrap console logger (INFO-only) to silence DEBUG during setup.
+  3.  _initialize_system: load configs → create dirs → configure log files → bind signals.
+  4.  Authenticate with Upstox (cached token or playwright 2FA).
+  5.  Fetch Nifty 50 symbol list and build instrument maps.
+  6.  Restore previous session positions/signals (if resume_on_restart=true).
+  7.  Start session (is_running=True, record start time).
+  8.  Start WebSocket service (IO + data-processor threads).
+  9.  Wait 3s for initial market data to flow.
+  10. Run system checkup (data, WS, config health checks + optional position close).
+  11. Start strategy, snapshot, background, and display services.
+  12. Block in keep-alive loop until is_running=False.
+  13. Graceful shutdown (wait for threads to drain, print runtime).
+"""
+
+import sys
+import time
+from pathlib import Path
+
+# ── Bootstrap: suppress DEBUG noise on console before logging is configured ──
+from loguru import logger
+# ─────────────────────────────────────────────────────────────────────────────\
+
+logger.configure(extra={"module": "SYS"})   # default module tag for all records
+logger.remove()                              # drop loguru's default DEBUG handler
+logger.add(sys.stderr, level="INFO",
+           format="<green>{time:HH:mm:ss}</green> | <level>{level:<7}</level> | {message}",
+           colorize=True)
+# ─────────────────────────────────────────────────────────────────────────────
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from utils.initialize_state               import initialize_state, start_session
+from utils.config_loader                  import load_configs
+from utils.setup_schema                   import setup_runtime_schema, clear_today_data
+from utils.logging_setup                  import setup_logging
+from utils.shutdown                       import register_signal_handlers, graceful_shutdown
+from utils.upstox_auth                    import authenticate_upstox
+from utils.session_restore                import restore_session
+from utils.system_checkup                 import run_system_checkup
+from utils.system_utils                   import run_startup_diagnostics
+from data_management.nifty_50_fetcher     import fetch_nifty_50
+from data_management.instruments_manager  import fetch_master_contract, build_instrument_maps
+from services.websocket_service           import start_websocket_service
+from services.strategy_service            import start_strategy_service
+from services.snapshot_service            import start_snapshot_service
+from services.background_service          import start_background_service
+from services.google_sheets_service       import start_google_sheets_service
+from services.api_server                  import start_api_server
+from utils.terminal_display               import start_display_service
+from utils.data_cleanup                   import cleanup_old_data
+from utils.market_calendar                import fetch_market_day_info
+
+
+# ---------------------------------------------------------------------------
+# System initialisation helper — groups the setup-only phase
+# ---------------------------------------------------------------------------
+
+def _initialize_system(state: dict) -> None:
+    load_configs(state)                # Load system_configs + strategy_configs + credentials
+    setup_runtime_schema(state)        # Create data/{date}/logs|snapshots|orders dirs
+    clear_today_data(state)            # Wipe logs/snapshots/session if clear_on_startup enabled
+    setup_logging(state)               # Switch console to module-aware format; open log files
+    register_signal_handlers(state)    # Bind SIGINT/SIGTERM → is_running=False
+
+
+# ---------------------------------------------------------------------------
+# Main entry point
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    print("=" * 60)
+    print("  RANK MOMENTUM — HFT v2")
+    print("=" * 60)
+
+    log   = logger.bind(module="MAIN")
+    state = initialize_state()         # Build SSOT dict with all sections and runtime locks
+
+    _initialize_system(state)          # Configs, dirs, log files, signal handlers
+
+    # Seed paper capital from config (must happen after load_configs).
+    starting = state["config"].get("paper_trading", {}).get("starting_capital", 500000.0)
+    with state["locks"]["capital"]:
+        state["capital"]["paper"]["starting_capital"] = float(starting)
+        state["capital"]["paper"]["current_capital"]  = float(starting)
+
+    start_api_server(state)            # Launch FastAPI + uvicorn EARLY so frontend can connect
+
+    authenticate_upstox(state)         # Load cached or perform fresh OAuth login
+    fetch_market_day_info(state)       # Check if today is a trading day (holiday/weekend guard)
+    fetch_nifty_50(state)              # Load Nifty 50 symbol list (cached CSV or fresh fetch)
+    fetch_master_contract(state)       # Download/cache NSE master contract (.json.gz)
+    build_instrument_maps(state)       # Map stocks + option strikes into market_data
+
+    restore_session(state)             # Reload past positions/signals if resume_on_restart=true
+    cleanup_old_data(state)            # Delete data folders older than retention_days
+
+    log.success("System initialized — auth, instruments, session ready")
+
+    start_session(state)               # Set is_running=True, record session_started_at
+
+    start_websocket_service(state)     # Launch WS-IO thread + data-processor thread
+
+    log.info("Waiting for initial market data...")
+    time.sleep(3)
+
+    run_system_checkup(state)          # Health checks + optional close_positions_on_startup
+    run_startup_diagnostics(state)     # One-shot prints (capital, positions, etc.) if enabled
+
+    start_strategy_service(state)      # Launch signal generator + position-worker threads
+    start_snapshot_service(state)      # Launch timed snapshot thread (leaderboard, EOD, etc.)
+    start_background_service(state)    # Launch capital-sync + hot-reload + status writer
+    start_google_sheets_service(state) # Launch Google Sheets sync (SSOT -> 9 tabs)
+    start_display_service(state)       # Launch live terminal dashboard (daemon thread)
+
+    log.success("READY — all services running  |  Ctrl+C to exit")
+
+    while state["system"]["is_running"]:
+        time.sleep(1)
+
+    graceful_shutdown(state)           # Wait for threads to drain, print session runtime
+
+
+if __name__ == "__main__":
+    main()

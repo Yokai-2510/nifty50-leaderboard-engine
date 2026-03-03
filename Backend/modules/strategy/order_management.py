@@ -1,0 +1,576 @@
+"""
+order_management — entry and exit order lifecycle for a single position.
+
+Handles all broker interactions for placing and confirming orders. Two explicit modes:
+  paper  — no broker calls; fill simulated instantly at limit price; charges simulated.
+  live   — real broker order placed; broker polled for fill confirmation.
+
+Functions:
+  place_entry_order  — builds position dict, places/simulates entry; appends to unified list.
+  place_exit_order   — places/simulates exit SELL; returns True on success.
+  confirm_entry      — polls broker until entry fill confirmed or times out (live only).
+  confirm_exit       — polls broker for exit fill; retries on rejection (live only).
+
+Mode detection:
+  mode = state["config"]["strategy"]["trading_mode"]["mode"]
+  paper: place_actual_orders=False
+  live:  place_actual_orders=True, require_broker_confirmation=True
+
+Notes:
+  - All position key paths use categorical schema (position_details, instrument_details, etc.).
+  - Entry limit = ask + slippage_buffer_pct → fills as fast as a market order.
+  - Exit limit  = bid - slippage_buffer_pct → competitive, near-instant sell.
+  - Rate limiting checked before every live order via brokers.upstox.rate_limiter.
+  - Paper charges are simulated via strategy_utils.calculate_paper_charges.
+"""
+
+import time
+from datetime import datetime
+from typing import Optional
+
+from loguru import logger as _logger
+
+from brokers.upstox.orders       import place_order, get_order_status, save_api_log
+from brokers.upstox.rate_limiter import check_rate_limit
+from strategy.strategy_utils     import (
+    calculate_entry_limit_price,
+    calculate_exit_limit_price,
+    calculate_paper_charges,
+    epoch_to_ist,
+)
+
+_log = _logger.bind(module="POSITION_WORKER")
+
+
+# ---------------------------------------------------------------------------
+# Entry
+# ---------------------------------------------------------------------------
+
+def place_entry_order(state: dict, signal: dict, worker_id: int) -> Optional[dict]:
+    """
+    Places the entry order (or simulates it in paper mode).
+    Builds the position dict, executes order logic, appends to unified positions list.
+    Returns the populated position dict on success, None on failure.
+    """
+    positions_cfg    = state["config"]["strategy"]["positions"]
+    order_cfg        = state["config"]["strategy"]["instrument_selection"]["order_placement"]
+    trading_mode_cfg = state["config"]["strategy"]["trading_mode"]
+    api_cfg          = state["config"]["api"]
+    headers          = state["config"]["headers"]
+
+    mode             = trading_mode_cfg.get("mode", "paper")
+    place_orders     = trading_mode_cfg.get("place_actual_orders", False)
+    confirm_required = trading_mode_cfg.get("require_broker_confirmation", False)
+
+    # Rate limit check before any live order
+    if place_orders:
+        with state["locks"]["positions"]:
+            if not check_rate_limit(state["positions"]["api_state"], api_cfg, "order"):
+                _log.warning(f"WORKER-{worker_id} rate limit — skip entry {signal['symbol']}")
+                return None
+
+    # Snapshot live option data
+    with state["locks"]["market_data"]:
+        try:
+            option = (state["market_data"]["options"]
+                      [signal["symbol"]]
+                      [signal["option_type"]]
+                      [signal["strike"]])
+        except (KeyError, TypeError):
+            _log.warning(f"WORKER-{worker_id} {signal['symbol']} option data missing at entry")
+            return None
+
+        current_ltp       = option.get("ltpc", {}).get("ltp", 0.0)
+        entry_limit_price = calculate_entry_limit_price(order_cfg, option)
+        spot_price        = state["market_data"]["stocks"].get(signal["symbol"], {}).get("ltp", 0.0)
+
+    if current_ltp <= 0:
+        return None
+
+    position    = _create_position(signal, option, entry_limit_price, current_ltp,
+                                   spot_price, positions_cfg, mode, worker_id)
+    lat         = position["advanced_details"]["latency"]
+    order_start = time.time()
+    lat["order_place_start_epoch"] = order_start
+    lat["order_place_start_ist"]   = epoch_to_ist(order_start)
+
+    # ── Paper mode ────────────────────────────────────────────────────────────
+    if not place_orders:
+        order_end = time.time()
+        lat["order_place_end_epoch"] = order_end
+        lat["order_place_end_ist"]   = epoch_to_ist(order_end)
+        lat["order_api_ms"]          = 0.0
+        lat["signal_to_order_ms"]    = (order_start - signal["timestamp"]) * 1000
+        position["advanced_details"]["entry_api_response"] = {}
+        _mark_entry_filled(position, entry_limit_price, signal)
+        _apply_paper_charges(position)
+        _add_to_positions(state, position)
+        _log_entry(position, mode)
+        return position
+
+    # ── Live mode ─────────────────────────────────────────────────────────────
+    instr = position["instrument_details"]
+    order_result = place_order(
+        api_cfg          = api_cfg,
+        order_cfg        = order_cfg,
+        headers          = headers,
+        api_state        = state["positions"]["api_state"],
+        instrument_token = instr["instrument_token"],
+        quantity         = instr["quantity"],
+        price            = entry_limit_price,
+        transaction_type = "BUY",
+        tag              = position["position_details"]["id"]
+    )
+
+    order_end = time.time()
+    lat["order_place_end_epoch"] = order_end
+    lat["order_place_end_ist"]   = epoch_to_ist(order_end)
+    lat["order_api_ms"]          = (order_end - order_start) * 1000
+    lat["signal_to_order_ms"]    = (order_start - signal["timestamp"]) * 1000
+    position["advanced_details"]["entry_api_response"] = order_result["response"]
+
+    save_api_log(
+        api_cfg.get("api_logs_path", state["config"]["paths"]["api_logs"]),
+        "order_place_entry", order_result["response"],
+        position["position_details"]["id"]
+    )
+
+    if not order_result["success"]:
+        _log.error(f"ENTRY FAILED {signal['symbol']}: {order_result['error']}")
+        position["position_details"]["status"] = "FAILED"
+        _add_to_positions(state, position)
+        with state["locks"]["positions"]:
+            state["positions"]["stats"]["total_entries_rejected"] += 1
+        return None
+
+    position["entry_details"]["order_id"]     = order_result["order_id"]
+    position["entry_details"]["order_placed"] = True
+
+    # Live mode: poll for fill confirmation
+    confirmed = confirm_entry(state, position, positions_cfg, api_cfg, headers, worker_id)
+    if not confirmed:
+        return None
+
+    _add_to_positions(state, position)
+    _log_entry(position, mode)
+    return position
+
+
+def confirm_entry(
+    state:         dict,
+    position:      dict,
+    positions_cfg: dict,
+    api_cfg:       dict,
+    headers:       dict,
+    worker_id:     int
+) -> bool:
+    # Polls the broker until the entry order is confirmed filled or times out.
+    timeout  = positions_cfg.get("confirmation_timeout_seconds", 3)
+    deadline = time.time() + timeout
+    lat      = position["advanced_details"]["latency"]
+
+    while time.time() < deadline:
+        status = get_order_status(api_cfg, headers, state["positions"]["api_state"],
+                                  position["entry_details"]["order_id"])
+        if status["success"]:
+            data = status.get("data", {})
+            if data.get("status") == "complete":
+                fill_epoch = time.time()
+                position["entry_details"]["status"]          = "FILLED"
+                position["entry_details"]["filled_price"]    = data.get("average_price",
+                                                               position["entry_details"]["order_price"])
+                position["entry_details"]["filled_quantity"] = data.get("filled_quantity", 0)
+                position["entry_details"]["fill_time_epoch"] = fill_epoch
+                position["entry_details"]["fill_time_ist"]  = epoch_to_ist(fill_epoch)
+                position["position_details"]["status"]       = "ACTIVE"
+                position["exit_details"]["broker_confirmed"] = True
+
+                lat["entry_fill_epoch"]  = fill_epoch
+                lat["entry_fill_ist"]    = epoch_to_ist(fill_epoch)
+                lat["signal_to_fill_ms"] = (fill_epoch - lat["signal_create_epoch"]) * 1000
+
+                # Initialize OHLC open at entry fill
+                stats = position["position_stats"]
+                stats["holding_ohlc"]["open"]             = position["entry_details"]["filled_price"]
+                stats["holding_ohlc"]["open_time_epoch"]  = fill_epoch
+                stats["holding_ohlc"]["open_time_ist"]    = epoch_to_ist(fill_epoch)
+                return True
+
+            if data.get("status") == "rejected":
+                _log.warning(f"ENTRY REJECTED by broker: {position['instrument_details']['symbol']}")
+                position["position_details"]["status"]      = "FAILED"
+                position["entry_details"]["status"]         = "REJECTED"
+                position["entry_details"]["rejection_reason"] = data.get("status_message", "BROKER_REJECT")
+                _add_to_positions(state, position)
+                with state["locks"]["positions"]:
+                    state["positions"]["stats"]["total_entries_rejected"] += 1
+                return False
+
+        position["entry_details"]["confirmation_attempts"] += 1
+        time.sleep(0.05)
+
+    _log.warning(f"ENTRY TIMEOUT: {position['instrument_details']['symbol']}")
+    position["position_details"]["status"]        = "FAILED"
+    position["entry_details"]["status"]           = "TIMEOUT"
+    position["entry_details"]["confirmation_timeout"] = True
+    _add_to_positions(state, position)
+    with state["locks"]["positions"]:
+        state["positions"]["stats"]["total_entries_rejected"] += 1
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Exit
+# ---------------------------------------------------------------------------
+
+def place_exit_order(state: dict, position: dict, worker_id: int) -> bool:
+    """
+    Places the exit order (or simulates it in paper mode).
+    Returns True when the exit is filled (or simulated).
+    """
+    order_cfg        = state["config"]["strategy"]["instrument_selection"]["order_placement"]
+    trading_mode_cfg = state["config"]["strategy"]["trading_mode"]
+    api_cfg          = state["config"]["api"]
+    headers          = state["config"]["headers"]
+    trigger          = position["exit_details"]["trigger"]
+
+    place_orders     = trading_mode_cfg.get("place_actual_orders", False)
+    confirm_required = trading_mode_cfg.get("require_broker_confirmation", False)
+
+    # Snapshot live bid price for exit
+    instr = position["instrument_details"]
+    with state["locks"]["market_data"]:
+        try:
+            option      = (state["market_data"]["options"]
+                           [instr["symbol"]]
+                           [instr["option_type"]]
+                           [instr["strike"]])
+            order_price = calculate_exit_limit_price(order_cfg, option)
+        except (KeyError, TypeError):
+            order_price = position["position_stats"]["current_ltp"]
+
+    position["exit_details"]["order_type"]  = "LIMIT"
+    position["exit_details"]["order_price"] = order_price
+
+    trigger_codes = {
+        "STOP_LOSS": "SL", "TARGET": "TG", "TRAILING_SL": "TS",
+        "TIME_EXIT": "TE", "EOD_SQUAREOFF": "EOD", "MANUAL": "MAN"
+    }
+    exit_tag   = f"{position['position_details']['id']}_{trigger_codes.get(trigger, 'EXIT')}"
+    lat        = position["advanced_details"]["latency"]
+    exit_start = time.time()
+    lat["exit_order_place_start_epoch"] = exit_start
+    lat["exit_order_place_start_ist"]   = epoch_to_ist(exit_start)
+    lat["trigger_to_exit_order_ms"]     = (exit_start - lat["exit_trigger_epoch"]) * 1000
+
+    # ── Paper mode ────────────────────────────────────────────────────────────
+    if not place_orders:
+        exit_end = time.time()
+        lat["exit_order_place_end_epoch"] = exit_end
+        lat["exit_order_place_end_ist"]   = epoch_to_ist(exit_end)
+        lat["exit_order_api_ms"]          = 0.0
+        position["exit_details"]["order_time_epoch"]    = exit_end
+        position["exit_details"]["order_time_ist"]      = epoch_to_ist(exit_end)
+        position["exit_details"]["order_placed"]        = True
+        position["advanced_details"]["exit_api_response"] = {}
+        _mark_exit_filled(position, order_price)
+        _finalize_paper_charges(position)
+        _log_exit(position, lat)
+        return True
+
+    # ── Live mode ─────────────────────────────────────────────────────────────
+    order_result = place_order(
+        api_cfg          = api_cfg,
+        order_cfg        = order_cfg,
+        headers          = headers,
+        api_state        = state["positions"]["api_state"],
+        instrument_token = instr["instrument_token"],
+        quantity         = instr["quantity"],
+        price            = order_price,
+        transaction_type = "SELL",
+        tag              = exit_tag
+    )
+
+    exit_end = time.time()
+    lat["exit_order_place_end_epoch"] = exit_end
+    lat["exit_order_place_end_ist"]   = epoch_to_ist(exit_end)
+    lat["exit_order_api_ms"]          = (exit_end - exit_start) * 1000
+    position["exit_details"]["order_time_epoch"]      = exit_end
+    position["exit_details"]["order_time_ist"]        = epoch_to_ist(exit_end)
+    position["exit_details"]["order_placed"]          = True
+    position["advanced_details"]["exit_api_response"] = order_result["response"]
+
+    save_api_log(
+        api_cfg.get("api_logs_path", state["config"]["paths"]["api_logs"]),
+        "order_place_exit", order_result["response"],
+        position["position_details"]["id"]
+    )
+
+    if not order_result["success"]:
+        _log.error(f"EXIT FAILED {instr['symbol']}: {order_result['error']}")
+        with state["locks"]["positions"]:
+            state["positions"]["stats"]["total_exits_failed"] += 1
+        return False
+
+    position["exit_details"]["order_id"] = order_result["order_id"]
+    positions_cfg = state["config"]["strategy"]["positions"]
+
+    confirmed = confirm_exit(state, position, positions_cfg, api_cfg, headers, worker_id)
+    if not confirmed:
+        return False
+
+    _log_exit(position, lat)
+    return True
+
+
+def confirm_exit(
+    state:         dict,
+    position:      dict,
+    positions_cfg: dict,
+    api_cfg:       dict,
+    headers:       dict,
+    worker_id:     int
+) -> bool:
+    # Polls broker for exit fill. Retries with a fresh exit order on timeout/rejection.
+    timeout     = positions_cfg.get("exit_timeout_seconds", 30)
+    max_retries = positions_cfg.get("exit_retry_attempts", 3)
+    deadline    = time.time() + timeout
+    attempts    = 0
+    lat         = position["advanced_details"]["latency"]
+
+    while time.time() < deadline and attempts <= max_retries:
+        status = get_order_status(api_cfg, headers, state["positions"]["api_state"],
+                                  position["exit_details"]["order_id"])
+        if status["success"]:
+            data = status.get("data", {})
+            if data.get("status") == "complete":
+                fill_epoch = time.time()
+                position["exit_details"]["status"]          = "FILLED"
+                position["exit_details"]["filled_price"]    = data.get("average_price",
+                                                             position["exit_details"]["order_price"])
+                position["exit_details"]["filled_quantity"] = data.get("filled_quantity", 0)
+                position["exit_details"]["fill_time_epoch"] = fill_epoch
+                position["exit_details"]["fill_time_ist"]  = epoch_to_ist(fill_epoch)
+                position["exit_details"]["broker_confirmed"] = True
+
+                lat["exit_fill_epoch"]          = fill_epoch
+                lat["exit_fill_ist"]            = epoch_to_ist(fill_epoch)
+                lat["trigger_to_exit_fill_ms"]  = (fill_epoch - lat["exit_trigger_epoch"]) * 1000
+                return True
+
+            if data.get("status") == "rejected":
+                attempts += 1
+                position["exit_details"]["retry_count"] = attempts
+                _log.warning(f"EXIT REJECTED {position['instrument_details']['symbol']} — retry {attempts}")
+                if attempts <= max_retries:
+                    place_exit_order(state, position, worker_id)
+                continue
+
+        position["exit_details"]["confirmation_attempts"] += 1
+        time.sleep(0.1)
+
+    _log.warning(f"EXIT TIMEOUT {position['instrument_details']['symbol']} after {attempts} tries")
+    position["exit_details"]["status"]              = "TIMEOUT"
+    position["exit_details"]["confirmation_timeout"] = True
+    with state["locks"]["positions"]:
+        state["positions"]["stats"]["total_exits_failed"] += 1
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Position construction
+# ---------------------------------------------------------------------------
+
+def _create_position(
+    signal:            dict,
+    option:            dict,
+    entry_limit_price: float,
+    current_ltp:       float,
+    spot_price:        float,
+    positions_cfg:     dict,
+    mode:              str,
+    worker_id:         int
+) -> dict:
+    # Builds the full position dict from the signal and live option data.
+    from utils.initialize_state import create_position_template
+
+    position = create_position_template()
+    now      = time.time()
+    lots     = positions_cfg["position_size_lots"]
+    lot_size = signal["lot_size"]
+    quantity = lots * lot_size
+    pos_id   = f"POS_{int(now * 1000)}_{signal['symbol']}"
+
+    # position_details
+    pd = position["position_details"]
+    pd["id"]               = pos_id
+    pd["signal_id"]        = signal["signal_id"]
+    pd["mode"]             = mode
+    pd["status"]           = "ACTIVE"
+    pd["category"]         = signal.get("category", "")
+    pd["direction"]        = signal.get("direction", "")
+    pd["worker_id"]        = worker_id
+    pd["created_at_epoch"] = now
+    pd["created_at_ist"]   = epoch_to_ist(now)
+
+    # instrument_details
+    instr = position["instrument_details"]
+    instr["symbol"]           = signal["symbol"]
+    instr["option_type"]      = signal["option_type"]
+    instr["strike"]           = signal["strike"]
+    instr["instrument_token"] = signal["instrument_token"]
+    instr["instrument_key"]   = signal.get("instrument_key", "")
+    instr["trading_symbol"]   = signal.get("trading_symbol", "")
+    instr["lot_size"]         = lot_size
+    instr["lots"]             = lots
+    instr["quantity"]         = quantity
+
+    # entry_details — signal context
+    ed = position["entry_details"]
+    ed["signal_price"]      = signal["entry_price"]
+    ed["signal_time_epoch"] = signal["timestamp"]
+    ed["signal_time_ist"]   = signal["timestamp_ist"]
+    ed["spot_price"]        = spot_price
+    ed["order_type"]        = "LIMIT"
+    ed["order_price"]       = entry_limit_price
+    ed["order_time_epoch"]  = now
+    ed["order_time_ist"]    = epoch_to_ist(now)
+
+    # position_stats — initial price tracking
+    stats = position["position_stats"]
+    stats["current_ltp"]  = current_ltp
+    stats["peak_price"]   = current_ltp
+    stats["lowest_price"] = current_ltp
+
+    # Risk levels (hard fallbacks; exit_condition reads actual config at check time)
+    exits_cfg = {}
+    try:
+        from utils.initialize_state import create_position_template as _unused
+        # access parent state would create circular dep — use hardcoded fallbacks
+        pass
+    except Exception:
+        pass
+    stats["stop_loss_price"] = round(current_ltp * (1 - 8.0  / 100), 4)
+    stats["target_price"]    = round(current_ltp * (1 + 15.0 / 100), 4)
+
+    # advanced_details — evidence and latency
+    adv = position["advanced_details"]
+    adv["overtake_event"]   = signal.get("overtake_data", {})
+    adv["option_snapshot"]  = signal.get("option_snapshot", {})
+    adv["direction_mode"]   = ""
+    adv["direction_raw"]    = signal.get("direction", "")
+    lat = adv["latency"]
+    lat["overtake_detect_epoch"] = signal.get("overtake_detect_epoch", 0.0)
+    lat["overtake_detect_ist"]   = epoch_to_ist(signal.get("overtake_detect_epoch", 0.0))
+    lat["signal_create_epoch"]   = signal["timestamp"]
+    lat["signal_create_ist"]     = epoch_to_ist(signal["timestamp"])
+
+    return position
+
+
+# ---------------------------------------------------------------------------
+# Fill helpers
+# ---------------------------------------------------------------------------
+
+def _mark_entry_filled(position: dict, fill_price: float, signal: dict) -> None:
+    fill_epoch = time.time()
+    lat        = position["advanced_details"]["latency"]
+    ed         = position["entry_details"]
+    stats      = position["position_stats"]
+
+    ed["status"]          = "FILLED"
+    ed["filled_price"]    = fill_price
+    ed["filled_quantity"] = position["instrument_details"]["quantity"]
+    ed["fill_time_epoch"] = fill_epoch
+    ed["fill_time_ist"]   = epoch_to_ist(fill_epoch)
+
+    lat["entry_fill_epoch"]  = fill_epoch
+    lat["entry_fill_ist"]    = epoch_to_ist(fill_epoch)
+    lat["signal_to_fill_ms"] = (fill_epoch - signal["timestamp"]) * 1000
+
+    # Initialize OHLC open at fill
+    stats["holding_ohlc"]["open"]            = fill_price
+    stats["holding_ohlc"]["open_time_epoch"] = fill_epoch
+    stats["holding_ohlc"]["open_time_ist"]   = epoch_to_ist(fill_epoch)
+
+
+def _mark_exit_filled(position: dict, fill_price: float) -> None:
+    fill_epoch = time.time()
+    lat        = position["advanced_details"]["latency"]
+    exd        = position["exit_details"]
+
+    exd["status"]          = "FILLED"
+    exd["filled_price"]    = fill_price
+    exd["filled_quantity"] = position["instrument_details"]["quantity"]
+    exd["fill_time_epoch"] = fill_epoch
+    exd["fill_time_ist"]   = epoch_to_ist(fill_epoch)
+
+    lat["exit_fill_epoch"]         = fill_epoch
+    lat["exit_fill_ist"]           = epoch_to_ist(fill_epoch)
+    lat["trigger_to_exit_fill_ms"] = (
+        (fill_epoch - lat["exit_trigger_epoch"]) * 1000
+    )
+
+
+# ---------------------------------------------------------------------------
+# Charge helpers
+# ---------------------------------------------------------------------------
+
+def _apply_paper_charges(position: dict) -> None:
+    # Apply simulated charges at entry fill for paper mode.
+    entry_price = position["entry_details"]["filled_price"]
+    quantity    = position["instrument_details"]["quantity"]
+    # Estimate with 0 exit price — will be finalized at exit in _finalize_paper_charges.
+    # Set a partial charge estimate now; overwrite at exit.
+    partial = calculate_paper_charges(entry_price, entry_price, quantity)
+    position["position_stats"]["charges_simulated"] = partial
+
+
+def _finalize_paper_charges(position: dict) -> None:
+    # Recalculate full charges now that exit price is known.
+    entry_price = position["entry_details"]["filled_price"]
+    exit_price  = position["exit_details"]["filled_price"]
+    quantity    = position["instrument_details"]["quantity"]
+    charges     = calculate_paper_charges(entry_price, exit_price, quantity)
+    position["position_stats"]["charges_simulated"] = charges
+
+
+# ---------------------------------------------------------------------------
+# State mutation helpers
+# ---------------------------------------------------------------------------
+
+def _add_to_positions(state: dict, position: dict) -> None:
+    # Appends position to unified list and updates entry attempt counter.
+    with state["locks"]["positions"]:
+        state["positions"]["positions"].append(position)
+        state["positions"]["stats"]["total_entries_attempted"] += 1
+        if position["position_details"]["status"] == "ACTIVE":
+            state["positions"]["stats"]["total_entries_confirmed"] += 1
+
+
+# ---------------------------------------------------------------------------
+# Logging helpers
+# ---------------------------------------------------------------------------
+
+def _log_entry(position: dict, mode: str) -> None:
+    instr = position["instrument_details"]
+    ed    = position["entry_details"]
+    lat   = position["advanced_details"]["latency"]
+    _log.info(
+        f"[{mode.upper()}] ENTRY {instr['symbol']} {instr['option_type']} "
+        f"{instr['strike']} @ {ed['filled_price']:.2f}"
+        f" | api={lat['order_api_ms']:.0f}ms sig\u2192fill={lat['signal_to_fill_ms']:.0f}ms"
+    )
+
+
+def _log_exit(position: dict, lat: dict) -> None:
+    instr  = position["instrument_details"]
+    exd    = position["exit_details"]
+    stats  = position["position_stats"]
+    mode   = position["position_details"]["mode"]
+    _log.info(
+        f"[{mode.upper()}] EXIT {instr['symbol']} | {exd['trigger']}"
+        f" @ {exd['filled_price']:.2f}"
+        f" | PnL: \u20b9{stats['pnl']:.2f} ({stats['pnl_pct']:+.2f}%)"
+        f" | exit_api={lat['exit_order_api_ms']:.0f}ms"
+    )

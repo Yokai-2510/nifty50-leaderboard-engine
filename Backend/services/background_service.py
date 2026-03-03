@@ -1,0 +1,371 @@
+"""
+background_service — periodic background tasks in daemon threads.
+
+Threads:
+  Background     — capital sync + system status.
+  SSOTDump       — periodically writes SSOT config back to disk JSON files.
+  LivePositions  — positions API poll every 1s (live mode only, market hours only).
+"""
+
+import json
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, Any
+
+from brokers.upstox.capital   import get_capital
+from brokers.upstox.positions import get_positions
+from strategy.strategy_utils  import epoch_to_ist
+from utils.utilities          import is_market_active
+
+
+def start_background_service(state: Dict[str, Any]) -> None:
+    # Background thread — capital sync + system status.
+    threading.Thread(
+        target=_background_loop,
+        name="Background",
+        args=(state,),
+        daemon=True
+    ).start()
+
+    # SSOT dump thread — periodically writes in-memory config back to disk JSON files.
+    dump_cfg = state["config"].get("ssot_dump", {})
+    if dump_cfg.get("enabled", True):
+        threading.Thread(
+            target=_ssot_dump_loop,
+            name="SSOTDump",
+            args=(state,),
+            daemon=True
+        ).start()
+        print(f"[BG] SSOT dump thread started "
+              f"(interval={dump_cfg.get('interval_seconds', 60)}s)")
+
+    # LivePositions thread — only in live mode; provides 1s broker PnL + manual close detection.
+    mode = state["config"]["strategy"]["trading_mode"].get("mode", "paper")
+    broker_sync_cfg = state["config"]["strategy"]["positions"].get("broker_sync", {})
+    if mode == "live" and broker_sync_cfg.get("enabled", False):
+        threading.Thread(
+            target=_live_positions_loop,
+            name="LivePositions",
+            args=(state,),
+            daemon=True
+        ).start()
+        print("[BG] LivePositions thread started (live mode, 1s positions poll)")
+
+
+# ---------------------------------------------------------------------------
+# Background loop — capital sync + system status
+# ---------------------------------------------------------------------------
+
+def _background_loop(state: Dict[str, Any]) -> None:
+    from utils.session_restore import save_session_state
+
+    bg_cfg = state["config"].get("background_service", {})
+    ss_cfg = state["config"].get("system_status", {})
+
+    cap_interval     = bg_cfg.get("capital_sync_interval_seconds", 300)
+    ss_interval      = ss_cfg.get("update_interval_seconds", 10) if ss_cfg.get("enabled", False) else 0
+    session_interval = 60  # Save session state every 60s for crash recovery
+
+    last_capital_fetch  = 0.0
+    last_status_write   = 0.0
+    last_session_save   = 0.0
+
+    # Fetch capital once at startup
+    _fetch_capital(state)
+    last_capital_fetch = time.time()
+
+    while state["system"]["is_running"]:
+        try:
+            state["system"]["heartbeats"]["background"] = time.time()
+            now = time.time()
+
+            # Capital sync
+            if now - last_capital_fetch >= cap_interval:
+                _fetch_capital(state)
+                last_capital_fetch = now
+
+            # System status file
+            if ss_interval > 0 and now - last_status_write >= ss_interval:
+                _update_system_status(state)
+                last_status_write = now
+
+            # Periodic session save — ensures positions survive a crash/restart
+            if now - last_session_save >= session_interval:
+                save_session_state(state)
+                last_session_save = now
+
+        except Exception as e:
+            print(f"[BG] ERROR: {e}")
+
+        time.sleep(10)
+
+
+# ---------------------------------------------------------------------------
+# Live positions loop — 1s poll for real-time broker PnL + manual close detection
+# ---------------------------------------------------------------------------
+
+def _live_positions_loop(state: Dict[str, Any]) -> None:
+    """
+    Polls /portfolio/short-term-positions every poll_interval_seconds.
+    For each ACTIVE position:
+      - Matches by instrument_token to find the corresponding broker position entry.
+      - Updates position_stats.broker_pnl/unrealised/realised/broker_last_price.
+      - Sets position_stats.pnl_realistic = broker_pnl.
+      - Detects manual closes: broker quantity=0 with no exit_order_id from us.
+    Only runs during market hours (09:00–15:35 IST).
+    """
+    broker_sync_cfg = state["config"]["strategy"]["positions"].get("broker_sync", {})
+    poll_interval   = broker_sync_cfg.get("poll_interval_seconds", 1)
+    manual_detect   = broker_sync_cfg.get("manual_detection_enabled", False)
+    api_cfg         = state["config"]["api"]
+    headers         = state["config"].get("headers", {})
+
+    while state["system"]["is_running"]:
+        try:
+            if is_market_active(state):
+                _fetch_and_sync_positions(state, api_cfg, headers, manual_detect)
+                state["system"]["heartbeats"]["broker_sync"] = time.time()
+        except Exception as e:
+            print(f"[BG] LivePositions ERROR: {e}")
+
+        time.sleep(poll_interval)
+
+
+def _fetch_and_sync_positions(
+    state:         Dict[str, Any],
+    api_cfg:       dict,
+    headers:       dict,
+    manual_detect: bool
+) -> None:
+    """
+    Fetches broker positions and syncs PnL + detects manual closes for all ACTIVE positions.
+    Broker response structure (relevant fields):
+      instrument_token:  "NSE_FO|52618"
+      last_price:        1.75
+      pnl:               26.25   (total PnL for this position)
+      unrealised:        -658304.25
+      realised:          -0.0
+      quantity:          15      (0 means closed)
+      average_price:     2.65
+    """
+    timeout = api_cfg.get("position_sync_timeout", 5)
+
+    try:
+        broker_positions = get_positions(headers, timeout=timeout)
+    except Exception as e:
+        print(f"[BG] positions fetch failed: {e}")
+        return
+
+    if broker_positions is None:
+        return
+
+    # Build lookup: instrument_token → broker position dict
+    broker_by_token: Dict[str, dict] = {}
+    for bp in broker_positions:
+        token = bp.get("instrument_token", "")
+        if token:
+            broker_by_token[token] = bp
+
+    # Snapshot active positions (under lock to avoid concurrent modification)
+    with state["locks"]["positions"]:
+        active = [p for p in state["positions"]["positions"]
+                  if p["position_details"]["status"] == "ACTIVE"]
+
+    for position in active:
+        token    = position["instrument_details"]["instrument_token"]
+        broker_p = broker_by_token.get(token)
+
+        if broker_p is None:
+            continue  # not yet visible in broker (may happen in first few seconds)
+
+        # Check for manual close: broker qty=0, we didn't place an exit
+        if manual_detect:
+            has_exit = (position["exit_details"]["order_id"] is not None or
+                        position["exit_details"]["trigger"] is not None)
+            if broker_p.get("quantity", -1) == 0 and not has_exit:
+                _detect_manual_close(position, broker_p)
+                continue  # exit trigger set; monitor_position will handle it
+
+        # Sync broker PnL data into position_stats
+        if broker_p.get("quantity", 0) > 0:
+            _sync_broker_pnl(position, broker_p)
+
+
+def _sync_broker_pnl(position: dict, broker_p: dict) -> None:
+    """
+    Updates position_stats with live broker PnL data.
+    This is the realistic PnL for live mode — direct from the broker.
+    """
+    stats = position["position_stats"]
+    stats["broker_pnl"]        = broker_p.get("pnl",        0.0)
+    stats["broker_unrealised"] = broker_p.get("unrealised", 0.0)
+    stats["broker_realised"]   = broker_p.get("realised",   0.0)
+    stats["broker_last_price"] = broker_p.get("last_price", 0.0)
+    # Set realistic PnL to broker PnL for live mode
+    stats["pnl_realistic"]     = broker_p.get("pnl", 0.0)
+
+    # Also store the latest full broker position data for audit trail
+    position["advanced_details"]["broker_position_data"] = broker_p.copy()
+
+
+def _detect_manual_close(position: dict, broker_p: dict) -> None:
+    """
+    Detected: broker shows quantity=0 but we never placed an exit.
+    Sets MANUAL exit trigger so monitor_position loop will initiate cleanup.
+    """
+    symbol  = position["instrument_details"]["symbol"]
+    pos_id  = position["position_details"]["id"]
+    now     = time.time()
+    now_ist = epoch_to_ist(now)
+
+    position["exit_details"]["trigger"]            = "MANUAL"
+    position["exit_details"]["trigger_time_epoch"] = now
+    position["exit_details"]["trigger_time_ist"]   = now_ist
+    position["exit_details"]["trigger_price"]      = broker_p.get(
+        "last_price", position["position_stats"]["current_ltp"]
+    )
+    position["advanced_details"]["broker_position_data"] = broker_p.copy()
+
+    # Also sync final broker PnL at close
+    position["position_stats"]["broker_pnl"]        = broker_p.get("pnl", 0.0)
+    position["position_stats"]["broker_unrealised"]  = broker_p.get("unrealised", 0.0)
+    position["position_stats"]["broker_realised"]    = broker_p.get("realised", 0.0)
+    position["position_stats"]["broker_last_price"]  = broker_p.get("last_price", 0.0)
+
+    print(
+        f"[BG] MANUAL CLOSE detected: {symbol} ({pos_id})"
+        f" | broker qty=0 | last_price={broker_p.get('last_price', 'N/A')}"
+        f" | pnl={broker_p.get('pnl', 'N/A')}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# SSOT → JSON periodic dump
+# ---------------------------------------------------------------------------
+
+def _ssot_dump_loop(state: Dict[str, Any]) -> None:
+    """
+    Dumps in-memory SSOT config to JSON files on disk every interval_seconds.
+    Writes:
+      source/strategy_configs.json  — full strategy config from state["config"]["strategy"]
+      source/system_configs.json    — categorical system config reconstructed from flat SSOT
+    Note: data.paths is NOT overwritten (those are runtime absolute paths;
+    the template strings live only in the source JSON).
+    """
+    import copy
+    from utils.config_loader import build_system_config_from_ssot
+
+    dump_cfg   = state["config"].get("ssot_dump", {})
+    interval   = dump_cfg.get("interval_seconds", 60)
+    source_dir = Path(state["config"]["paths"].get("source", "source"))
+
+    # First dump after one full interval
+    time.sleep(interval)
+
+    while state["system"]["is_running"]:
+        try:
+            # 1. Strategy config dump
+            strategy_path = source_dir / "strategy_configs.json"
+            with state["locks"]["config"]:
+                strategy_cfg = copy.deepcopy(state["config"]["strategy"])
+            strategy_path.write_text(
+                json.dumps(strategy_cfg, indent=2), encoding="utf-8"
+            )
+
+            # 2. System config dump — read existing, update all sections except data.paths
+            system_path = source_dir / "system_configs.json"
+            if system_path.exists():
+                try:
+                    existing = json.loads(system_path.read_text(encoding="utf-8"))
+                except Exception:
+                    existing = {}
+            else:
+                existing = {}
+
+            with state["locks"]["config"]:
+                sys_sections = build_system_config_from_ssot(state)
+
+            # Overwrite all sections except data.paths
+            for key, val in sys_sections.items():
+                if key == "data":
+                    # Preserve data.paths from existing file
+                    existing.setdefault("data", {})
+                    for sub_key, sub_val in val.items():
+                        existing["data"][sub_key] = sub_val
+                else:
+                    existing[key] = val
+
+            system_path.write_text(
+                json.dumps(existing, indent=2), encoding="utf-8"
+            )
+
+        except Exception as e:
+            print(f"[BG] SSOT dump error: {e}")
+
+        time.sleep(interval)
+
+
+# ---------------------------------------------------------------------------
+# Capital / margin fetch
+# ---------------------------------------------------------------------------
+
+def _fetch_capital(state: Dict[str, Any]) -> None:
+    api_cfg = state["config"]["api"]
+    headers = state["config"].get("headers", {})
+    timeout = api_cfg.get("position_sync_timeout", 10)
+
+    try:
+        cap_data = get_capital(headers, timeout=timeout)
+        if cap_data is not None:
+            with state["locks"]["capital"]:
+                equity = cap_data.get("equity", {})
+                if equity:
+                    state["capital"]["equity"].update(equity)
+                commodity = cap_data.get("commodity", {})
+                if commodity:
+                    state["capital"]["commodity"].update(commodity)
+                state["capital"]["last_updated"] = time.time()
+
+    except Exception as e:
+        print(f"[BG] Capital fetch failed: {e}")
+
+
+# ---------------------------------------------------------------------------
+# System status file
+# ---------------------------------------------------------------------------
+
+def _update_system_status(state: Dict[str, Any]) -> None:
+    """Write system_status.json to project root for external monitoring / GUI."""
+    try:
+        root = Path(state["config"]["paths"].get("root", "."))
+
+        with state["locks"]["positions"]:
+            all_pos = state["positions"]["positions"]
+            active  = sum(1 for p in all_pos if p.get("position_details", {}).get("status") == "ACTIVE")
+            closed  = sum(1 for p in all_pos if p.get("position_details", {}).get("status") == "CLOSED")
+            pnl     = dict(state["positions"]["pnl"])
+
+        now     = time.time()
+        now_ist = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
+
+        status = {
+            "is_running":          state["system"]["is_running"],
+            "session_date":        state["system"].get("session_date", ""),
+            "market_status":       state["system"].get("market_status", "CLOSED"),
+            "mode":                state["config"].get("strategy", {}).get("trading_mode", {}).get("mode", "paper"),
+            "instance_id":         state["config"].get("api_server", {}).get("instance_id", "local"),
+            "heartbeats":          dict(state["system"].get("heartbeats", {})),
+            "active_positions":    active,
+            "closed_positions":    closed,
+            "pnl":                 pnl,
+            "last_updated":        now,
+            "last_updated_ist":    now_ist,
+        }
+
+        with open(root / "system_status.json", "w") as f:
+            json.dump(status, f, indent=2)
+
+    except Exception as e:
+        print(f"[BG] Status write error: {e}")

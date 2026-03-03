@@ -1,0 +1,22 @@
+- strategy optimization  :
+    - overtake change % filter tweak
+    - pair flip tuning to only accept/reject based on other filters that ensures momentum and or option premium bias and a confirmed direction
+    - 1 pair flip is fine , but afterwards just have some metrics to confirm if the overtake signal actually means something keep a filter like maybe bias is strong or volume, option greeks, some indicators idk whatever you got to check if the overtake is meaningless or not and it should be accurate
+    - ensure limit order instantaneous entry during live trading 
+    - exit configurations tweaks 
+        - stop loss 
+        - trail target 
+        - trail stop loss
+        - for each signal generated recording pre signal vs post signal data that can give insights for later analysis 
+
+GUI : 
+    - Display Broker Capital as well not just when mode switching but one card for broker capital 
+    - Credentials : 
+        - I want all the creds to be hidden by default
+        - at the start of upstox some input fields are still visible , clicking reveal all fixes it and then hiding all works well but when it starts some input fields are still visible and some are not which is weird 
+        - google sheets tab page does not have the reveal hide all button 
+        - google sheets and backend and frontend  not being picked up properly the closed positions and all ! if the backend crashes and restarts , the closed positions do not reflect properly and most importantly ,the existing positions are erased from the google sheets ?!1 same with overtakes ?! 
+            this is bad 
+        - exit all position button in the GUI is not working , shows backend offline despite backend being online and everything else working flawlessly ! 
+        - maybe the clearing up was because of some config settings ? check everything properly ! 
+        

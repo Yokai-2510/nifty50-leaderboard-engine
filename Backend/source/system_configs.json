@@ -1,0 +1,228 @@
+{
+  "broker": {
+    "name": "upstox",
+    "api": {
+      "order_rate_limit": 20,
+      "position_rate_limit": 20,
+      "order_request_timeout": 10,
+      "position_sync_timeout": 10,
+      "nifty_fetch_timeout": 10,
+      "master_contract_timeout": 60,
+      "browser_auth_timeout_ms": 60000
+    },
+    "force_fetch": {
+      "login": false,
+      "nifty50": false,
+      "instruments": false
+    }
+  },
+  "auth": {
+    "token_reset_time": "03:30",
+    "token_expiry_buffer_min": 5,
+    "headless": true,
+    "login_timeout_sec": 60,
+    "playwright_args": [
+      "--disable-web-security",
+      "--no-sandbox",
+      "--disable-blink-features=AutomationControlled"
+    ]
+  },
+  "market": {
+    "ignore_market_hours": false,
+    "timing": {
+      "market_open": "09:15:00",
+      "market_close": "15:30:00",
+      "auto_shutdown_time": "15:45:00",
+      "square_off_time": "15:20:00"
+    },
+    "market_calendar": {
+      "_doc": "Upstox holiday and timing API integration. enabled: call Upstox /market/holidays and /market/timings at startup to determine if today is a valid trading day and get live session hours. ignore_market_day: bypass the weekend/holiday guard (e.g. for testing or muhurat sessions). use_api_timings: replace hardcoded timing.market_open/close with live values from Upstox API. exchange: the exchange segment to check (NFO for Nifty options). fallback_to_config_on_error: if the API call fails, fall back to timing config values instead of blocking trading.",
+      "enabled": true,
+      "ignore_market_day": false,
+      "use_api_timings": true,
+      "exchange": "NFO",
+      "api_timeout_seconds": 10,
+      "fallback_to_config_on_error": true
+    },
+    "nifty_fetcher": {
+      "csv_url": "https://www.niftyindices.com/IndexConstituent/ind_nifty50list.csv",
+      "expected_symbols": 50,
+      "cache_filename": "ind_nifty50list.csv",
+      "status_update_enabled": true,
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    },
+    "instruments": {
+      "master_filename": "master.json",
+      "master_gz_filename": "master.json.gz",
+      "atm_strike_range": 6,
+      "segments": {
+        "stocks": "NSE_EQ",
+        "options": "NSE_FO"
+      },
+      "option_types": [
+        "CE",
+        "PE"
+      ],
+      "status_update_enabled": true,
+      "expiry_days_ahead": 7,
+      "weekly_only": false,
+      "default_strike_step": 0.05
+    },
+    "websocket": {
+      "subscription_mode": "full",
+      "smart_buffer": {
+        "lookback_seconds": 30,
+        "capture_interval_seconds": 1,
+        "composite_weights": {
+          "velocity": 0.5,
+          "iv_delta": 0.25,
+          "depth_pressure": 0.25
+        }
+      },
+      "heartbeat_interval_seconds": 15,
+      "log_interval_seconds": 60
+    }
+  },
+  "data": {
+    "logging": {
+      "level": "INFO",
+      "rotation_size_mb": 10,
+      "retention_days": 7
+    },
+    "clear_on_startup": {
+      "enabled": true,
+      "clear_logs": true,
+      "clear_snapshots": true,
+      "clear_session_state": true,
+      "time_window": {
+        "enabled": true,
+        "earliest": "08:30:00",
+        "latest": "08:45:00"
+      }
+    },
+    "data_cleanup": {
+      "enabled": true,
+      "retention_days": 3
+    }
+  },
+  "snapshots": {
+    "pre_market_09_08": {
+      "enabled": true,
+      "time": "08:55:00",
+      "window_seconds": 200,
+      "format": "csv",
+      "filename": "pre_settlement.csv"
+    },
+    "pre_market_settlement_09_10": {
+      "enabled": true,
+      "time": "09:09:00",
+      "window_seconds": 300,
+      "format": "csv",
+      "filename": "post_settlement.csv"
+    },
+    "market_open_09_15": {
+      "enabled": true,
+      "time": "09:15:00",
+      "window_seconds": 2,
+      "format": "csv",
+      "filename": "market_open.csv"
+    },
+    "eod_15_30": {
+      "enabled": true,
+      "time": "15:30:15",
+      "window_seconds": 600,
+      "format": "csv",
+      "filename": "EOD.csv"
+    },
+    "live_leaderboard": {
+      "enabled": true,
+      "update_interval_seconds": 1,
+      "filename": "live_leaderboard.csv"
+    }
+  },
+  "display": {
+    "interval_seconds": 3,
+    "clear_screen": true,
+    "sections": {
+      "system": false,
+      "capital": false,
+      "leaderboard": true,
+      "signals": false,
+      "positions": true,
+      "pnl": true,
+      "heartbeats": false
+    }
+  },
+  "google_sheets": {
+    "enabled": true,
+    "update_interval_seconds": 2,
+    "reconnect_retry_seconds": 5,
+    "clear_sheet_on_startup": false,
+    "format_on_start": false,
+    "reuse_existing_by_title": true,
+    "spreadsheet_id": "1iJSXJkM2cWoyPD1DMdyFmH2WxWbgyZYzn0HXVQl_0yg",
+    "spreadsheet_name": "Rank Momentum Paper Trade",
+    "max_position_rows": 2000,
+    "clear_time_window": {
+      "enabled": true,
+      "earliest": "08:30:00",
+      "latest": "08:45:00"
+    },
+    "sheet_names": {
+      "summary_dashboard": "Dashboard",
+      "active_positions": "Active_Positions",
+      "closed_positions": "Closed_Positions",
+      "live_leaderboard": "Live_Leaderboard",
+      "pre_settlement": "Pre_Settlement",
+      "post_settlement": "Post_Settlement",
+      "market_open": "Market_Open",
+      "eod": "EOD",
+      "overtake_logs": "Overtake_Logs"
+    }
+  },
+  "services": {
+    "background_service": {
+      "positions_sync_interval_seconds": 1,
+      "capital_sync_interval_seconds": 1,
+      "manual_close_detection_enabled": true
+    },
+    "resume": {
+      "resume_on_restart": true,
+      "close_positions_on_startup": false
+    },
+    "startup_diagnostics": {
+      "print_capital": false,
+      "print_broker_positions": false,
+      "print_session_stats": false,
+      "print_leaderboard": false
+    },
+    "ssot_dump": {
+      "enabled": true,
+      "interval_seconds": 60
+    },
+    "system_status": {
+      "enabled": true,
+      "update_interval_seconds": 10
+    }
+  },
+  "api_server": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 8080,
+    "instance_id": "local",
+    "cors_origins": [
+      "*"
+    ],
+    "state_broadcast_interval_seconds": 3
+  },
+  "gui_auth": {
+    "username": "admin",
+    "password": "trading123"
+  },
+  "quick_links": {
+    "upstox_url": "https://upstox.com",
+    "google_sheets_url": "https://docs.google.com/spreadsheets/d/1iJSXJkM2cWoyPD1DMdyFmH2WxWbgyZYzn0HXVQl_0yg",
+    "user_guide_path": "docs/user_docs/index.html",
+    "cloud_server_url": ""
+  }
+}

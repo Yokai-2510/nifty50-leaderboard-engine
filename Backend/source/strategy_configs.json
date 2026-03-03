@@ -1,0 +1,170 @@
+{
+  "_doc": "HFT momentum strategy config. Pipeline: leaderboard \u2192 entry_filters \u2192 direction_prediction \u2192 instrument_selection \u2192 exit_conditions. Active position lifecycle in positions. 7 top-level sections.",
+  "trading_mode": {
+    "_doc": "Controls real vs simulated execution. mode: 'paper'=no orders placed, fills simulated at limit price; 'live'=real order placed, broker polled for fill confirmation. place_actual_orders and require_broker_confirmation are derived from mode but can be overridden.",
+    "mode": "paper",
+    "place_actual_orders": false,
+    "require_broker_confirmation": false
+  },
+  "leaderboard": {
+    "_doc": "Nifty 50 stock ranking by % change from prev_close. update_interval_ms: rank cycle speed (50ms = 20 Hz). top_count/bottom_count: leaderboard depth. min_stocks_for_ranking: skip cycle if fewer valid stocks. exclude_circuit_limits: filter stocks at or near \u00b1circuit_limit_threshold_pct. exclude_suspended_stocks: filter zero-volume (halted) stocks.",
+    "update_interval_ms": 50,
+    "enabled": true,
+    "top_count": 50,
+    "bottom_count": 50,
+    "min_stocks_for_ranking": 30,
+    "exclude_circuit_limits": true,
+    "circuit_limit_threshold_pct": 20.0,
+    "exclude_suspended_stocks": true,
+    "max_history_snapshots": 100
+  },
+  "entry_filters": {
+    "_doc": "Sequential pre-signal gate. Each sub-filter is independently toggled. Order applied: bootstrap_orders \u2192 change_pct_threshold \u2192 discard_overtakes \u2192 spread \u2192 premium \u2192 volume.",
+    "bootstrap_orders": {
+      "_doc": "Fire signals at market open (09:15) without waiting for an overtake. Fires once per session for top GAINER and top LOSER. wait_for_first_tick: skip if leaderboard has no live price yet.",
+      "enabled": true,
+      "wait_for_first_tick": false
+    },
+    "change_pct_threshold": {
+      "_doc": "Rejects signals where the stock hasn't moved enough from prev_close. mode='custom': fixed gainer_min_pct/loser_min_pct. mode='auto_premarket': reads #1 gainer/loser % from 09:10 pre-market snapshot in state['market_data']['pre_settlement_leaderboard'].",
+      "enabled": false,
+      "mode": "auto_premarket",
+      "gainer_min_pct": 1.5,
+      "loser_min_pct": 1.5,
+      "auto_premarket": {
+        "snapshot_time": "09:10",
+        "use_rank_1_pct": true
+      }
+    },
+    "discard_overtakes": {
+      "_doc": "Blocks repeated A-B rank-1 ping-pong and rapid re-entries. reject_pair_flip: block A\u2192B immediately after B\u2192A. pair_cooldown_seconds: min gap between same pair triggering. symbol_cooldown_seconds: min gap for same symbol regardless of pair.",
+      "enabled": false,
+      "reject_pair_flip": false,
+      "pair_cooldown_seconds": 0.0,
+      "symbol_cooldown_seconds": 0.0
+    },
+    "spread": {
+      "_doc": "Rejects illiquid options. max_spread_pct: (ask-bid)/ask % ceiling. reject_zero_bid/reject_zero_ask: hard reject if no market on either side.",
+      "enabled": false,
+      "max_spread_pct": 4.0,
+      "reject_zero_bid": true,
+      "reject_zero_ask": true
+    },
+    "volume": {
+      "_doc": "Optional minimum volume floors. min_stock_volume: underlying daily volume floor. min_option_volume: option contract daily volume floor. Usually disabled \u2014 volume is noisy at signal time.",
+      "enabled": false,
+      "min_stock_volume": 10000,
+      "min_option_volume": 100
+    },
+    "premium": {
+      "_doc": "Rejects options outside a workable LTP range. min_ltp: too cheap means gamma noise and thin book. max_ltp: too expensive means wide spread and high risk per lot.",
+      "enabled": false,
+      "min_ltp": 40,
+      "max_ltp": 450
+    }
+  },
+  "direction_prediction": {
+    "_doc": "Determines CE (bullish) vs PE (bearish). mode='basic': GAINER\u2192CE, LOSER\u2192PE always. mode='post_settlement_bias': compare current CE/PE ATM premiums vs 09:10 snapshot (requires pre_settlement_option_premiums in state). mode='ring_buffer_bias': compare current vs N-seconds-ago option premiums via live ring buffer. reject_on_conflict: reject if GAINER gets BEARISH or LOSER gets BULLISH. allow_neutral: NEUTRAL falls back to basic category direction. smoothing: majority-vote over last N bias readings.",
+    "mode": "post_settlement_bias",
+    "reject_on_conflict": false,
+    "allow_neutral": true,
+    "post_settlement_bias": {
+      "_doc": "Sums CE and PE premiums across strike_count strikes in the chosen bucket vs 09:10 snapshot sums. CE sum rose more \u2192 BULLISH, PE sum rose more \u2192 BEARISH. bucket: ATM (single ATM strike only), OTM (strike_count OTM strikes outward), ITM (strike_count ITM strikes inward). strike_count: number of OTM/ITM strikes to include in the sum (ignored when bucket=ATM). threshold_pct: min % differential.",
+      "bucket": "ITM",
+      "strike_offset": 0,
+      "threshold_pct": 0.5,
+      "strike_count": 3
+    },
+    "ring_buffer_bias": {
+      "_doc": "Sums velocity_pct across strike_count CE and PE strikes in the chosen bucket. bucket: ATM (single strike only), OTM/ITM (strike_count strikes outward/inward). strike_count: number of strikes to sum for OTM/ITM buckets. threshold_pct: min total velocity differential to declare bias.",
+      "bucket": "ITM",
+      "strike_offset": 0,
+      "threshold_pct": 0.5,
+      "strike_count": 3
+    },
+    "smoothing_enabled": false,
+    "smoothing_periods": 3
+  },
+  "instrument_selection": {
+    "_doc": "Selects which option strike to trade after direction is decided. mode='custom': ATM/OTM/ITM at strike_offset strikes out. mode='dynamic': scores ATM+-candidate_range strikes by momentum score (velocity*vel_weight + imbalance*imbal_weight + oi_signal*vol_weight), falls back to ATM if ring buffer too thin. order_placement: entry at ask+slippage for near-instant fill; exit at bid-slippage for competitive sell.",
+    "mode": "custom",
+    "strike_offset": 2,
+    "dynamic": {
+      "_doc": "candidate_range: strikes each side of ATM to score using pre-computed smart snapshot metrics. Weights should sum to 1.0. Velocity lookback is set by system config websocket.smart_buffer.lookback_seconds.",
+      "candidate_range": 5,
+      "velocity_weight": 0.5,
+      "imbalance_weight": 0.3,
+      "volume_weight": 0.2
+    },
+    "order_placement": {
+      "_doc": "entry_price_source='ask': use best_ask + slippage_buffer_pct \u2192 fills nearly as fast as a market order. exit_price_source='bid': use best_bid - slippage_buffer_pct \u2192 competitive sell fills quickly.",
+      "entry_price_source": "ask",
+      "entry_slippage_buffer_pct": 0.1,
+      "exit_price_source": "bid",
+      "exit_slippage_buffer_pct": 0.1,
+      "disable_slippage_when_no_orderbook": true
+    },
+    "strike_reference": "ITM"
+  },
+  "exit_conditions": {
+    "_doc": "Exit triggers evaluated in priority order each monitor tick. First trigger wins. Priority: STOP_LOSS \u2192 TARGET \u2192 TRAILING_TARGET \u2192 TRAILING_SL \u2192 TIME_EXIT \u2192 EOD_SQUAREOFF \u2192 DYNAMIC_EXIT.",
+    "stop_loss": {
+      "_doc": "Hard floor exit. percentage is negative (e.g. -8.0 = exit at 8% loss from entry fill price).",
+      "enabled": true,
+      "percentage": -20.0
+    },
+    "target": {
+      "_doc": "Profit-lock exit. percentage is positive (e.g. 15.0 = exit at 15% gain from entry fill price).",
+      "enabled": true,
+      "percentage": 15.0
+    },
+    "trailing_stop": {
+      "_doc": "Arms when pnl_pct >= activation_pct; then trails trail_distance_pct below peak LTP. Level only moves up, never resets down.",
+      "enabled": true,
+      "activation_pct": 7.0,
+      "trail_distance_pct": 3.0
+    },
+    "time_exit": {
+      "_doc": "Force-close if held longer than holding_seconds regardless of PnL.",
+      "enabled": true,
+      "holding_seconds": 1200
+    },
+    "eod_exit": {
+      "_doc": "Square off all positions at square_off_time to avoid overnight risk.",
+      "enabled": true,
+      "square_off_time": "15:28:00"
+    },
+    "dynamic_exit": {
+      "_doc": "Reserved for future momentum-reversal or Greeks-based exit. Currently a no-op stub.",
+      "enabled": false
+    },
+    "trailing_target": {
+      "_doc": "Extends take-profit upward instead of exiting at target.percentage. Arms when pnl_pct >= activation_pct; trails extend_distance_pct below peak LTP. Exits when LTP pulls back to trail level, or at max_extension_pct ceiling. Requires target.enabled=true.",
+      "enabled": true,
+      "activation_pct": 15.0,
+      "extend_distance_pct": 5.0,
+      "max_extension_pct": 30.0
+    }
+  },
+  "positions": {
+    "_doc": "Position lifecycle and concurrency config. max_positions: concurrent PositionEval worker threads (= max simultaneous open positions). position_size_lots: lots per trade. max_positions_per_symbol: 1 prevents pyramiding. monitor_interval_ms: exit-check loop cycle. confirmation_timeout_seconds/exit_retry_attempts/exit_timeout_seconds: live order confirmation budget. broker_sync: background positions API poll for live PnL and manual close detection (live mode only, poll_interval_seconds=1 for real-time).",
+    "max_positions": 10,
+    "position_size_lots": 10,
+    "max_positions_per_symbol": 1,
+    "monitor_interval_ms": 25,
+    "confirmation_timeout_seconds": 3,
+    "exit_retry_attempts": 3,
+    "exit_timeout_seconds": 30,
+    "broker_sync": {
+      "_doc": "Live-mode background positions API poll. poll_interval_seconds: 1 for real-time live PnL; increase for lower API load. manual_detection_enabled: detect positions closed via broker platform (quantity=0 in API response with no exit_order_id from us).",
+      "enabled": true,
+      "manual_detection_enabled": true,
+      "poll_interval_seconds": 1
+    }
+  },
+  "paper_trading": {
+    "starting_capital": "500000",
+    "simulate_charges": true,
+    "show_realistic_pnl": true
+  }
+}

@@ -1,0 +1,5 @@
+display_name=Eshaan
+theme=dark_grey
+greeting_msg=Precision beats Power . Have a nice Trading Session
+last_host=http://100.88.101.123:8080
+accent=#059669
