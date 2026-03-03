@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-run_loop — production entry point with graceful crash recovery.
+trading_automation_service — production entry point with graceful crash recovery.
 
 Wraps main() in an outer restart loop so an unhandled exception does not
 kill the process permanently during a live trading session.
@@ -18,8 +18,8 @@ Restart request flow:
   re-runs main() (fresh state, fresh auth, fresh WS connection).
 
 Usage:
-  python run_loop.py          # replaces python main.py in production
-  python main.py              # still works for single-shot / dev use
+  python Backend/trading_automation_service.py   # production (crash recovery)
+  python Backend/services/orchestrator.py        # dev / single-shot
 
 Signal handling:
   SIGTERM / SIGINT at the outer loop level sets _stop_flag = True, which
@@ -33,7 +33,9 @@ import signal
 import traceback
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
+_BACKEND = Path(__file__).resolve().parent          # → Backend/
+sys.path.insert(0, str(_BACKEND / "modules"))       # utils, data_management, strategy, …
+sys.path.insert(0, str(_BACKEND))                   # services, brokers
 
 # ---------------------------------------------------------------------------
 # Shared restart flag — written by api_server's /control/restart endpoint
@@ -74,7 +76,7 @@ def run_loop() -> None:
     signal.signal(signal.SIGTERM, _outer_signal_handler)
     signal.signal(signal.SIGINT,  _outer_signal_handler)
 
-    from main import main
+    from services.orchestrator import main
 
     crash_count = 0
 

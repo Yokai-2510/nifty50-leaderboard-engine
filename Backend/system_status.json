@@ -1,0 +1,25 @@
+{
+  "is_running": true,
+  "session_date": "2026-03-03",
+  "market_status": "CLOSED",
+  "mode": "live",
+  "instance_id": "local",
+  "heartbeats": {
+    "websocket_io": 1772546257.73586,
+    "websocket_processor": 1772546263.3002443,
+    "signal_generation": 1772546263.2765894,
+    "snapshot_service": 0.0,
+    "broker_sync": 0.0,
+    "background": 1772546262.1580787,
+    "google_sheets": 1772546261.4742737
+  },
+  "active_positions": 0,
+  "closed_positions": 6,
+  "pnl": {
+    "realized": -26797.5,
+    "unrealized": 0,
+    "total": -26797.5
+  },
+  "last_updated": 1772546263.3228905,
+  "last_updated_ist": "2026-03-03 19:27:43"
+}

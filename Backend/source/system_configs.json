@@ -11,7 +11,7 @@
       "browser_auth_timeout_ms": 60000
     },
     "force_fetch": {
-      "login": false,
+      "login": true,
       "nifty50": false,
       "instruments": false
     }
@@ -19,7 +19,7 @@
   "auth": {
     "token_reset_time": "03:30",
     "token_expiry_buffer_min": 5,
-    "headless": true,
+    "headless": false,
     "login_timeout_sec": 60,
     "playwright_args": [
       "--disable-web-security",
@@ -31,7 +31,7 @@
     "ignore_market_hours": false,
     "timing": {
       "market_open": "09:15:00",
-      "market_close": "15:30:00",
+      "market_close": "20:30:00",
       "auto_shutdown_time": "15:45:00",
       "square_off_time": "15:20:00"
     },

@@ -1,7 +1,7 @@
 """
 api_server — FastAPI REST server for GUI / frontend integration.
 
-Starts EARLY in main.py (step 3, right after config loads) so the
+Starts EARLY in orchestrator.py (step 3, right after config loads) so the
 frontend can connect even while the rest of the backend is still
 initialising (auth, instruments, websocket, etc.).
 
@@ -378,7 +378,7 @@ def _build_app():
     @app.post("/control/restart")
     def control_restart():
         try:
-            from run_loop import run_loop_state
+            from trading_automation_service import run_loop_state
             run_loop_state["restart_requested"] = True
         except ImportError:
             pass

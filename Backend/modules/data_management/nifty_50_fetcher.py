@@ -51,8 +51,7 @@ def fetch_nifty_50(state: Dict[str, Any]) -> bool:
     cache_filename = state["config"]["nifty_fetcher"].get("cache_filename", "ind_nifty50list.csv")
     csv_path = cache_dir / cache_filename
     
-    csv_url = state["config"]["nifty_fetcher"].get("csv_url") or \
-              state["config"]["endpoints"].get("nifty_csv")
+    csv_url = state["config"]["nifty_fetcher"].get("csv_url")
     
     force_fetch = state["config"].get("force_fetch_nifty50", False)
     

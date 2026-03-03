@@ -12,7 +12,13 @@ Local file only: GUI/gui_preferences.json  (theme, accent, display_name, last_ho
 import json
 import threading
 from pathlib import Path
+import sys
 import customtkinter as ctk
+
+# Allow direct script execution: `python Frontend/GUI/app.py`
+if __name__ == "__main__" and __package__ is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = "GUI"
 
 from . import app_config
 from .api_client import APIClient
@@ -384,3 +390,7 @@ class App(ctk.CTk):
         theme_map = {label: tid for tid, label in THEME_OPTIONS}
         theme_id = theme_map.get(value, "dark_grey")
         self._switch_theme(theme_id)
+
+
+if __name__ == "__main__":
+    App().mainloop()

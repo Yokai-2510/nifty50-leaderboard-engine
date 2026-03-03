@@ -34,7 +34,9 @@ logger.add(sys.stderr, level="INFO",
            colorize=True)
 # ─────────────────────────────────────────────────────────────────────────────
 
-sys.path.insert(0, str(Path(__file__).parent))
+_BACKEND = Path(__file__).resolve().parent.parent   # → Backend/
+sys.path.insert(0, str(_BACKEND / "modules"))        # utils, data_management, strategy, google_sheets, snapshots
+sys.path.insert(0, str(_BACKEND))                    # services, brokers
 
 from utils.initialize_state               import initialize_state, start_session
 from utils.config_loader                  import load_configs

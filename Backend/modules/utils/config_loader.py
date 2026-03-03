@@ -52,7 +52,7 @@ def load_configs(state: Dict[str, Any]) -> None:
     # Loads system_configs, strategy_configs, and credentials into state["config"].
     log = logger.bind(module="CONFIG")
 
-    project_root = Path(__file__).parent.parent
+    project_root = Path(__file__).resolve().parent.parent.parent  # utils/ → modules/ → Backend/
     source_dir   = project_root / "source"
 
     if not source_dir.exists():
@@ -447,6 +447,9 @@ def _set_config_defaults(state: Dict[str, Any]) -> None:
     # --- Mode / Broker ---
     state["config"].setdefault("mode",   "PAPER")
     state["config"].setdefault("broker", "upstox")
+
+    # --- Runtime data (populated by fetchers, not JSON) ---
+    state["config"].setdefault("nifty_50_symbols", [])
 
 
 # ---------------------------------------------------------------------------

@@ -19,7 +19,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 
-BASE_DIR = Path(__file__).resolve().parents[1]
+BASE_DIR = Path(__file__).resolve().parents[2]  # google_sheets/ → modules/ → Backend/
 CREDENTIALS_FILE = BASE_DIR / "source" / "credentials.json"
 
 SCOPES = [

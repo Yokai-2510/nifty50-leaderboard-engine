@@ -19,6 +19,27 @@ Fully automated momentum trading system for Nifty 50 options via Upstox broker. 
 
 ---
 
+## How to Run
+
+Two terminals required — start backend first.
+
+**Terminal 1 — Backend (production):**
+```bash
+python Backend/trading_automation_service.py
+```
+Or for dev/testing (single-shot, no crash recovery):
+```bash
+python Backend/services/orchestrator.py
+```
+
+**Terminal 2 — Frontend:**
+```bash
+python Frontend/GUI/app.py
+```
+On login, enter your Tailscale IP: `http://100.x.x.x:8080`
+
+---
+
 ## How It Works (30-Second Summary)
 
 1. WebSocket receives real-time ticks for all 50 Nifty stocks + their options
@@ -33,15 +54,12 @@ Fully automated momentum trading system for Nifty 50 options via Upstox broker. 
 
 | Document | Contents |
 |---|---|
-| [Overview.md](docs/Overview.md) | What the system is, market coverage, operational hours, repo structure |
-| [System_Architecture.md](docs/System_Architecture.md) | Thread model, data flow diagrams, SSOT, REST API, startup/shutdown sequence |
-| [TDD.md](docs/TDD.md) | Technical design: all modules, contracts, position schema, design decisions, perf targets |
-| [Modular_Design.md](docs/Modular_Design.md) | Module map, dependency graph, module contracts, isolation rules, extension patterns |
-| [SSOT_Schema.md](docs/SSOT_Schema.md) | Complete SSOT dict schema: all fields, types, lock ownership, access patterns |
-| [Strategy.md](docs/Strategy.md) | Strategy pipeline, entry filters, direction prediction, exit conditions, trade walk-through |
-| [Frontend_Design.md](docs/Frontend_Design.md) | GUI architecture, page reference, theme system, config binding, exe build |
-| [Setup_Guide.md](docs/Setup_Guide.md) | Dev environment, Upstox API, Google Sheets, cloud hosting, cron, exe compilation |
-| [User_Guide.md](docs/User_Guide.md) | All GUI pages explained, strategy examples, technical strategy implementation |
+| [Overview.md](../Docs/Overview.md) | What the system is, market coverage, operational hours, repo structure |
+| [System_Architecture.md](../Docs/System_Architecture.md) | Thread model, data flow diagrams, SSOT, REST API, startup/shutdown sequence |
+| [Technical_Design.md](../Docs/Technical_Design.md) | Technical design: all modules, contracts, position schema, design decisions, perf targets |
+| [Strategy.md](../Docs/Strategy.md) | Strategy pipeline, entry filters, direction prediction, exit conditions, trade walk-through |
+| [Setup_Guide.md](../Docs/Setup_Guide.md) | Dev environment, Upstox API, Google Sheets, cloud hosting, cron, exe compilation, run instructions |
+| [User_Guide.md](../Docs/User_Guide.md) | All GUI pages explained, strategy examples, technical strategy implementation |
 
 ---
 
@@ -49,45 +67,50 @@ Fully automated momentum trading system for Nifty 50 options via Upstox broker. 
 
 ```
 vijay_trading_setup-main/
-├── main.py                    # Entry point (13-step startup)
-├── source/                    # Config + credentials
-│   ├── system_configs.json    # 9-section: broker, auth, market, data, snapshots, display, GSheets, services, API
-│   ├── strategy_configs.json  # 7-section: mode, leaderboard, filters, direction, instruments, exits, positions
-│   └── credentials.json       # Upstox OAuth + GSheets service account (NEVER commit)
-├── services/                  # Thread-owning service orchestrators
-│   ├── api_server.py          # FastAPI REST server (:8080)
-│   ├── websocket_service.py   # WS_IO + WS_DataProcessor threads
-│   ├── strategy_service.py    # Leaderboard + SignalGen + PositionEval threads
-│   ├── snapshot_service.py    # Time-based + event-based CSV writes
-│   ├── background_service.py  # Capital sync + SSOTDump + LivePositions
-│   └── google_sheets_service.py # SSOT → 9 GSheets tabs
-├── strategy/                  # Trading strategy pipeline
-│   ├── signal_generator.py    # Overtake → entry filters → signal emission
-│   ├── entry_filters.py       # Sequential entry gate (6 filters)
-│   ├── direction_prediction.py # CE/PE direction: basic/post_settlement/ring_buffer
-│   ├── instrument_selection.py # Strike selection: ATM/custom/dynamic
-│   ├── position_evaluation.py # Full position lifecycle (25ms monitor)
-│   ├── exit_condition.py      # 6 exit triggers (pure, no I/O)
-│   └── order_management.py    # Paper simulate / Live broker API
-├── data_management/           # Market data pipeline
-│   ├── leaderboard.py         # 50ms rank cycle + overtake detection
-│   ├── websocket_data.py      # Tick parser + smart snapshot ring buffers
-│   └── instruments_manager.py # NSE master contract + instrument maps
-├── brokers/upstox/            # Upstox API wrappers
-├── snapshots/                 # CSV persistence (positions, leaderboards)
-├── utils/                     # Setup + runtime utilities
-├── GUI/                       # Desktop frontend (CustomTkinter)
-│   ├── app.py                 # Main window + nav
-│   ├── api_client.py          # HTTP client (stdlib only)
-│   └── pages/                 # 10 pages
-└── docs/                      # All documentation
+├── Backend/
+│   ├── trading_automation_service.py  # Production entry point (crash-recovery loop)
+│   ├── services/                      # Thread-owning service orchestrators
+│   │   ├── orchestrator.py            # 13-step startup entry point (dev / single-shot)
+│   │   ├── api_server.py              # FastAPI REST server (:8080)
+│   │   ├── websocket_service.py       # WS_IO + WS_DataProcessor threads
+│   │   ├── strategy_service.py        # Leaderboard + SignalGen + PositionEval threads
+│   │   ├── snapshot_service.py        # Time-based + event-based CSV writes
+│   │   ├── background_service.py      # Capital sync + SSOTDump + LivePositions
+│   │   └── google_sheets_service.py   # SSOT → 9 GSheets tabs
+│   ├── modules/
+│   │   ├── strategy/                  # Trading strategy pipeline
+│   │   │   ├── signal_generator.py    # Overtake → entry filters → signal emission
+│   │   │   ├── entry_filters.py       # Sequential entry gate (6 filters)
+│   │   │   ├── direction_prediction.py
+│   │   │   ├── instrument_selection.py
+│   │   │   ├── position_evaluation.py # Full position lifecycle (25ms monitor)
+│   │   │   ├── exit_condition.py      # 6 exit triggers (pure, no I/O)
+│   │   │   └── order_management.py    # Paper simulate / Live broker API
+│   │   ├── data_management/           # Market data pipeline
+│   │   │   ├── leaderboard.py         # 50ms rank cycle + overtake detection
+│   │   │   ├── websocket_data.py      # Tick parser + smart snapshot ring buffers
+│   │   │   └── instruments_manager.py # NSE master contract + instrument maps
+│   │   ├── google_sheets/             # GSheets write helpers
+│   │   ├── snapshots/                 # CSV persistence (positions, leaderboards)
+│   │   └── utils/                     # Setup + runtime utilities
+│   ├── brokers/upstox/                # Upstox API wrappers
+│   └── source/                        # Config + credentials
+│       ├── system_configs.json        # 9-section: broker, auth, market, data, snapshots, display, GSheets, services, API
+│       ├── strategy_configs.json      # 7-section: mode, leaderboard, filters, direction, instruments, exits, positions
+│       └── credentials.json           # Upstox OAuth + GSheets service account (NEVER commit)
+├── Frontend/
+│   └── GUI/                           # Desktop frontend (CustomTkinter)
+│       ├── app.py                     # Main window + nav
+│       ├── api_client.py              # HTTP client (stdlib only)
+│       └── pages/                     # 10 pages
+└── Docs/                              # All documentation
 ```
 
 ---
 
 ## Key Config Files
 
-### `source/system_configs.json` — 9 Sections
+### `Backend/source/system_configs.json` — 9 Sections
 ```
 broker      API timeouts, force_fetch
 auth        OAuth token time, headless browser, Playwright args
@@ -100,7 +123,7 @@ services    Capital sync, ssot_dump (60s), system_status (10s), resume flags
 api_server  Host (0.0.0.0), port (8080), CORS, instance_id
 ```
 
-### `source/strategy_configs.json` — 7 Sections
+### `Backend/source/strategy_configs.json` — 7 Sections
 ```
 trading_mode        paper | live
 leaderboard         50ms rank cycle, top/bottom 5, circuit filters
@@ -173,18 +196,18 @@ positions           max=4, lots=1, monitor=25ms, max_per_symbol=1, broker_sync (
 
 - [ ] Python 3.11 + venv + `pip install -r requirements.txt`
 - [ ] `playwright install chromium`
-- [ ] Upstox developer app created → API Key + Secret in `credentials.json`
-- [ ] TOTP key saved in `credentials.json`
+- [ ] Upstox developer app created → API Key + Secret in `Backend/source/credentials.json`
+- [ ] TOTP key saved in `Backend/source/credentials.json`
 - [ ] Google Cloud project → Sheets API + Drive API enabled
-- [ ] Service account created → key JSON in `credentials.json → google_sheets`
+- [ ] Service account created → key JSON in `Backend/source/credentials.json → google_sheets`
 - [ ] Google Sheet created + shared with service account email
-- [ ] `spreadsheet_id` set in `system_configs.json`
+- [ ] `spreadsheet_id` set in `Backend/source/system_configs.json`
 - [ ] Cloud VPS provisioned (2+ vCPU, 2+ GB RAM, Ubuntu 22.04, Mumbai region)
-- [ ] Code deployed to cloud + cron set for 08:30 Mon–Fri
+- [ ] Code deployed to cloud + cron set for 08:30 Mon–Fri (`python Backend/trading_automation_service.py`)
 - [ ] Port 8080 open in firewall
 - [ ] GUI compiled with PyInstaller + `preferences.json` path fixed for exe
 
-→ Full step-by-step: [Setup_Guide.md](docs/Setup_Guide.md)
+→ Full step-by-step: [Setup_Guide.md](Docs/Setup_Guide.md)
 
 ---
 
@@ -202,7 +225,7 @@ Backend:     http://YOUR_SERVER_IP:8080
 ## Important Notes
 
 - **Paper mode by default** — no real orders placed until `trading_mode.mode = "live"`
-- **Credentials file** (`source/credentials.json`) must NEVER be committed to git
+- **Credentials file** (`Backend/source/credentials.json`) must NEVER be committed to git
 - **ignore_market_hours** in system_configs — set `true` only for testing outside NSE hours
 - **All config changes via GUI** persist within 60 seconds (SSOTDump thread)
 - **Max positions** = number of concurrent PositionEval threads = `positions.max_positions`

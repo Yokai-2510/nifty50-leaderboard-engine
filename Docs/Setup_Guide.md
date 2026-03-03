@@ -30,7 +30,16 @@ cd vijay_trading_setup-main
 ### 1.2 Repository Structure Check
 ```bash
 ls
-# Should see: main.py  source/  services/  strategy/  GUI/  docs/  requirements.txt
+# Should see: Backend/  Frontend/  Docs/
+
+ls Backend/
+# Should see: services/  modules/  brokers/  source/  data/  trading_automation_service.py
+
+ls Backend/services/
+# Should see: orchestrator.py  api_server.py  websocket_service.py  strategy_service.py  ...
+
+ls Frontend/
+# Should see: GUI/  gui.py
 ```
 
 ---
@@ -81,8 +90,8 @@ Required for the automated Upstox OAuth login.
 
 The following must NEVER be committed to git:
 ```
-source/credentials.json    # API keys + secrets
-source/access_token.json   # OAuth token
+Backend/source/credentials.json    # API keys + secrets
+Backend/source/access_token.json   # OAuth token
 data/                      # all session data
 *.log
 __pycache__/
@@ -92,8 +101,8 @@ venv/
 
 Recommended `.gitignore`:
 ```gitignore
-source/credentials.json
-source/access_token.json
+Backend/source/credentials.json
+Backend/source/access_token.json
 data/
 *.log
 *.csv
@@ -167,7 +176,7 @@ The system uses Playwright to automate login. TOTP is needed for 2FA:
 2. Enable **Derivatives (F&O)** if not already active
 3. This is required to trade NSE options
 
-### 3.4 Fill in `source/credentials.json`
+### 3.4 Fill in `Backend/source/credentials.json`
 
 ```json
 {
@@ -214,7 +223,7 @@ Open the downloaded JSON file. It looks like:
 }
 ```
 
-Copy the entire content into `source/credentials.json` under the `google_sheets` key:
+Copy the entire content into `Backend/source/credentials.json` under the `google_sheets` key:
 ```json
 {
   "api_key": "...",
@@ -247,7 +256,7 @@ Copy the entire content into `source/credentials.json` under the `google_sheets`
    - Uncheck "Notify people"
    - Click Share
 
-### 4.5 Configure in `source/system_configs.json`
+### 4.5 Configure in `Backend/source/system_configs.json`
 
 ```json
 "google_sheets": {
@@ -329,14 +338,14 @@ playwright install-deps chromium
 
 # Transfer credentials from your local machine (never commit to git)
 # Run this on your LOCAL machine, not the server:
-scp source/credentials.json trader@YOUR_SERVER_IP:~/vijay_trading_setup-main/source/
+scp Backend/source/credentials.json trader@YOUR_SERVER_IP:~/vijay_trading_setup-main/Backend/source/
 ```
 
 ---
 
 ### 5.4 Cloud Configuration Settings
 
-In `source/system_configs.json` on the server, set:
+In `Backend/source/system_configs.json` on the server, set:
 
 ```json
 {
@@ -390,7 +399,7 @@ ufw enable
 crontab -e
 
 # Add this line (runs Monday–Friday at 08:30 IST):
-30 3 * * 1-5 /home/trader/vijay_trading_setup-main/venv/bin/python /home/trader/vijay_trading_setup-main/main.py >> /home/trader/logs/trading.log 2>&1
+30 3 * * 1-5 /home/trader/vijay_trading_setup-main/venv/bin/python /home/trader/vijay_trading_setup-main/Backend/trading_automation_service.py >> /home/trader/logs/trading.log 2>&1
 ```
 
 > **Note:** Cloud servers run in UTC by default. IST = UTC+5:30, so 08:30 IST = 03:00 UTC. Adjust if your server is set to IST.
@@ -416,7 +425,7 @@ After=network.target tailscaled.service
 Type=simple
 User=trader
 WorkingDirectory=/home/trader/vijay_trading_setup-main
-ExecStart=/home/trader/vijay_trading_setup-main/venv/bin/python main.py
+ExecStart=/home/trader/vijay_trading_setup-main/venv/bin/python Backend/trading_automation_service.py
 Restart=no
 StandardOutput=journal
 StandardError=journal
@@ -457,7 +466,7 @@ pyinstaller \
   --windowed \
   --name "Trading Setup" \
   --add-data "venv/lib/python3.11/site-packages/customtkinter:customtkinter" \
-  GUI/app.py
+  Frontend/GUI/app.py
 ```
 
 **Windows equivalent:**
@@ -467,7 +476,7 @@ pyinstaller `
   --windowed `
   --name "Trading Setup" `
   --add-data "venv\Lib\site-packages\customtkinter;customtkinter" `
-  GUI\app.py
+  Frontend\GUI\app.py
 ```
 
 ### 6.3 Output
@@ -551,7 +560,7 @@ Install from the App Store or `brew install tailscale`.
 
 ### 7.4 First Run — GUI Login
 
-1. Launch `Trading Setup.exe` (or `python GUI/app.py` in dev)
+1. Launch `Trading Setup.exe` (or `python Frontend/GUI/app.py` from project root in dev)
 2. On the login screen, enter:
    - **Backend URL**: `http://100.x.x.x:8080`  (use `tailscale ip -4` on the server to get this)
    - Or if using MagicDNS: `http://trading-server.tail1234ab.ts.net:8080`
@@ -566,7 +575,7 @@ Install from the App Store or `brew install tailscale`.
 
 ### 7.5 Change GUI Login Credentials
 
-In `source/system_configs.json` on the backend:
+In `Backend/source/system_configs.json` on the backend:
 ```json
 "gui_auth": {
   "username": "your_username",
@@ -622,26 +631,53 @@ SUPPORT:
 
 ---
 
-## Section 8 — Running in Development (Local Testing)
+## Section 8 — Running the System (Two Terminals)
 
-For testing outside market hours with both backend and GUI on the same machine:
+The backend and frontend run as **two separate processes** in two separate terminals. Always start the backend first.
 
-```bash
-# 1. Allow testing outside NSE hours
-# In source/system_configs.json, set:
+### 8.1 Allow Testing Outside Market Hours (first time only)
+In `Backend/Backend/source/system_configs.json` set:
+```json
 "market": { "ignore_market_hours": true }
-
-# 2. Start backend
-source venv/bin/activate
-python main.py
-
-# 3. In another terminal, start GUI
-python GUI/app.py
 ```
 
-On the login screen, enter your Tailscale IP (`http://100.x.x.x:8080`). Even locally, using the Tailscale IP ensures the connection method is identical to remote access — no special cases.
+### 8.2 Terminal 1 — Backend
 
-If Tailscale is not installed on the dev machine, you can temporarily use `http://127.0.0.1:8080` for local-only testing, then switch to the Tailscale IP for normal use.
+**Development (single-shot, dev/testing):**
+```bash
+cd vijay_trading_setup-main
+source venv/bin/activate          # Linux/Mac
+# venv\Scripts\activate           # Windows
+
+python Backend/services/orchestrator.py
+```
+
+**Production (recommended — auto-restarts on crash):**
+```bash
+python Backend/trading_automation_service.py
+```
+
+The backend starts FastAPI on port 8080. You will see:
+```
+[API] Started on 0.0.0.0:8080 | instance=local
+READY — all services running  |  Ctrl+C to exit
+```
+
+### 8.3 Terminal 2 — Frontend
+
+```bash
+cd vijay_trading_setup-main
+source venv/bin/activate          # Linux/Mac
+# venv\Scripts\activate           # Windows
+
+python Frontend/Frontend/GUI/app.py
+```
+
+On the login screen, enter:
+- **Backend URL**: `http://100.x.x.x:8080` (your Tailscale IP) — or `http://127.0.0.1:8080` for quick local testing only
+- **Username / Password**: from `Backend/Backend/source/system_configs.json → gui_auth`
+
+> Use the Tailscale IP even locally — it ensures the same connection path as remote access and saves re-entering on the server.
 
 ---
 
@@ -652,7 +688,7 @@ If Tailscale is not installed on the dev machine, you can temporarily use `http:
 # Replace 100.x.x.x with your Tailscale IP
 curl http://100.x.x.x:8080/health
 # Expected: {"status": "ok", "instance_id": "cloud", "is_running": false}
-# is_running becomes true after main.py fully initialises
+# is_running becomes true after orchestrator.py fully initialises
 ```
 
 ### 9.2 System Status Check
@@ -666,10 +702,10 @@ curl http://100.x.x.x:8080/status
 | Issue | Cause | Fix |
 |---|---|---|
 | `playwright install failed` | Missing system deps | `apt install libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libgbm1 libasound2` |
-| `Connection refused` on port 8080 | Backend not running | Start `python main.py` |
+| `Connection refused` on port 8080 | Backend not running | Start `python Backend/trading_automation_service.py` |
 | GUI shows "Cannot connect to backend" | Tailscale not running | Check Tailscale is active on both machines (`tailscale status`) |
-| Auth fails in browser login | Wrong credentials | Check `source/credentials.json` |
+| Auth fails in browser login | Wrong credentials | Check `Backend/source/credentials.json` |
 | GSheets not updating | Wrong spreadsheet_id or not shared | Re-share sheet with service account email |
 | `ignore_market_hours: false` during testing | Market closed | Set to `true` in system_configs.json for testing |
-| Token expired | Previous token > 24h old | Delete `source/access_token.json`, restart |
+| Token expired | Previous token > 24h old | Delete `Backend/source/access_token.json`, restart |
 | Cron not firing | UTC vs IST mismatch | Run `date` on server to check timezone; adjust cron hour accordingly |
