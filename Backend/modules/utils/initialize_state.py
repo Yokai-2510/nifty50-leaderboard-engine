@@ -354,7 +354,9 @@ def create_position_template() -> Dict[str, Any]:
             "confirmation_attempts": 0,
             "confirmation_timeout":  False,
             "broker_confirmed":      False,
-            "retry_count":           0
+            "retry_count":           0,
+            "manual_source":         None,    # "gui_single"|"gui_bulk"|"broker_sync"|None
+            "manual_already_closed": False    # True when broker already closed externally
         },
 
         # ─── Position Stats ───────────────────────────────────────────────────

@@ -70,8 +70,9 @@ def evaluate_position(state: dict, worker_id: int) -> None:
             if position is None:
                 continue
 
-            monitor_position(state, position, worker_id)
-            cleanup_position(state, position)
+            exited = monitor_position(state, position, worker_id)
+            if exited:
+                cleanup_position(state, position)
 
         except Exception as e:
             _log.opt(exception=True).error(f"WORKER-{worker_id} ERROR: {e}")
@@ -104,11 +105,10 @@ def _is_position_active(state: dict, symbol: str) -> bool:
 # Monitor loop
 # ---------------------------------------------------------------------------
 
-def monitor_position(state: dict, position: dict, worker_id: int) -> None:
+def monitor_position(state: dict, position: dict, worker_id: int) -> bool:
     # Tight loop: checks exit triggers on every iteration.
     exits_cfg  = state["config"]["strategy"]["exit_conditions"]
     monitor_ms = state["config"]["strategy"]["positions"].get("monitor_interval_ms", 25) / 1000.0
-    mode       = position["position_details"]["mode"]
 
     while state["system"]["is_running"]:
         # Snapshot market data in one lock acquire, then work lock-free.
@@ -125,19 +125,30 @@ def monitor_position(state: dict, position: dict, worker_id: int) -> None:
         # Check if a manual exit was detected externally (background_service sets trigger)
         trigger = position["exit_details"]["trigger"]
         if trigger == "MANUAL":
-            # Background service already set the trigger — place exit order now
+            # External broker/manual-close detection may already carry a filled exit.
+            if (position["exit_details"].get("status") == "FILLED" and
+                    position["exit_details"].get("fill_time_epoch", 0.0) > 0):
+                return True
+
+            # MANUAL trigger without filled exit -> place order now.
             _set_exit_trigger(position, "MANUAL")
-            order_management.place_exit_order(state, position, worker_id)
-            break
+            success = order_management.place_exit_order(state, position, worker_id)
+            if success:
+                return True
+            time.sleep(monitor_ms)
+            continue
 
         triggered, trigger_name = evaluate_exit_criteria(position, exits_cfg)
         if triggered:
             _set_exit_trigger(position, trigger_name)
             success = order_management.place_exit_order(state, position, worker_id)
             if success:
-                break
+                return True
 
         time.sleep(monitor_ms)
+
+    # Loop ended due shutdown/stop flag before a confirmed exit.
+    return False
 
 
 def _snapshot_market_data(state: dict, symbol: str) -> tuple:
@@ -303,7 +314,9 @@ def _finalize_pnl(position: dict) -> None:
     # Derive total holding latency
     lat = position["advanced_details"]["latency"]
     if ed["fill_time_epoch"] > 0 and exd["fill_time_epoch"] > 0:
-        lat["total_holding_ms"] = (exd["fill_time_epoch"] - ed["fill_time_epoch"]) * 1000
+        hold_sec = max(0.0, exd["fill_time_epoch"] - ed["fill_time_epoch"])
+        stats["holding_time_seconds"] = hold_sec
+        lat["total_holding_ms"] = hold_sec * 1000
 
 
 def _fill_derived_latency(position: dict) -> None:

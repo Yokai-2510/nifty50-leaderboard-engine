@@ -220,12 +220,29 @@ def _detect_manual_close(position: dict, broker_p: dict) -> None:
     now     = time.time()
     now_ist = epoch_to_ist(now)
 
-    position["exit_details"]["trigger"]            = "MANUAL"
-    position["exit_details"]["trigger_time_epoch"] = now
-    position["exit_details"]["trigger_time_ist"]   = now_ist
-    position["exit_details"]["trigger_price"]      = broker_p.get(
-        "last_price", position["position_stats"]["current_ltp"]
-    )
+    exd = position["exit_details"]
+    fill_price = broker_p.get("last_price", position["position_stats"]["current_ltp"])
+
+    exd["trigger"]            = "MANUAL"
+    exd["trigger_time_epoch"] = now
+    exd["trigger_time_ist"]   = now_ist
+    exd["trigger_price"]      = fill_price
+    exd["status"]             = "FILLED"
+    exd["filled_price"]       = fill_price
+    exd["filled_quantity"]    = position["instrument_details"].get("quantity", 0)
+    exd["fill_time_epoch"]    = now
+    exd["fill_time_ist"]      = now_ist
+    exd["broker_confirmed"]   = True
+    exd["manual_source"]      = "broker_sync"
+    exd["manual_already_closed"] = True
+
+    lat = position.get("advanced_details", {}).get("latency", {})
+    lat["exit_trigger_epoch"] = now
+    lat["exit_trigger_ist"]   = now_ist
+    lat["exit_fill_epoch"]    = now
+    lat["exit_fill_ist"]      = now_ist
+    lat["trigger_to_exit_fill_ms"] = 0.0
+
     position["advanced_details"]["broker_position_data"] = broker_p.copy()
 
     # Also sync final broker PnL at close

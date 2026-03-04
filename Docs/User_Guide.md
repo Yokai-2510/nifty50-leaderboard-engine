@@ -51,18 +51,16 @@ Click any sidebar item to navigate. Pages remember their scroll position.
 |---|---|---|
 | Resume Trades | POST /control/start | Allows signals to be processed |
 | Pause Trades | POST /control/stop | Blocks new signals (existing positions continue) |
-| Exit All | POST /control/exit_positions | Immediately exits all ACTIVE positions |
+| Exit All | POST /control/exit_positions | Marks all ACTIVE positions for `MANUAL` exit |
 
 Controls are greyed out when offline.
 
-**6 Stat Cards:**
+**4 Stat Cards:**
 | Card | Source |
 |---|---|
 | Active Positions | Count of ACTIVE positions in SSOT |
 | Closed Positions | Count of CLOSED positions |
 | Total PnL ₹ | realized + unrealized PnL |
-| Best Trade ₹ | Largest final_pnl among closed positions |
-| Worst Trade ₹ | Most negative final_pnl |
 | Win Rate % | Wins / Total closed × 100 |
 
 **Secondary Row:**
@@ -92,7 +90,7 @@ Controls are greyed out when offline.
 
 **Closed Trades tab:**
 - Table of all closed positions (most recent first)
-- Columns: Symbol, Type, Strike, Entry ₹, Exit ₹, PnL %, Exit Trigger, Hold Time
+- Columns: Mode, Symbol, Type, Strike, Entry ₹, Exit ₹, Theo PnL ₹, Actual PnL ₹, PnL %, Charges, Trigger, Hold Time
 - Hold Time = duration from entry fill to exit fill
 
 ---
@@ -105,8 +103,7 @@ Contains all strategy trading parameters. Changes save **immediately** (live PAT
 | Field | What it does |
 |---|---|
 | Mode | `paper` = no real orders; `live` = real orders placed |
-| Place Actual Orders | Override: force real orders even if mode = paper |
-| Require Broker Confirmation | Wait for fill confirmation before marking ACTIVE |
+| Execution safety | Entry/exit execution follows each position's own mode; existing paper positions never route to live broker even if mode is changed mid-session |
 
 **Tab: Leaderboard**
 | Field | Default | What it does |
@@ -277,14 +274,14 @@ Services monitored:
 ### 2.1 What the Backend Does (Summary)
 
 ```
-08:30  Starts up → loads config → authenticates → fetches instruments
-08:55  Saves pre-market leaderboard snapshot
-09:09  Saves post-settlement option premiums (used for direction bias)
-09:15  Strategy activates → bootstrap orders fire → continuous monitoring begins
-09:15–15:20  Active trading: overtakes → signals → positions → exits
-15:20  EOD square-off begins
-15:30  EOD snapshot saved
-15:45  Auto-shutdown
+08:45  Starts up -> loads config -> authenticates -> fetches instruments
+09:08  Optional pre-market snapshot
+09:10  Optional post-settlement snapshot
+09:15  Strategy activates -> bootstrap orders fire -> continuous monitoring begins
+09:15-market close  Active trading: overtakes -> signals -> positions -> exits
+market close - 2 min  EOD square-off trigger (runtime-aligned)
+15:30  EOD snapshot (if enabled)
+market close + 15 min  Auto-shutdown
 ```
 
 ### 2.2 How Market Data Flows
@@ -321,9 +318,10 @@ Upstox WebSocket
 |---|---|---|
 | Entry fill | Simulated at ask + slippage | Real order → real fill |
 | Exit fill | Simulated at bid - slippage | Real order → real fill |
-| PnL calculation | Theoretical (LTP-based) | Broker-reported PnL |
+| PnL calculation | Theoretical + actual(net) with simulated charges | Broker-reported realistic PnL |
 | Risk | Zero | Real money |
 | Google Sheets | Updated same as live | Updated same as paper |
+| Mode switch while active positions | Existing paper positions stay paper on exit | Existing live positions stay live on exit |
 
 ---
 

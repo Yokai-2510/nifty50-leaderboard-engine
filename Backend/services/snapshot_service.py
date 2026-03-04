@@ -31,6 +31,9 @@ import csv
 from pathlib import Path
 from datetime import datetime, time as dt_time
 from typing import Dict, Any
+from zoneinfo import ZoneInfo
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 def start_snapshot_service(state: Dict[str, Any]) -> bool:
@@ -53,10 +56,17 @@ def stop_snapshot_service(state: Dict[str, Any]) -> None:
 
 def monitor_snapshots(state: Dict[str, Any]) -> None:
     """Watches time and event queues — triggers snapshot writes at the right moments."""
-    from snapshots.pre_market_leaderboard import save_pre_market_snapshot
-    from snapshots.pre_market_settlement import save_pre_market_settlement_snapshot
-    from snapshots.market_open_leaderboard import save_market_open_snapshot
-    from snapshots.eod_leaderboard import save_eod_snapshot
+    try:
+        from snapshots.pre_market_leaderboard import save_pre_market_snapshot
+        from snapshots.pre_market_settlement import save_pre_market_settlement_snapshot
+        from snapshots.market_open_leaderboard import save_market_open_snapshot
+        from snapshots.eod_leaderboard import save_eod_snapshot
+    except ModuleNotFoundError:
+        # Fallback for deployments where import path is rooted at Backend package.
+        from modules.snapshots.pre_market_leaderboard import save_pre_market_snapshot
+        from modules.snapshots.pre_market_settlement import save_pre_market_settlement_snapshot
+        from modules.snapshots.market_open_leaderboard import save_market_open_snapshot
+        from modules.snapshots.eod_leaderboard import save_eod_snapshot
 
     # snapshot_config loaded from system_configs.json["snapshots"]
     snapshot_config = state.get("config", {}).get("snapshots", {})
@@ -68,7 +78,7 @@ def monitor_snapshots(state: Dict[str, Any]) -> None:
         "eod_15_30":                     False
     }
 
-    last_reset_date              = datetime.now().date()
+    last_reset_date              = datetime.now(_IST).date()
     last_live_leaderboard_update = 0.0
 
     live_config   = snapshot_config.get("live_leaderboard", {})
@@ -77,7 +87,7 @@ def monitor_snapshots(state: Dict[str, Any]) -> None:
 
     while state.get("system", {}).get("is_running", False):
         try:
-            current_time = datetime.now()
+            current_time = datetime.now(_IST)
             current_date = current_time.date()
 
             # Daily reset at midnight
@@ -208,7 +218,10 @@ def _check_time_based_snapshots(
 
 def _process_snapshot_queues(state: Dict[str, Any]) -> None:
     # Drains positions_closed_pending; persists each closed position to disk.
-    from snapshots.position_closed import save_position_closed_snapshot
+    try:
+        from snapshots.position_closed import save_position_closed_snapshot
+    except ModuleNotFoundError:
+        from modules.snapshots.position_closed import save_position_closed_snapshot
 
     locks       = state.get("locks", {})
     system_lock = locks.get("system")
@@ -248,7 +261,7 @@ def _update_live_leaderboard(
         filepath      = snapshots_dir / live_filename
 
         current_time  = time.time()
-        ist_timestamp = datetime.fromtimestamp(current_time).strftime(
+        ist_timestamp = datetime.fromtimestamp(current_time, tz=_IST).strftime(
             "%Y-%m-%d %H:%M:%S.%f"
         )[:-3]
 

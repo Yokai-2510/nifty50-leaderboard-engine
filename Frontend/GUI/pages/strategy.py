@@ -46,9 +46,8 @@ class StrategyPage(ConfigPage):
                           "trading_mode.mode", ["paper", "live"])
         ctk.CTkLabel(
             c,
-            text=("Derived fields (auto-managed): "
-                  "place_actual_orders and require_broker_confirmation. "
-                  "They now follow Trading Mode automatically to prevent mixed states."),
+            text=("System-managed fields: place_actual_orders and "
+                  "require_broker_confirmation follow Trading Mode."),
             font=("Helvetica", 11),
             text_color=self.c["muted"],
             wraplength=760,

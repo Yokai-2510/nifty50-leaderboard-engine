@@ -34,7 +34,7 @@ When a Nifty 50 stock suddenly jumps to the **#1 position** in the daily gainers
 3. **Trailing Target** — extend target upward once activated, exit on pullback
 4. **Trailing Stop Loss** — trail below peak LTP once armed
 5. **Time Exit** — force-close after max holding time (default: 120s)
-6. **EOD Square-Off** — exit all before market close (default: 15:20)
+6. **EOD Square-Off** — exit all before market close (runtime: market close - 2 minutes)
 
 ---
 
@@ -87,10 +87,10 @@ When a Nifty 50 stock suddenly jumps to the **#1 position** in the daily gainers
 | 08:55 | Pre-market snapshot (leaderboard CSV) |
 | 09:09 | Post-settlement snapshot (option premiums) |
 | 09:15 | Market opens — strategy activates, bootstrap orders fire |
-| 09:15–15:20 | Active trading (signals, entries, exits) |
-| 15:20 | EOD square-off begins |
+| 09:15-market close | Active trading (signals, entries, exits) |
+| market close - 2 min | EOD square-off begins (runtime-aligned) |
 | 15:30 | EOD snapshot saved |
-| 15:45 | System shuts down |
+| market close + 15 min | System auto-shutdown |
 
 ---
 

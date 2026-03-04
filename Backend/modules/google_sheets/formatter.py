@@ -110,8 +110,9 @@ def build_summary_dashboard_rows(state: dict) -> List[List[Any]]:
 # ---------------------------------------------------------------------------
 
 _ACTIVE_HEADERS = [
-    "Mode", "Symbol", "Type", "Strike", "Direction", "Qty", "Entry", "LTP",
-    "TheoPnL₹", "ActualPnL₹", "PnL%", "SL", "Target", "TSL", "HoldTime", "EntryTime",
+    "Mode", "Symbol", "Type", "Strike", "Direction", "Qty",
+    "Entry", "LTP", "TheoPnL₹", "ActualPnL₹", "PnL%",
+    "SL", "Target", "TSL", "HoldTime", "HoldSeconds", "EntryTime", "EntryConfirmed",
 ]
 
 
@@ -149,7 +150,9 @@ def build_active_positions_rows(state: dict) -> List[List[Any]]:
             round(stat.get("target_price", 0.0), 2),
             tsl_str,
             hold_str,
+            round(_to_float(hold_s), 2),
             ent.get("fill_time_ist", ""),
+            "YES" if ent.get("broker_confirmed", False) else ("SIMULATED" if str(pd.get("mode", "paper")).lower() == "paper" else "NO"),
         ])
 
     return rows
@@ -160,9 +163,11 @@ def build_active_positions_rows(state: dict) -> List[List[Any]]:
 # ---------------------------------------------------------------------------
 
 _CLOSED_HEADERS = [
-    "Mode", "Symbol", "Type", "Strike", "Direction", "Qty", "Entry", "Exit",
-    "TheoPnL₹", "ActualPnL₹", "PnL%", "Charges₹", "Trigger", "HoldTime",
-    "EntryTime", "ExitTime", "Outcome", "BrokerConfirmed",
+    "Mode", "Symbol", "Type", "Strike", "Direction", "Qty",
+    "Entry", "Exit", "Trigger", "TriggerPrice", "HoldTime", "HoldSeconds",
+    "EntryTime", "ExitTime",
+    "TheoPnL₹", "ActualPnL₹", "PnL%", "Charges₹",
+    "Outcome", "EntryConfirmed", "ExitConfirmed",
 ]
 
 
@@ -192,15 +197,18 @@ def build_closed_positions_rows(state: dict) -> List[List[Any]]:
             inst.get("quantity", 0),
             round(ent.get("filled_price", 0.0), 2),
             round(ext.get("filled_price", 0.0), 2),
+            ext.get("trigger", ""),
+            round(ext.get("trigger_price", 0.0), 2),
+            hold_str,
+            round(_to_float(hold_s), 2),
+            ent.get("fill_time_ist", ""),
+            ext.get("fill_time_ist", ""),
             round(stat.get("final_pnl", 0.0), 2),
             round(stat.get("final_pnl_realistic", 0.0), 2),
             round(stat.get("final_pnl_pct", 0.0), 2),
             round(stat.get("charges_simulated", 0.0), 2),
-            ext.get("trigger", ""),
-            hold_str,
-            ent.get("fill_time_ist", ""),
-            ext.get("fill_time_ist", ""),
             pd.get("outcome", ""),
+            "YES" if ent.get("broker_confirmed", False) else ("SIMULATED" if str(pd.get("mode", "paper")).lower() == "paper" else "NO"),
             "SIMULATED" if str(pd.get("mode", "paper")).lower() == "paper"
             else ("YES" if ext.get("broker_confirmed", False) else "NO"),
         ])

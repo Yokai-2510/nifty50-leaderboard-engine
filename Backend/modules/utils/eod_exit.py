@@ -9,6 +9,9 @@ Live mode:  calls broker exit_all_positions API first, then runs same cleanup.
 import time
 from datetime import datetime
 from typing import Dict, Any
+from zoneinfo import ZoneInfo
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 def exit_all_positions_eod(state: Dict[str, Any]) -> int:
@@ -16,17 +19,26 @@ def exit_all_positions_eod(state: Dict[str, Any]) -> int:
     Exit all ACTIVE positions. Returns count of positions closed.
     Called at EOD square-off time and during graceful shutdown.
     """
-    mode = state["config"].get("strategy", {}).get("trading_mode", {}).get("mode", "paper")
+    with state["locks"]["positions"]:
+        active_positions = [
+            p for p in state["positions"]["positions"]
+            if p.get("position_details", {}).get("status") == "ACTIVE"
+        ]
 
-    # Live: call broker API first
-    if mode == "live":
+    has_live_active = any(
+        str(p.get("position_details", {}).get("mode", "paper")).lower() == "live"
+        for p in active_positions
+    )
+
+    # Live: call broker API first (only if any active live positions exist).
+    if has_live_active:
         _broker_exit_all(state)
 
     # Close all ACTIVE positions in SSOT
     closed_count = _close_active_positions(state)
 
     if closed_count > 0:
-        print(f"[EOD] Closed {closed_count} positions (mode={mode})")
+        print(f"[EOD] Closed {closed_count} positions")
 
     return closed_count
 
@@ -53,8 +65,10 @@ def _broker_exit_all(state: Dict[str, Any]) -> None:
 
 def _close_active_positions(state: Dict[str, Any]) -> int:
     """Mark all ACTIVE positions as CLOSED with EOD_SQUAREOFF trigger."""
+    from strategy.strategy_utils import calculate_paper_charges
+
     now     = time.time()
-    now_ist = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    now_ist = datetime.fromtimestamp(now, tz=_IST).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     closed  = 0
 
     with state["locks"]["positions"]:
@@ -70,6 +84,7 @@ def _close_active_positions(state: Dict[str, Any]) -> int:
             current_ltp  = stat.get("current_ltp", 0.0)
             entry_price  = ent.get("filled_price", 0.0)
             quantity     = position.get("instrument_details", {}).get("quantity", 0)
+            pos_mode     = str(pd.get("mode", "paper")).lower()
 
             # Set exit details
             ext["trigger"]            = "EOD_SQUAREOFF"
@@ -81,6 +96,7 @@ def _close_active_positions(state: Dict[str, Any]) -> int:
             ext["fill_time_epoch"]    = now
             ext["fill_time_ist"]      = now_ist
             ext["status"]             = "FILLED"
+            ext["broker_confirmed"]   = (pos_mode == "live")
 
             # Set position status
             pd["status"]           = "CLOSED"
@@ -98,6 +114,16 @@ def _close_active_positions(state: Dict[str, Any]) -> int:
             stat["final_pnl"]     = round(pnl, 2)
             stat["final_pnl_pct"] = round(pnl_pct, 2)
 
+            if pos_mode == "paper":
+                charges = calculate_paper_charges(entry_price, current_ltp, quantity)
+                stat["charges_simulated"] = round(charges, 2)
+                stat["final_pnl_realistic"] = round(pnl - charges, 2)
+            else:
+                stat["final_pnl_realistic"] = round(
+                    stat.get("broker_pnl", pnl),
+                    2
+                )
+
             # Holding time
             entry_epoch = ent.get("fill_time_epoch", now)
             stat["holding_time_seconds"] = round(now - entry_epoch, 2)
@@ -106,7 +132,7 @@ def _close_active_positions(state: Dict[str, Any]) -> int:
             pd["outcome"] = "WIN" if pnl > 0 else ("LOSS" if pnl < 0 else "BREAKEVEN")
 
             # Queue for snapshot
-            state["snapshot_queues"]["positions_closed_pending"].append(position)
+            state["snapshot_queues"]["positions_closed_pending"].append(position.copy())
 
             closed += 1
 

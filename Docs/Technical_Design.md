@@ -533,3 +533,76 @@ fastapi               # REST API server
 uvicorn               # ASGI server for FastAPI
 pandas                # DataFrame operations (snapshots)
 ```
+
+---
+
+## 14. Design Decisions (Explicit)
+
+### 14.1 SSOT In-Memory vs Redis
+
+Decision:
+- Keep SSOT in-process memory (`state` dict + section locks).
+- Do not introduce Redis in this version.
+
+Why:
+- Strategy hot path is intra-process and lock-scoped, with sub-millisecond read cost.
+- Redis adds network serialization/deserialization and operational overhead.
+- Current feature set does not require cross-process consensus for trading decisions.
+
+When to reconsider Redis:
+- multi-backend active/active deployment,
+- external workers mutating live trading state,
+- strict durability requirements for every state mutation.
+
+### 14.2 Ring Buffer Storage Placement
+
+Decision:
+- Keep option ring buffers in module-level runtime structures, not persisted in SSOT JSON.
+
+Why:
+- ring buffer data is high-frequency and transient,
+- serializing this data into config/state dumps is expensive and unnecessary,
+- strategy only needs recent history windows, not full persistence.
+
+### 14.3 Paper and Live Position Lifecycles
+
+Decision:
+- Position mode captured at entry (`position_details.mode`) is authoritative for all exit actions.
+
+Behavior:
+- paper entry -> paper exit simulation, even if global mode later becomes live.
+- live entry -> live broker exit, even if global mode later becomes paper.
+- manual broker-detected close (`quantity=0` from broker sync) is treated as already-filled exit, no extra sell order is sent.
+
+### 14.4 Exit-All Control Semantics
+
+Decision:
+- `POST /control/exit_positions` is a manual operator action, not EOD.
+
+Behavior:
+- marks all active positions with `MANUAL` trigger,
+- each position exits through its own paper/live path,
+- closed-trade trigger labels remain accurate (`MANUAL` vs `EOD_SQUAREOFF`).
+
+### 14.5 Market-Time Authority
+
+Decision:
+- Trading-day and market open/close come from Upstox calendar/timings API when enabled.
+- Fallback timings are used only if API is unavailable and fallback is allowed.
+- EOD trigger comparisons use IST explicitly.
+
+---
+
+## 15. Cloud Scheduling Model
+
+Recommended on EC2:
+- `systemd` service for process supervision and restart-on-failure.
+- `systemd` timer for weekday market start schedule in IST.
+
+Alternative:
+- cron is supported, but timezone conversion mistakes are common on UTC hosts.
+
+Operational rule:
+- start backend before market (open - 30m),
+- allow internal auto-shutdown at close + 15m,
+- let graceful shutdown generate artifacts and persist session state.

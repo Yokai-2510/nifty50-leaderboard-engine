@@ -43,6 +43,9 @@ Notes:
 """
 
 from datetime import datetime, time as dt_time
+from zoneinfo import ZoneInfo
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 def evaluate_exit_criteria(position: dict, exits_cfg: dict) -> tuple:
@@ -144,7 +147,7 @@ def _check_eod_squareoff(position: dict, cfg: dict) -> tuple:
     if not eod_cfg.get("enabled", True):
         return False, None
     h, m, s = map(int, eod_cfg["square_off_time"].split(":"))
-    if datetime.now().time() >= dt_time(h, m, s):
+    if datetime.now(_IST).time() >= dt_time(h, m, s):
         return True, "EOD_SQUAREOFF"
     return False, None
 

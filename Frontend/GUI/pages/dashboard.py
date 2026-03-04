@@ -187,13 +187,6 @@ class DashboardPage(BasePage):
             lbl.pack(anchor="w")
             self._pc_labels[key] = lbl
 
-        # ── Trading overrides card ────────────────────────────────────────────
-        ov_card = self._card(scroll)
-        ov_card.pack(fill="x", padx=4, pady=(0, 8))
-        self._section_lbl(ov_card, "TRADING OVERRIDES  ·  testing / special sessions")
-        self._sep(ov_card)
-        self._build_overrides(ov_card)
-
         # ── Quick links card ───────────────────────────────────────────────────
         links_card = self._card(scroll)
         links_card.pack(fill="x", padx=4, pady=(0, 8))
@@ -236,74 +229,15 @@ class DashboardPage(BasePage):
             self._do_render(**cached)
         self._schedule_fetch(0 if not cached else 8_000)
 
-    # ── Trading overrides ─────────────────────────────────────────────────────
-    def _build_overrides(self, parent):
-        """Two live toggles: ignore market hours + ignore market day."""
-        cfg     = getattr(self.app, "_configs", {})
-        sys_cfg = cfg.get("system", {})
-        mkt     = sys_cfg.get("market", {})
-        cal     = mkt.get("market_calendar", {})
-
-        row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", padx=14, pady=(6, 12))
-
-        def _make_toggle(frame, label, hint, current_val, key_path):
-            col = ctk.CTkFrame(frame, fg_color="transparent")
-            col.pack(side="left", padx=(0, 32))
-
-            ctk.CTkLabel(col, text=label,
-                         font=("Helvetica", 11, "bold"),
-                         text_color=self.c["text"]).pack(anchor="w")
-            ctk.CTkLabel(col, text=hint,
-                         font=("Helvetica", 9),
-                         text_color=self.c["muted"],
-                         wraplength=240, justify="left").pack(anchor="w", pady=(1, 4))
-
-            var = ctk.BooleanVar(value=current_val)
-            sw  = ctk.CTkSwitch(
-                col, text="", variable=var, width=48,
-                progress_color=self.c["warning"],
-                button_color=self.c["text"],
-                command=lambda kp=key_path, v=var: self._patch_override(kp, v.get()),
-            )
-            sw.pack(anchor="w")
-            return var, sw
-
-        ignore_hours = mkt.get("ignore_market_hours", False)
-        ignore_day   = cal.get("ignore_market_day",   False)
-
-        self._ov_hours_var, _ = _make_toggle(
-            row,
-            "Ignore Market Hours",
-            "Trade at any time of day (bypass 09:15–15:30 window). "
-            "Useful for testing outside NSE hours.",
-            ignore_hours,
-            "market.ignore_market_hours",
-        )
-        self._ov_day_var, _ = _make_toggle(
-            row,
-            "Ignore Market Day",
-            "Trade on weekends & holidays (bypass holiday/weekend guard). "
-            "Use for Muhurat sessions or testing.",
-            ignore_day,
-            "market.market_calendar.ignore_market_day",
-        )
-
-    def _patch_override(self, key_path: str, value: bool):
-        if not self.app.api:
-            return
-        def _go():
-            self.app.api.patch_config_live("system", key_path, value)
-        threading.Thread(target=_go, daemon=True).start()
-
     # ── Quick links helper ────────────────────────────────────────────────────
     def _build_quick_links(self, parent):
         from pathlib import Path
         cfg     = getattr(self.app, "_configs", {})
         sys_cfg = cfg.get("system", {})
         gs_cfg  = sys_cfg.get("google_sheets", {})
-        api_cfg = sys_cfg.get("api_server", {})
         links_cfg = sys_cfg.get("quick_links", {})
+        frontend_root = Path(__file__).resolve().parents[2]
+        project_root = frontend_root.parent
 
         btn_kw = dict(
             height=30, corner_radius=6, font=("Helvetica", 11),
@@ -329,9 +263,10 @@ class DashboardPage(BasePage):
         ).pack(side="left", padx=(0, 8))
 
         # ── Backend API docs — FastAPI Swagger ─────────────────────────────
-        api_host = "localhost"
-        api_port = api_cfg.get("port", 8080)
-        api_url  = f"http://{api_host}:{api_port}/docs"
+        base_api = "http://localhost:8080"
+        if getattr(self.app, "api", None):
+            base_api = str(getattr(self.app.api, "base_url", base_api)).rstrip("/")
+        api_url = f"{base_api}/docs"
         ctk.CTkButton(
             parent, text="🔗  Backend API", width=125, **btn_kw,
             command=lambda u=api_url: self._open_url(u),
@@ -339,8 +274,16 @@ class DashboardPage(BasePage):
 
         # ── User Guide — open local HTML, or show grayed placeholder ──────
         guide_path = links_cfg.get("user_guide_path", "docs/user_docs/index.html")
-        guide_full = Path(__file__).parent.parent.parent / guide_path
-        if guide_full.exists():
+        guide_candidates = []
+        gp = Path(guide_path)
+        if gp.is_absolute():
+            guide_candidates.append(gp)
+        else:
+            guide_candidates.append(frontend_root / gp)
+            guide_candidates.append(project_root / gp)
+
+        guide_full = next((p for p in guide_candidates if p.exists()), None)
+        if guide_full is not None:
             ctk.CTkButton(
                 parent, text="🔗  User Guide", width=115, **btn_kw,
                 command=lambda p=guide_full: self._open_url(p.as_uri()),

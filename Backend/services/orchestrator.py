@@ -105,6 +105,27 @@ def _build_session_window(state: dict) -> tuple:
     return open_dt - timedelta(minutes=30), close_dt + timedelta(minutes=15), open_dt, close_dt
 
 
+def _sync_runtime_eod_squareoff(state: dict, close_dt: datetime, log) -> None:
+    """
+    Keep strategy EOD trigger aligned with today's market close.
+    Runtime target = market_close - 2 minutes.
+    """
+    runtime_eod = (close_dt - timedelta(minutes=2)).time().strftime("%H:%M:%S")
+    try:
+        with state["locks"]["config"]:
+            eod_cfg = (
+                state["config"]
+                .get("strategy", {})
+                .get("exit_conditions", {})
+                .get("eod_exit", {})
+            )
+            if eod_cfg.get("enabled", True):
+                eod_cfg["square_off_time"] = runtime_eod
+                log.info(f"EOD square-off aligned to market close: {runtime_eod} IST")
+    except Exception:
+        pass
+
+
 def _sleep_until(target_dt: datetime, log) -> None:
     while True:
         now = datetime.now(_IST)
@@ -116,6 +137,26 @@ def _sleep_until(target_dt: datetime, log) -> None:
             f"({int(remain // 60)}m {int(remain % 60)}s remaining)"
         )
         time.sleep(min(60, max(1, int(remain))))
+
+
+def _update_market_status(
+    state: dict,
+    now_ist: datetime,
+    open_dt: datetime,
+    close_dt: datetime,
+    shutdown_dt: datetime
+) -> None:
+    if now_ist < open_dt:
+        status = "PRE_OPEN"
+    elif now_ist <= close_dt:
+        status = "OPEN"
+    elif now_ist < shutdown_dt:
+        status = "POST_CLOSE"
+    else:
+        status = "SHUTDOWN"
+
+    with state["locks"]["system"]:
+        state["system"]["market_status"] = status
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +194,7 @@ def main() -> None:
         return
 
     start_dt, shutdown_dt, open_dt, close_dt = _build_session_window(state)
+    _sync_runtime_eod_squareoff(state, close_dt, log)
     now = datetime.now(_IST)
 
     if now >= shutdown_dt:
@@ -186,6 +228,7 @@ def main() -> None:
     log.success("System initialized — auth, instruments, session ready")
 
     start_session(state)               # Set is_running=True, record session_started_at
+    _update_market_status(state, datetime.now(_IST), open_dt, close_dt, shutdown_dt)
 
     if not start_websocket_service(state):  # Launch WS-IO thread + data-processor thread
         log.error("WebSocket service failed to start — exiting")
@@ -207,7 +250,9 @@ def main() -> None:
     log.success("READY — all services running  |  Ctrl+C to exit")
 
     while state["system"]["is_running"]:
-        if datetime.now(_IST) >= shutdown_dt:
+        now_ist = datetime.now(_IST)
+        _update_market_status(state, now_ist, open_dt, close_dt, shutdown_dt)
+        if now_ist >= shutdown_dt:
             log.info(
                 f"Auto-shutdown trigger reached ({shutdown_dt.strftime('%H:%M:%S')} IST) "
                 f"— stopping session"

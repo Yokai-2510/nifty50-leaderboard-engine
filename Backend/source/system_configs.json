@@ -19,7 +19,7 @@
   "auth": {
     "token_reset_time": "03:30",
     "token_expiry_buffer_min": 5,
-    "headless": false,
+    "headless": true,
     "login_timeout_sec": 60,
     "playwright_args": [
       "--disable-web-security",
@@ -28,7 +28,7 @@
     ]
   },
   "market": {
-    "ignore_market_hours": true,
+    "ignore_market_hours": false,
     "timing": {
       "market_open": "09:15:00",
       "market_close": "15:30:00",
@@ -38,7 +38,7 @@
       "_doc": "Upstox holiday and timing API integration. enabled: call Upstox /market/holidays and /market/timings at startup to determine if today is a valid trading day and get live session hours. ignore_market_day: bypass the weekend/holiday guard (e.g. for testing or muhurat sessions). use_api_timings: replace hardcoded timing.market_open/close with live values from Upstox API. exchange: the exchange segment to check (NFO for Nifty options). fallback_to_config_on_error: if the API call fails, fall back to timing config values instead of blocking trading.",
       "enabled": true,
       "ignore_market_day": false,
-      "use_api_timings": false,
+      "use_api_timings": true,
       "exchange": "NFO",
       "api_timeout_seconds": 10,
       "fallback_to_config_on_error": true
@@ -219,7 +219,7 @@
   "quick_links": {
     "upstox_url": "https://upstox.com",
     "google_sheets_url": "https://docs.google.com/spreadsheets/d/1iJSXJkM2cWoyPD1DMdyFmH2WxWbgyZYzn0HXVQl_0yg",
-    "user_guide_path": "docs/user_docs/index.html",
+    "user_guide_path": "Docs/User_Guide.md",
     "cloud_server_url": ""
   }
 }

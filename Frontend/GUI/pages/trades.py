@@ -262,9 +262,9 @@ class TradesPage(BasePage):
             return
 
         # Header
-        cols   = ["Symbol", "Type", "Strike", "Entry ₹", "Exit ₹",
-                  "Gross %", "Net PnL ₹", "Charges", "Trigger", "Hold Time"]
-        widths = [110, 48, 68, 76, 76, 76, 90, 80, 106, 82]
+        cols   = ["Mode", "Symbol", "Type", "Strike", "Entry ₹", "Exit ₹",
+                  "Theo PnL ₹", "Actual PnL ₹", "PnL %", "Charges", "Trigger", "Hold Time"]
+        widths = [58, 96, 44, 64, 72, 72, 92, 92, 68, 72, 98, 82]
 
         hdr = ctk.CTkFrame(self._closed_scroll,
                            fg_color=self.c["nav_hover"],
@@ -288,30 +288,41 @@ class TradesPage(BasePage):
             pnl_pct = ps.get("final_pnl_pct", ps.get("pnl_pct", 0.0))
             pnl_clr = self.c["success"] if pnl_pct >= 0 else self.c["danger"]
 
+            theo_pnl = ps.get("final_pnl", ps.get("pnl", 0.0))
             # Realistic (net-of-charges) PnL — paper: after simulated fees; live: from broker
-            net_pnl  = ps.get("final_pnl_realistic", ps.get("pnl_realistic", 0.0))
+            net_pnl  = ps.get("final_pnl_realistic", ps.get("pnl_realistic", theo_pnl))
             charges  = ps.get("charges_simulated", 0.0)
             net_col  = self.c["success"] if net_pnl >= 0 else self.c["danger"]
+            theo_col = self.c["success"] if theo_pnl >= 0 else self.c["danger"]
+
+            mode = str(pd.get("mode", "paper")).upper()
+            trigger = exd.get("trigger") or "—"
 
             hold_str = self._fmt_hold(
                 ed.get("fill_time_ist", ""), exd.get("fill_time_ist", ""))
+            if hold_str == "—":
+                hold_str = self._fmt_hold_seconds(ps.get("holding_time_seconds", 0.0))
 
             # Charges label: show "—" when 0 (live mode or charges not simulated)
             charges_str = f"₹{charges:.1f}" if charges > 0 else "—"
+            exit_price = exd.get("filled_price", 0.0)
+            exit_str = f"{exit_price:.2f}" if exit_price > 0 else "—"
 
             row = ctk.CTkFrame(self._closed_scroll, fg_color="transparent")
             row.pack(fill="x", padx=6, pady=1)
 
             cells = [
+                (mode,                                           self.c["warning"]),
                 (idet.get("symbol",      "—"),                    self.c["text"]),
                 (idet.get("option_type", "—"),                    self.c["muted"]),
                 (str(idet.get("strike",  "—")),                   self.c["muted"]),
                 (f"{ed.get('filled_price',  0):.2f}",             self.c["muted"]),
-                (f"{exd.get('filled_price', 0):.2f}",             self.c["muted"]),
-                (f"{pnl_pct:+.2f}%",                              pnl_clr),
+                (exit_str,                                        self.c["muted"]),
+                (f"{'+' if theo_pnl >= 0 else ''}₹{theo_pnl:,.0f}", theo_col),
                 (f"{'+' if net_pnl >= 0 else ''}₹{net_pnl:,.0f}", net_col),
+                (f"{pnl_pct:+.2f}%",                              pnl_clr),
                 (charges_str,                                      self.c["warning"] if charges > 0 else self.c["muted"]),
-                (exd.get("trigger", "—"),                          self.c["muted"]),
+                (trigger,                                          self.c["muted"]),
                 (hold_str,                                         self.c["muted"]),
             ]
             for (val, clr), w in zip(cells, widths):
@@ -330,6 +341,17 @@ class TradesPage(BasePage):
             t1  = datetime.strptime(exit_ts[:19],  fmt)
             secs = int((t1 - t0).total_seconds())
             if secs < 0:
+                return "—"
+            m, s = divmod(secs, 60)
+            return f"{m}m {s}s" if m else f"{s}s"
+        except Exception:
+            return "—"
+
+    @staticmethod
+    def _fmt_hold_seconds(hold_seconds: float) -> str:
+        try:
+            secs = int(float(hold_seconds or 0.0))
+            if secs <= 0:
                 return "—"
             m, s = divmod(secs, 60)
             return f"{m}m {s}s" if m else f"{s}s"

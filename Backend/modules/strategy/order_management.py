@@ -239,9 +239,18 @@ def place_exit_order(state: dict, position: dict, worker_id: int) -> bool:
     api_cfg          = state["config"]["api"]
     headers          = state["config"]["headers"]
     trigger          = position["exit_details"]["trigger"]
+    position_mode    = _resolve_position_mode(position)
 
-    place_orders     = trading_mode_cfg.get("place_actual_orders", False)
-    confirm_required = _live_confirmation_required(trading_mode_cfg, place_orders)
+    # Position mode is authoritative for exits.
+    # This prevents paper positions from being routed to live broker when
+    # trading_mode is switched mid-session.
+    is_live_position = (position_mode == "live")
+    confirm_required = _live_confirmation_required(trading_mode_cfg, is_live_position)
+
+    # Broker/manual-detected close already filled by external source.
+    exd = position["exit_details"]
+    if exd.get("status") == "FILLED" and exd.get("fill_time_epoch", 0.0) > 0:
+        return True
 
     # Snapshot live bid price for exit
     instr = position["instrument_details"]
@@ -270,68 +279,23 @@ def place_exit_order(state: dict, position: dict, worker_id: int) -> bool:
     lat["trigger_to_exit_order_ms"]     = (exit_start - lat["exit_trigger_epoch"]) * 1000
 
     # ── Paper mode ────────────────────────────────────────────────────────────
-    if not place_orders:
-        exit_end = time.time()
-        lat["exit_order_place_end_epoch"] = exit_end
-        lat["exit_order_place_end_ist"]   = epoch_to_ist(exit_end)
-        lat["exit_order_api_ms"]          = 0.0
-        position["exit_details"]["order_time_epoch"]    = exit_end
-        position["exit_details"]["order_time_ist"]      = epoch_to_ist(exit_end)
-        position["exit_details"]["order_placed"]        = True
-        position["advanced_details"]["exit_api_response"] = {}
-        _mark_exit_filled(position, order_price)
-        _finalize_paper_charges(position)
-        _log_exit(position, lat)
-        return True
+    if not is_live_position:
+        return _place_paper_exit(position, order_price, lat)
 
-    # ── Live mode ─────────────────────────────────────────────────────────────
-    order_result = place_order(
-        api_cfg          = api_cfg,
-        order_cfg        = order_cfg,
-        headers          = headers,
-        api_state        = state["positions"]["api_state"],
-        instrument_token = instr["instrument_token"],
-        quantity         = instr["quantity"],
-        price            = order_price,
-        transaction_type = "SELL",
-        tag              = exit_tag
+    return _place_live_exit(
+        state=state,
+        position=position,
+        worker_id=worker_id,
+        order_cfg=order_cfg,
+        api_cfg=api_cfg,
+        headers=headers,
+        instr=instr,
+        order_price=order_price,
+        exit_tag=exit_tag,
+        lat=lat,
+        exit_start=exit_start,
+        confirm_required=confirm_required,
     )
-
-    exit_end = time.time()
-    lat["exit_order_place_end_epoch"] = exit_end
-    lat["exit_order_place_end_ist"]   = epoch_to_ist(exit_end)
-    lat["exit_order_api_ms"]          = (exit_end - exit_start) * 1000
-    position["exit_details"]["order_time_epoch"]      = exit_end
-    position["exit_details"]["order_time_ist"]        = epoch_to_ist(exit_end)
-    position["exit_details"]["order_placed"]          = True
-    position["advanced_details"]["exit_api_response"] = order_result["response"]
-
-    save_api_log(
-        api_cfg.get("api_logs_path", state["config"]["paths"]["api_logs"]),
-        "order_place_exit", order_result["response"],
-        position["position_details"]["id"]
-    )
-
-    if not order_result["success"]:
-        _log.error(f"EXIT FAILED {instr['symbol']}: {order_result['error']}")
-        with state["locks"]["positions"]:
-            state["positions"]["stats"]["total_exits_failed"] += 1
-        return False
-
-    position["exit_details"]["order_id"] = order_result["order_id"]
-    positions_cfg = state["config"]["strategy"]["positions"]
-
-    if confirm_required:
-        confirmed = confirm_exit(state, position, positions_cfg, api_cfg, headers, worker_id)
-        if not confirmed:
-            return False
-    else:
-        # Backward-compatible fallback when confirmations are explicitly disabled.
-        _mark_exit_filled(position, order_price)
-        position["exit_details"]["broker_confirmed"] = False
-
-    _log_exit(position, lat)
-    return True
 
 
 def confirm_exit(
@@ -395,6 +359,84 @@ def confirm_exit(
     with state["locks"]["positions"]:
         state["positions"]["stats"]["total_exits_failed"] += 1
     return False
+
+
+def _place_paper_exit(position: dict, order_price: float, lat: dict) -> bool:
+    exit_end = time.time()
+    lat["exit_order_place_end_epoch"] = exit_end
+    lat["exit_order_place_end_ist"]   = epoch_to_ist(exit_end)
+    lat["exit_order_api_ms"]          = 0.0
+    position["exit_details"]["order_time_epoch"]      = exit_end
+    position["exit_details"]["order_time_ist"]        = epoch_to_ist(exit_end)
+    position["exit_details"]["order_placed"]          = True
+    position["advanced_details"]["exit_api_response"] = {}
+    _mark_exit_filled(position, order_price)
+    _finalize_paper_charges(position)
+    _log_exit(position, lat)
+    return True
+
+
+def _place_live_exit(
+    state: dict,
+    position: dict,
+    worker_id: int,
+    order_cfg: dict,
+    api_cfg: dict,
+    headers: dict,
+    instr: dict,
+    order_price: float,
+    exit_tag: str,
+    lat: dict,
+    exit_start: float,
+    confirm_required: bool,
+) -> bool:
+    order_result = place_order(
+        api_cfg          = api_cfg,
+        order_cfg        = order_cfg,
+        headers          = headers,
+        api_state        = state["positions"]["api_state"],
+        instrument_token = instr["instrument_token"],
+        quantity         = instr["quantity"],
+        price            = order_price,
+        transaction_type = "SELL",
+        tag              = exit_tag
+    )
+
+    exit_end = time.time()
+    lat["exit_order_place_end_epoch"] = exit_end
+    lat["exit_order_place_end_ist"]   = epoch_to_ist(exit_end)
+    lat["exit_order_api_ms"]          = (exit_end - exit_start) * 1000
+    position["exit_details"]["order_time_epoch"]      = exit_end
+    position["exit_details"]["order_time_ist"]        = epoch_to_ist(exit_end)
+    position["exit_details"]["order_placed"]          = True
+    position["advanced_details"]["exit_api_response"] = order_result["response"]
+
+    save_api_log(
+        api_cfg.get("api_logs_path", state["config"]["paths"]["api_logs"]),
+        "order_place_exit", order_result["response"],
+        position["position_details"]["id"]
+    )
+
+    if not order_result["success"]:
+        _log.error(f"EXIT FAILED {instr['symbol']}: {order_result['error']}")
+        with state["locks"]["positions"]:
+            state["positions"]["stats"]["total_exits_failed"] += 1
+        return False
+
+    position["exit_details"]["order_id"] = order_result["order_id"]
+    positions_cfg = state["config"]["strategy"]["positions"]
+
+    if confirm_required:
+        confirmed = confirm_exit(state, position, positions_cfg, api_cfg, headers, worker_id)
+        if not confirmed:
+            return False
+    else:
+        # Backward-compatible fallback when confirmations are explicitly disabled.
+        _mark_exit_filled(position, order_price)
+        position["exit_details"]["broker_confirmed"] = False
+
+    _log_exit(position, lat)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -599,16 +641,21 @@ def _log_exit(position: dict, lat: dict) -> None:
     )
 
 
-def _live_confirmation_required(trading_mode_cfg: dict, place_orders: bool) -> bool:
+def _live_confirmation_required(trading_mode_cfg: dict, is_live_position: bool) -> bool:
     """
-    Enforce broker confirmation whenever real orders are enabled.
+    Enforce broker confirmation for live-mode positions.
     """
-    if not place_orders:
+    if not is_live_position:
         return False
 
     if not trading_mode_cfg.get("require_broker_confirmation", True):
         _log.warning("Live orders enabled while require_broker_confirmation=false; forcing confirmation ON")
     return True
+
+
+def _resolve_position_mode(position: dict) -> str:
+    mode = str(position.get("position_details", {}).get("mode", "paper")).strip().lower()
+    return "live" if mode == "live" else "paper"
 
 
 def _replace_live_exit_order(

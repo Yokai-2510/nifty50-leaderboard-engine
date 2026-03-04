@@ -442,6 +442,8 @@ def _build_app():
                     if (p.get("position_details", {}).get("id") == position_id
                             and p.get("position_details", {}).get("status") == "ACTIVE"):
                         p["exit_details"]["trigger"] = "MANUAL"
+                        p["exit_details"]["manual_source"] = "gui_single"
+                        p["exit_details"]["manual_already_closed"] = False
                         return {"ok": True, "message": f"Manual exit set for {position_id}"}
             raise HTTPException(404, f"Active position not found: {position_id}")
         except HTTPException:
@@ -452,9 +454,16 @@ def _build_app():
     @app.post("/control/exit_positions")
     def control_exit_positions():
         try:
-            from utils.eod_exit import exit_all_positions_eod
-            exit_all_positions_eod(_state_ref)
-            return {"ok": True, "message": "Exit all triggered"}
+            marked = 0
+            with _state_ref["locks"]["positions"]:
+                all_pos = _state_ref["positions"]["positions"]
+                for p in all_pos:
+                    if p.get("position_details", {}).get("status") == "ACTIVE":
+                        p["exit_details"]["trigger"] = "MANUAL"
+                        p["exit_details"]["manual_source"] = "gui_bulk"
+                        p["exit_details"]["manual_already_closed"] = False
+                        marked += 1
+            return {"ok": True, "message": f"Manual exit set for {marked} active position(s)"}
         except Exception as e:
             return {"ok": False, "message": str(e)}
 

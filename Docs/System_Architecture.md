@@ -141,6 +141,9 @@ PositionEval worker (one per slot, 25ms)
   ├── order_management.place_entry_order()
   │     ├── paper: simulate fill at ask + slippage
   │     └── live: place limit order, poll for confirmation
+  ├── position mode is stored at entry and reused for all exit actions
+  │     ├── paper position exits stay simulated
+  │     └── live position exits always go through broker
   └── monitor_position() — 25ms exit check loop
         ├── _update_position_feed() — LTP, PnL, peak, OHLC
         ├── update_trailing_sl() — adjust TSL level if armed
@@ -233,7 +236,7 @@ graceful_shutdown()
 | GET | /test/connectivity | Test Upstox + GSheets + backend connectivity |
 | POST | /control/start | Set trading_active=True |
 | POST | /control/stop | Set trading_active=False |
-| POST | /control/exit_positions | Trigger EOD exit for all ACTIVE positions |
+| POST | /control/exit_positions | Mark all ACTIVE positions with MANUAL exit trigger |
 | POST | /control/exit_position/{id} | Manual exit one position (sets trigger=MANUAL) |
 | POST | /control/shutdown | Graceful shutdown |
 | POST | /control/restart | Graceful restart |
@@ -305,7 +308,7 @@ api_server      FastAPI host/port/CORS, instance_id
 
 ### `source/strategy_configs.json` — 7 Sections
 ```
-trading_mode        paper | live, place_actual_orders override
+trading_mode        paper | live (execution flags derived from mode)
 leaderboard         Rank cycle speed, depth, circuit limit filters
 entry_filters       Bootstrap, change_pct_threshold, discard_overtakes, spread, volume, premium
 direction_prediction Mode (basic|post_settlement_bias|ring_buffer_bias), smoothing, strike buckets
