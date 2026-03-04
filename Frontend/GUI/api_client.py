@@ -6,6 +6,7 @@ All methods return None on failure (backend offline / error).
 """
 
 import json
+from pathlib import Path
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -135,3 +136,26 @@ class APIClient:
             params += f"&tags={urllib.parse.quote(','.join(tags))}"
         res = self.get(f"/logs/content{params}")
         return res if isinstance(res, list) else []
+
+    # ── Artifacts ─────────────────────────────────────────────────────────────
+    def list_artifacts(self) -> list:
+        res = self.get("/artifacts/list")
+        return res if isinstance(res, list) else []
+
+    def generate_artifacts(self) -> bool:
+        res = self.post("/artifacts/generate")
+        return bool(res and res.get("ok"))
+
+    def download_artifact(self, filename: str, save_to: str) -> bool:
+        """Download backend artifact and save locally to `save_to` path."""
+        url = f"{self.base_url}/artifacts/download?filename={urllib.parse.quote(filename)}"
+        try:
+            req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                data = resp.read()
+            out = Path(save_to)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(data)
+            return True
+        except Exception:
+            return False

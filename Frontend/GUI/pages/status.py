@@ -30,6 +30,7 @@ _RT_ROWS = [
     "Is Running", "Trading Active", "Trading Mode", "Market Status",
     "Session Date", "Instance ID", "Active Positions", "Closed Positions",
     "Total PnL", "Realized PnL", "Unrealized PnL",
+    "Total PnL (Actual)", "Realized PnL (Actual)", "Unrealized PnL (Actual)",
     "Available Margin", "Used Margin", "Last Updated",
 ]
 
@@ -191,6 +192,7 @@ class StatusPage(BasePage):
 
         # ── Runtime rows: only value text ──────────────────────────────────────
         pnl     = status_data.get("pnl",     {})
+        pnl_act = status_data.get("pnl_actual", {})
         capital = status_data.get("capital", {})
 
         updates = {
@@ -205,6 +207,9 @@ class StatusPage(BasePage):
             "Total PnL":        f"₹{pnl.get('total',      0):,.2f}",
             "Realized PnL":     f"₹{pnl.get('realized',   0):,.2f}",
             "Unrealized PnL":   f"₹{pnl.get('unrealized', 0):,.2f}",
+            "Total PnL (Actual)":      f"₹{pnl_act.get('total',      0):,.2f}",
+            "Realized PnL (Actual)":   f"₹{pnl_act.get('realized',   0):,.2f}",
+            "Unrealized PnL (Actual)": f"₹{pnl_act.get('unrealized', 0):,.2f}",
             "Available Margin": f"₹{capital.get('available_margin', 0):,.2f}",
             "Used Margin":      f"₹{capital.get('used_margin',       0):,.2f}",
             "Last Updated":     str(status_data.get("last_updated",      "—")),

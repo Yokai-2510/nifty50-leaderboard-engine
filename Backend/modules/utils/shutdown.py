@@ -45,13 +45,24 @@ def graceful_shutdown(state: Dict[str, Any]) -> None:
     except Exception as e:
         print(f"[SYS] Save session error: {e}")
 
-    # 3. Final system status file
+    # 3. Prepare downloadable artifacts (JSON/CSV/XLSX best effort)
+    try:
+        from utils.artifacts import prepare_session_artifacts
+        artifacts = prepare_session_artifacts(state, reason="shutdown")
+        print(
+            f"[SYS] Artifacts ready: {artifacts.get('artifacts_dir')} "
+            f"(manifest={artifacts.get('manifest')})"
+        )
+    except Exception as e:
+        print(f"[SYS] Artifacts error: {e}")
+
+    # 4. Final system status file
     try:
         _write_final_status(state)
     except Exception as e:
         print(f"[SYS] Status write error: {e}")
 
-    # 4. Runtime summary
+    # 5. Runtime summary
     _print_summary(state)
 
 

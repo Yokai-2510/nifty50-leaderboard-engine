@@ -60,7 +60,7 @@ def place_entry_order(state: dict, signal: dict, worker_id: int) -> Optional[dic
 
     mode             = trading_mode_cfg.get("mode", "paper")
     place_orders     = trading_mode_cfg.get("place_actual_orders", False)
-    confirm_required = trading_mode_cfg.get("require_broker_confirmation", False)
+    confirm_required = _live_confirmation_required(trading_mode_cfg, place_orders)
 
     # Rate limit check before any live order
     if place_orders:
@@ -146,10 +146,16 @@ def place_entry_order(state: dict, signal: dict, worker_id: int) -> Optional[dic
     position["entry_details"]["order_id"]     = order_result["order_id"]
     position["entry_details"]["order_placed"] = True
 
-    # Live mode: poll for fill confirmation
-    confirmed = confirm_entry(state, position, positions_cfg, api_cfg, headers, worker_id)
-    if not confirmed:
-        return None
+    # Live mode: poll for fill confirmation (sequential in this worker).
+    if confirm_required:
+        confirmed = confirm_entry(state, position, positions_cfg, api_cfg, headers, worker_id)
+        if not confirmed:
+            return None
+    else:
+        # Backward-compatible fallback when confirmations are explicitly disabled.
+        _mark_entry_filled(position, entry_limit_price, signal)
+        position["entry_details"]["broker_confirmed"] = False
+        position["position_details"]["status"] = "ACTIVE"
 
     _add_to_positions(state, position)
     _log_entry(position, mode)
@@ -182,8 +188,8 @@ def confirm_entry(
                 position["entry_details"]["filled_quantity"] = data.get("filled_quantity", 0)
                 position["entry_details"]["fill_time_epoch"] = fill_epoch
                 position["entry_details"]["fill_time_ist"]  = epoch_to_ist(fill_epoch)
-                position["position_details"]["status"]       = "ACTIVE"
-                position["exit_details"]["broker_confirmed"] = True
+                position["position_details"]["status"]        = "ACTIVE"
+                position["entry_details"]["broker_confirmed"] = True
 
                 lat["entry_fill_epoch"]  = fill_epoch
                 lat["entry_fill_ist"]    = epoch_to_ist(fill_epoch)
@@ -235,7 +241,7 @@ def place_exit_order(state: dict, position: dict, worker_id: int) -> bool:
     trigger          = position["exit_details"]["trigger"]
 
     place_orders     = trading_mode_cfg.get("place_actual_orders", False)
-    confirm_required = trading_mode_cfg.get("require_broker_confirmation", False)
+    confirm_required = _live_confirmation_required(trading_mode_cfg, place_orders)
 
     # Snapshot live bid price for exit
     instr = position["instrument_details"]
@@ -315,9 +321,14 @@ def place_exit_order(state: dict, position: dict, worker_id: int) -> bool:
     position["exit_details"]["order_id"] = order_result["order_id"]
     positions_cfg = state["config"]["strategy"]["positions"]
 
-    confirmed = confirm_exit(state, position, positions_cfg, api_cfg, headers, worker_id)
-    if not confirmed:
-        return False
+    if confirm_required:
+        confirmed = confirm_exit(state, position, positions_cfg, api_cfg, headers, worker_id)
+        if not confirmed:
+            return False
+    else:
+        # Backward-compatible fallback when confirmations are explicitly disabled.
+        _mark_exit_filled(position, order_price)
+        position["exit_details"]["broker_confirmed"] = False
 
     _log_exit(position, lat)
     return True
@@ -337,6 +348,7 @@ def confirm_exit(
     deadline    = time.time() + timeout
     attempts    = 0
     lat         = position["advanced_details"]["latency"]
+    order_cfg   = state["config"]["strategy"]["instrument_selection"]["order_placement"]
 
     while time.time() < deadline and attempts <= max_retries:
         status = get_order_status(api_cfg, headers, state["positions"]["api_state"],
@@ -363,7 +375,15 @@ def confirm_exit(
                 position["exit_details"]["retry_count"] = attempts
                 _log.warning(f"EXIT REJECTED {position['instrument_details']['symbol']} — retry {attempts}")
                 if attempts <= max_retries:
-                    place_exit_order(state, position, worker_id)
+                    ok = _replace_live_exit_order(
+                        state=state,
+                        position=position,
+                        api_cfg=api_cfg,
+                        order_cfg=order_cfg,
+                        headers=headers,
+                    )
+                    if not ok:
+                        break
                 continue
 
         position["exit_details"]["confirmation_attempts"] += 1
@@ -435,6 +455,7 @@ def _create_position(
     ed["order_price"]       = entry_limit_price
     ed["order_time_epoch"]  = now
     ed["order_time_ist"]    = epoch_to_ist(now)
+    ed["broker_confirmed"]  = False
 
     # position_stats — initial price tracking
     stats = position["position_stats"]
@@ -479,6 +500,7 @@ def _mark_entry_filled(position: dict, fill_price: float, signal: dict) -> None:
     stats      = position["position_stats"]
 
     ed["status"]          = "FILLED"
+    ed["broker_confirmed"] = (position["position_details"]["mode"] != "paper")
     ed["filled_price"]    = fill_price
     ed["filled_quantity"] = position["instrument_details"]["quantity"]
     ed["fill_time_epoch"] = fill_epoch
@@ -500,6 +522,7 @@ def _mark_exit_filled(position: dict, fill_price: float) -> None:
     exd        = position["exit_details"]
 
     exd["status"]          = "FILLED"
+    exd["broker_confirmed"] = (position["position_details"]["mode"] != "paper")
     exd["filled_price"]    = fill_price
     exd["filled_quantity"] = position["instrument_details"]["quantity"]
     exd["fill_time_epoch"] = fill_epoch
@@ -574,3 +597,67 @@ def _log_exit(position: dict, lat: dict) -> None:
         f" | PnL: \u20b9{stats['pnl']:.2f} ({stats['pnl_pct']:+.2f}%)"
         f" | exit_api={lat['exit_order_api_ms']:.0f}ms"
     )
+
+
+def _live_confirmation_required(trading_mode_cfg: dict, place_orders: bool) -> bool:
+    """
+    Enforce broker confirmation whenever real orders are enabled.
+    """
+    if not place_orders:
+        return False
+
+    if not trading_mode_cfg.get("require_broker_confirmation", True):
+        _log.warning("Live orders enabled while require_broker_confirmation=false; forcing confirmation ON")
+    return True
+
+
+def _replace_live_exit_order(
+    state: dict,
+    position: dict,
+    api_cfg: dict,
+    order_cfg: dict,
+    headers: dict,
+) -> bool:
+    """
+    Submit a replacement live exit order and update the active exit order_id.
+    """
+    instr = position["instrument_details"]
+    exd   = position["exit_details"]
+
+    # Refresh exit limit price from the latest market snapshot before retry.
+    with state["locks"]["market_data"]:
+        try:
+            option = (
+                state["market_data"]["options"]
+                [instr["symbol"]]
+                [instr["option_type"]]
+                [instr["strike"]]
+            )
+            exd["order_price"] = calculate_exit_limit_price(order_cfg, option)
+        except (KeyError, TypeError):
+            pass
+
+    order_result = place_order(
+        api_cfg=api_cfg,
+        order_cfg=order_cfg,
+        headers=headers,
+        api_state=state["positions"]["api_state"],
+        instrument_token=instr["instrument_token"],
+        quantity=instr["quantity"],
+        price=exd["order_price"],
+        transaction_type="SELL",
+        tag=f"{position['position_details']['id']}_EXIT_RETRY",
+    )
+    exd["order_placed"] = True
+    exd["order_time_epoch"] = time.time()
+    exd["order_time_ist"] = epoch_to_ist(exd["order_time_epoch"])
+    position["advanced_details"]["exit_api_response"] = order_result.get("response", {})
+
+    if not order_result["success"]:
+        _log.error(f"EXIT RETRY FAILED {instr['symbol']}: {order_result['error']}")
+        with state["locks"]["positions"]:
+            state["positions"]["stats"]["total_exits_failed"] += 1
+        return False
+
+    exd["order_id"] = order_result["order_id"]
+    return True

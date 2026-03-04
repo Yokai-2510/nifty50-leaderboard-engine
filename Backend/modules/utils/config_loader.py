@@ -93,6 +93,8 @@ def load_configs(state: Dict[str, Any]) -> None:
         state["config"]["strategy"] = {}
 
     state["config"]["strategy"].update(strategy_config)
+    normalize_strategy_config(state["config"]["strategy"])
+    state["config"]["mode"] = state["config"]["strategy"].get("trading_mode", {}).get("mode", "paper").upper()
 
     # Expose paper_trading at top level for convenient access without deep nesting.
     # Canonical path: state["config"]["strategy"]["paper_trading"]
@@ -325,7 +327,7 @@ def _set_config_defaults(state: Dict[str, Any]) -> None:
     timing = state["config"].setdefault("timing", {})
     timing.setdefault("market_open",        "09:15:00")
     timing.setdefault("market_close",       "15:30:00")
-    timing.setdefault("square_off_time",    "15:20:00")
+    timing.setdefault("square_off_time",    "15:28:00")
     timing.setdefault("auto_shutdown_time", "15:45:00")
 
     # --- API (behavioral only — no URLs) ---
@@ -366,9 +368,7 @@ def _set_config_defaults(state: Dict[str, Any]) -> None:
 
     # --- Background Service ---
     bg = state["config"].setdefault("background_service", {})
-    bg.setdefault("positions_sync_interval_seconds", 30)
     bg.setdefault("capital_sync_interval_seconds",   300)
-    bg.setdefault("manual_close_detection_enabled",  True)
 
     # --- Google Sheets ---
     gs = state["config"].setdefault("google_sheets", {})
@@ -450,6 +450,26 @@ def _set_config_defaults(state: Dict[str, Any]) -> None:
 
     # --- Runtime data (populated by fetchers, not JSON) ---
     state["config"].setdefault("nifty_50_symbols", [])
+
+
+def normalize_strategy_config(strategy_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Normalize strategy trading mode fields to prevent mixed-mode configs.
+    mode=paper -> no live order placement, no broker confirmation required.
+    mode=live  -> live order placement + broker confirmation required.
+    """
+    if not isinstance(strategy_cfg, dict):
+        return strategy_cfg
+
+    trading_mode = strategy_cfg.setdefault("trading_mode", {})
+    mode = str(trading_mode.get("mode", "paper")).strip().lower()
+    if mode not in {"paper", "live"}:
+        mode = "paper"
+
+    trading_mode["mode"] = mode
+    trading_mode["place_actual_orders"] = (mode == "live")
+    trading_mode["require_broker_confirmation"] = (mode == "live")
+    return strategy_cfg
 
 
 # ---------------------------------------------------------------------------

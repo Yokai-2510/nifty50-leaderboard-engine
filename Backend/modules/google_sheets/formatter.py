@@ -32,8 +32,9 @@ def build_summary_dashboard_rows(state: dict) -> List[List[Any]]:
     sig    = state.get("signals", {}).get("stats", {})
 
     # Session info
+    mode = cfg.get("strategy", {}).get("trading_mode", {}).get("mode", "paper")
     rows.append(["Session Date",  system.get("session_date", "")])
-    rows.append(["Mode",          cfg.get("strategy", {}).get("trading_mode", {}).get("mode", "paper")])
+    rows.append(["Mode",          str(mode).upper()])
     rows.append(["Running",       system.get("is_running", False)])
     rows.append(["Market Status", system.get("market_status", "CLOSED")])
 
@@ -56,9 +57,21 @@ def build_summary_dashboard_rows(state: dict) -> List[List[Any]]:
         pnl     = dict(state.get("positions", {}).get("pnl", {}))
         stats   = dict(state.get("positions", {}).get("stats", {}))
 
-    active = sum(1 for p in all_pos if p.get("position_details", {}).get("status") == "ACTIVE")
-    closed = sum(1 for p in all_pos if p.get("position_details", {}).get("status") == "CLOSED")
+    active_positions = [p for p in all_pos if p.get("position_details", {}).get("status") == "ACTIVE"]
+    closed_positions = [p for p in all_pos if p.get("position_details", {}).get("status") == "CLOSED"]
+    active = len(active_positions)
+    closed = len(closed_positions)
     failed = sum(1 for p in all_pos if p.get("position_details", {}).get("status") == "FAILED")
+
+    active_theoretical = round(sum(_to_float(p.get("position_stats", {}).get("pnl", 0.0))
+                                   for p in active_positions), 2)
+    active_actual = round(sum(_to_float(p.get("position_stats", {}).get("pnl_realistic",
+                             p.get("position_stats", {}).get("pnl", 0.0)))
+                            for p in active_positions), 2)
+    realized_theoretical = round(_to_float(pnl.get("realized", 0.0)), 2)
+    realized_actual = round(sum(_to_float(p.get("position_stats", {}).get("final_pnl_realistic",
+                             p.get("position_stats", {}).get("final_pnl", 0.0)))
+                             for p in closed_positions), 2)
 
     rows.append(["", ""])
     rows.append(["— Positions —", ""])
@@ -69,9 +82,12 @@ def build_summary_dashboard_rows(state: dict) -> List[List[Any]]:
     # PnL
     rows.append(["", ""])
     rows.append(["— PnL —", ""])
-    rows.append(["Realized",   round(pnl.get("realized", 0.0), 2)])
-    rows.append(["Unrealized", round(pnl.get("unrealized", 0.0), 2)])
-    rows.append(["Total",      round(pnl.get("total", 0.0), 2)])
+    rows.append(["Theoretical Realized",   realized_theoretical])
+    rows.append(["Theoretical Unrealized", active_theoretical])
+    rows.append(["Theoretical Total",      round(realized_theoretical + active_theoretical, 2)])
+    rows.append(["Actual Realized",        realized_actual])
+    rows.append(["Actual Unrealized",      active_actual])
+    rows.append(["Actual Total",           round(realized_actual + active_actual, 2)])
 
     # Stats
     rows.append(["", ""])
@@ -94,8 +110,8 @@ def build_summary_dashboard_rows(state: dict) -> List[List[Any]]:
 # ---------------------------------------------------------------------------
 
 _ACTIVE_HEADERS = [
-    "Symbol", "Type", "Strike", "Direction", "Entry", "LTP",
-    "PnL%", "PnL₹", "SL", "Target", "TSL", "HoldTime", "EntryTime",
+    "Mode", "Symbol", "Type", "Strike", "Direction", "Qty", "Entry", "LTP",
+    "TheoPnL₹", "ActualPnL₹", "PnL%", "SL", "Target", "TSL", "HoldTime", "EntryTime",
 ]
 
 
@@ -118,14 +134,17 @@ def build_active_positions_rows(state: dict) -> List[List[Any]]:
         tsl_str = f"{stat.get('trailing_sl_level', 0.0):.2f}" if stat.get("trailing_sl_active") else "—"
 
         rows.append([
+            str(pd.get("mode", "paper")).upper(),
             inst.get("symbol", ""),
             inst.get("option_type", ""),
             inst.get("strike", 0),
             pd.get("direction", ""),
+            inst.get("quantity", 0),
             round(ent.get("filled_price", 0.0), 2),
             round(stat.get("current_ltp", 0.0), 2),
-            round(stat.get("pnl_pct", 0.0), 2),
             round(stat.get("pnl", 0.0), 2),
+            round(stat.get("pnl_realistic", stat.get("pnl", 0.0)), 2),
+            round(stat.get("pnl_pct", 0.0), 2),
             round(stat.get("stop_loss_price", 0.0), 2),
             round(stat.get("target_price", 0.0), 2),
             tsl_str,
@@ -141,9 +160,9 @@ def build_active_positions_rows(state: dict) -> List[List[Any]]:
 # ---------------------------------------------------------------------------
 
 _CLOSED_HEADERS = [
-    "Symbol", "Type", "Strike", "Direction", "Entry", "Exit",
-    "PnL%", "PnL₹", "Realistic₹", "Trigger", "HoldTime",
-    "EntryTime", "ExitTime", "Outcome",
+    "Mode", "Symbol", "Type", "Strike", "Direction", "Qty", "Entry", "Exit",
+    "TheoPnL₹", "ActualPnL₹", "PnL%", "Charges₹", "Trigger", "HoldTime",
+    "EntryTime", "ExitTime", "Outcome", "BrokerConfirmed",
 ]
 
 
@@ -165,20 +184,25 @@ def build_closed_positions_rows(state: dict) -> List[List[Any]]:
         hold_str = f"{int(hold_s)}s" if hold_s < 60 else f"{int(hold_s // 60)}m{int(hold_s % 60)}s"
 
         rows.append([
+            str(pd.get("mode", "paper")).upper(),
             inst.get("symbol", ""),
             inst.get("option_type", ""),
             inst.get("strike", 0),
             pd.get("direction", ""),
+            inst.get("quantity", 0),
             round(ent.get("filled_price", 0.0), 2),
             round(ext.get("filled_price", 0.0), 2),
-            round(stat.get("final_pnl_pct", 0.0), 2),
             round(stat.get("final_pnl", 0.0), 2),
             round(stat.get("final_pnl_realistic", 0.0), 2),
+            round(stat.get("final_pnl_pct", 0.0), 2),
+            round(stat.get("charges_simulated", 0.0), 2),
             ext.get("trigger", ""),
             hold_str,
             ent.get("fill_time_ist", ""),
             ext.get("fill_time_ist", ""),
             pd.get("outcome", ""),
+            "SIMULATED" if str(pd.get("mode", "paper")).lower() == "paper"
+            else ("YES" if ext.get("broker_confirmed", False) else "NO"),
         ])
 
     return rows

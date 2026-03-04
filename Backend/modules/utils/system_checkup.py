@@ -23,7 +23,6 @@ Config keys (system_configs.json → resume):
 """
 
 import time
-import requests
 from typing import Dict, Any
 
 from loguru import logger
@@ -61,58 +60,24 @@ def run_system_checkup(state: Dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 def _close_broker_positions(state: Dict[str, Any]) -> None:
-    # Fetches broker positions and places MARKET exit orders for any open ones.
+    # Sends a broker-level exit-all request before strategy starts.
     log = logger.bind(module="CHECKUP")
     log.info("close_positions_on_startup enabled — scanning broker positions")
 
     try:
-        positions_url = state["config"]["background_service"]["positions_url"]
-        headers       = state["config"].get("headers", {})
+        from brokers.upstox.orders import exit_all_positions
+        api_cfg = state["config"].get("api", {})
+        headers = state["config"].get("headers", {})
+        api_state = state.get("positions", {}).get("api_state", {})
 
-        resp = requests.get(positions_url, headers=headers, timeout=10)
-        resp.raise_for_status()
-
-        data      = resp.json().get("data", [])
-        open_ones = [p for p in data if p.get("quantity", 0) != 0]
-
-        if not open_ones:
-            log.info("No open broker positions found")
-            return
-
-        log.warning(f"{len(open_ones)} open broker position(s) found — sending exit orders")
-
-        order_url = state["config"]["api"].get("order_place_url", "")
-        placed    = 0
-
-        for pos in open_ones:
-            try:
-                qty  = abs(pos.get("quantity", 0))
-                side = "SELL" if pos.get("quantity", 0) > 0 else "BUY"
-                sym  = pos.get("trading_symbol", pos.get("instrument_token", "?"))
-
-                payload = {
-                    "quantity":           qty,
-                    "product":            pos.get("product", "D"),
-                    "validity":           "DAY",
-                    "price":              0,
-                    "tag":                "CLOSE_ON_START",
-                    "instrument_token":   pos.get("instrument_token", ""),
-                    "order_type":         "MARKET",
-                    "transaction_type":   side,
-                    "disclosed_quantity": 0,
-                    "trigger_price":      0,
-                    "is_amo":             False,
-                }
-
-                r = requests.post(order_url, json=payload, headers=headers, timeout=10)
-                r.raise_for_status()
-                placed += 1
-                log.info(f"  Closed {sym} qty={qty} ({side})")
-
-            except Exception as e:
-                log.error(f"  Failed to close {sym}: {e}")
-
-        log.success(f"Startup close complete — {placed}/{len(open_ones)} positions exited")
+        result = exit_all_positions(api_cfg, headers, api_state)
+        if result.get("success"):
+            log.success(
+                f"Startup exit_all complete — "
+                f"{result.get('successful', 0)}/{result.get('total', 0)} successful"
+            )
+        else:
+            log.warning(f"Startup exit_all failed: {result.get('error', 'UNKNOWN')}")
 
     except Exception as e:
         log.error(f"Could not scan/close broker positions: {e}")
@@ -159,7 +124,7 @@ def _check_ws_heartbeat(state: Dict[str, Any]) -> bool:
 
 
 def _check_strategy_config(state: Dict[str, Any]) -> bool:
-    required = ["positions", "order_details", "trading_mode"]
+    required = ["positions", "instrument_selection", "trading_mode"]
     try:
         cfg = state["config"]["strategy"]
         return all(k in cfg for k in required)

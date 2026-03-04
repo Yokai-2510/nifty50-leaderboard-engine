@@ -36,7 +36,7 @@ python Backend/services/orchestrator.py
 ```bash
 python Frontend/GUI/app.py
 ```
-On login, enter your Tailscale IP: `http://100.x.x.x:8080`
+On login, enter backend URL: `http://localhost:8080` (same machine) or `http://SERVER_IP:8080` (remote).
 
 ---
 
@@ -119,7 +119,7 @@ data        File paths, logging, clear_on_startup (time-window guarded)
 snapshots   4 timed triggers (08:55, 09:09, 09:15, 15:30) + live leaderboard
 display     Terminal dashboard sections and refresh interval
 google_sheets  Enabled, spreadsheet_id, tab names, startup clear
-services    Capital sync, ssot_dump (60s), system_status (10s), resume flags
+services    Capital sync, optional ssot_dump, system_status, resume flags
 api_server  Host (0.0.0.0), port (8080), CORS, instance_id
 ```
 
@@ -147,7 +147,7 @@ positions           max=4, lots=1, monitor=25ms, max_per_symbol=1, broker_sync (
 | PositionEval-0..N | 25ms | Per-position exit monitoring |
 | Snapshot | 0.5–5s | Time-based + event-based CSV writes |
 | Background | 10s | Capital sync + system_status.json |
-| SSOTDump | 60s | Write SSOT config → JSON files |
+| SSOTDump | 60s | Optional config snapshot writeback (can be disabled) |
 | LivePositions | 1s | Broker PnL sync (live mode only) |
 | GoogleSheets | 2s | SSOT → 9 GSheets tabs |
 | TerminalDisplay | 3s | Terminal dashboard |
@@ -172,6 +172,9 @@ positions           max=4, lots=1, monitor=25ms, max_per_symbol=1, broker_sync (
 | POST /control/exit_positions | Exit all ACTIVE positions |
 | POST /control/exit_position/{id} | Exit one position manually |
 | POST /control/shutdown\|restart | System control |
+| GET /artifacts/list | List generated EOD/session artifacts |
+| POST /artifacts/generate | Generate artifacts on demand |
+| GET /artifacts/download?filename=... | Download artifact file (JSON/CSV/XLSX) |
 | GET /logs/files | List log files |
 | GET /logs/content | Read log with filters |
 
@@ -227,5 +230,5 @@ Backend:     http://YOUR_SERVER_IP:8080
 - **Paper mode by default** — no real orders placed until `trading_mode.mode = "live"`
 - **Credentials file** (`Backend/source/credentials.json`) must NEVER be committed to git
 - **ignore_market_hours** in system_configs — set `true` only for testing outside NSE hours
-- **All config changes via GUI** persist within 60 seconds (SSOTDump thread)
+- **GUI config edits are saved immediately** via API patch; periodic SSOTDump is optional
 - **Max positions** = number of concurrent PositionEval threads = `positions.max_positions`

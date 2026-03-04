@@ -12,8 +12,8 @@
     },
     "force_fetch": {
       "login": true,
-      "nifty50": false,
-      "instruments": false
+      "nifty50": true,
+      "instruments": true
     }
   },
   "auth": {
@@ -28,18 +28,17 @@
     ]
   },
   "market": {
-    "ignore_market_hours": false,
+    "ignore_market_hours": true,
     "timing": {
       "market_open": "09:15:00",
-      "market_close": "20:30:00",
-      "auto_shutdown_time": "15:45:00",
-      "square_off_time": "15:20:00"
+      "market_close": "15:30:00",
+      "square_off_time": "15:28:00"
     },
     "market_calendar": {
       "_doc": "Upstox holiday and timing API integration. enabled: call Upstox /market/holidays and /market/timings at startup to determine if today is a valid trading day and get live session hours. ignore_market_day: bypass the weekend/holiday guard (e.g. for testing or muhurat sessions). use_api_timings: replace hardcoded timing.market_open/close with live values from Upstox API. exchange: the exchange segment to check (NFO for Nifty options). fallback_to_config_on_error: if the API call fails, fall back to timing config values instead of blocking trading.",
       "enabled": true,
       "ignore_market_day": false,
-      "use_api_timings": true,
+      "use_api_timings": false,
       "exchange": "NFO",
       "api_timeout_seconds": 10,
       "fallback_to_config_on_error": true
@@ -182,9 +181,7 @@
   },
   "services": {
     "background_service": {
-      "positions_sync_interval_seconds": 1,
-      "capital_sync_interval_seconds": 1,
-      "manual_close_detection_enabled": true
+      "capital_sync_interval_seconds": 1
     },
     "resume": {
       "resume_on_restart": true,
@@ -197,7 +194,7 @@
       "print_leaderboard": false
     },
     "ssot_dump": {
-      "enabled": true,
+      "enabled": false,
       "interval_seconds": 60
     },
     "system_status": {

@@ -44,14 +44,16 @@ class StrategyPage(ConfigPage):
                           "paper — fills simulated at LTP, no orders placed.  "
                           "live — real order placed, broker polled for fill confirmation.",
                           "trading_mode.mode", ["paper", "live"])
-        self._bind_switch(c, "Place Actual Orders",
-                          "Override: send real orders to Upstox even in paper mode. "
-                          "Normally derived automatically from mode.",
-                          "trading_mode.place_actual_orders")
-        self._bind_switch(c, "Require Broker Confirmation",
-                          "Poll Upstox after order placement to confirm the fill. "
-                          "Required for live mode.",
-                          "trading_mode.require_broker_confirmation")
+        ctk.CTkLabel(
+            c,
+            text=("Derived fields (auto-managed): "
+                  "place_actual_orders and require_broker_confirmation. "
+                  "They now follow Trading Mode automatically to prevent mixed states."),
+            font=("Helvetica", 11),
+            text_color=self.c["muted"],
+            wraplength=760,
+            justify="left",
+        ).pack(anchor="w", padx=16, pady=(8, 12))
 
     # ── Paper Trading ─────────────────────────────────────────────────────────
     def _tab_paper_trading(self, p):

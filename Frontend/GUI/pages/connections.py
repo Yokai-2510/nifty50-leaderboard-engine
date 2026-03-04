@@ -3,15 +3,19 @@ ConnectionsPage — service connectivity and system control.
 
 Three service cards (Upstox, Google Sheets, Backend) with individual
 test buttons and last-updated timestamps.
+Session artifacts panel for generate/list/download.
 System controls row with descriptions.
 """
 
 import threading
 import time
+from pathlib import Path
 import customtkinter as ctk
 from ..base import BasePage
 from ..theme import ACCENT, ACCENT_GLOW
 from .. import app_config
+
+_DEFAULT_ARTIFACT_DIR = Path.home() / "Downloads" / "RankMomentum"
 
 
 class ConnectionsPage(BasePage):
@@ -25,6 +29,7 @@ class ConnectionsPage(BasePage):
 
         self._services_section(scroll)
         self._backend_card(scroll)
+        self._artifacts_card(scroll)
         self._control_card(scroll)
 
     def on_show(self):
@@ -32,6 +37,8 @@ class ConnectionsPage(BasePage):
         if not self.parent.winfo_exists():
             return
         self._refresh_backend_status()
+        if hasattr(self, "_artifact_list"):
+            self._refresh_artifacts()
 
     # ── Service cards ─────────────────────────────────────────────────────────
     def _services_section(self, parent):
@@ -305,3 +312,150 @@ class ConnectionsPage(BasePage):
                 self._ctrl_msg.configure(text="")
                 if self._ctrl_msg.winfo_exists() else None
             ))
+
+    # ── Artifacts card ───────────────────────────────────────────────────────
+    def _artifacts_card(self, parent):
+        card = self._card(parent)
+        card.pack(fill="x", padx=8, pady=8)
+        self._section_lbl(card, "SESSION ARTIFACTS")
+        self._sep(card)
+
+        ctk.CTkLabel(
+            card,
+            text=("Download backend-generated EOD/session files (JSON/CSV/XLSX). "
+                  "Files are saved locally to your Downloads/RankMomentum folder."),
+            font=("Helvetica", 11),
+            text_color=self.c["muted"],
+            wraplength=860,
+            justify="left",
+        ).pack(anchor="w", padx=16, pady=(8, 4))
+
+        self._artifact_status = ctk.CTkLabel(
+            card, text="Ready", font=("Helvetica", 11), text_color=self.c["muted"]
+        )
+        self._artifact_status.pack(anchor="w", padx=16, pady=(0, 6))
+
+        self._artifact_list = ctk.CTkTextbox(
+            card,
+            height=120,
+            font=("Consolas", 11),
+            fg_color=self.c["input_bg"],
+            border_color=self.c.get("input_border", self.c["border"]),
+            text_color=self.c["text"],
+            border_width=1,
+        )
+        self._artifact_list.pack(fill="x", padx=16, pady=(0, 10))
+
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(0, 14))
+
+        ctk.CTkButton(
+            row, text="Refresh List", width=120, height=32,
+            corner_radius=8, font=("Helvetica", 12),
+            fg_color=self.c["border"], hover_color=self.c["nav_hover"],
+            text_color=self.c["text"],
+            command=self._refresh_artifacts,
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            row, text="Generate Now", width=120, height=32,
+            corner_radius=8, font=("Helvetica", 12),
+            fg_color=self.c.get("accent", ACCENT),
+            hover_color=self.c.get("accent_glow", ACCENT_GLOW),
+            text_color="#FFFFFF",
+            command=self._generate_artifacts,
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            row, text="Download Latest XLSX", width=170, height=32,
+            corner_radius=8, font=("Helvetica", 12),
+            fg_color=self.c["success"], hover_color="#16A34A",
+            text_color="#FFFFFF",
+            command=lambda: self._download_latest_artifact(".xlsx"),
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            row, text="Download Latest JSON", width=170, height=32,
+            corner_radius=8, font=("Helvetica", 12),
+            fg_color="#1E40AF", hover_color="#1D4ED8",
+            text_color="#FFFFFF",
+            command=lambda: self._download_latest_artifact(".json"),
+        ).pack(side="left")
+
+        self._refresh_artifacts()
+
+    def _refresh_artifacts(self):
+        def _work():
+            files = self.app.api.list_artifacts() if self.app.api else []
+            if not self.parent.winfo_exists():
+                return
+            self.parent.after(0, lambda: self._render_artifact_list(files))
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _render_artifact_list(self, files: list):
+        if not self.parent.winfo_exists():
+            return
+        self._artifacts = files if isinstance(files, list) else []
+        self._artifact_list.delete("1.0", "end")
+
+        if not self._artifacts:
+            self._artifact_list.insert("end", "No artifacts found on backend.\n")
+            self._artifact_status.configure(text="No files", text_color=self.c["warning"])
+            return
+
+        for f in self._artifacts[:20]:
+            name = str(f.get("name", ""))
+            size = int(f.get("size", 0))
+            updated = str(f.get("updated_at", ""))
+            self._artifact_list.insert("end", f"{name:40}  {size:8d} bytes  {updated}\n")
+
+        self._artifact_status.configure(
+            text=f"{len(self._artifacts)} file(s) available",
+            text_color=self.c["success"],
+        )
+
+    def _generate_artifacts(self):
+        self._artifact_status.configure(text="Generating...", text_color=self.c["muted"])
+
+        def _work():
+            ok = self.app.api.generate_artifacts() if self.app.api else False
+            if not self.parent.winfo_exists():
+                return
+            def _done():
+                if ok:
+                    self._artifact_status.configure(text="Generated", text_color=self.c["success"])
+                else:
+                    self._artifact_status.configure(text="Generation failed", text_color=self.c["danger"])
+                self._refresh_artifacts()
+            self.parent.after(0, _done)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _download_latest_artifact(self, ext: str):
+        files = getattr(self, "_artifacts", []) or []
+        chosen = next((f for f in files if str(f.get("name", "")).lower().endswith(ext.lower())), None)
+        if not chosen:
+            self._artifact_status.configure(
+                text=f"No {ext} artifact available",
+                text_color=self.c["warning"],
+            )
+            return
+
+        filename = str(chosen.get("name", ""))
+        save_path = _DEFAULT_ARTIFACT_DIR / filename
+        self._artifact_status.configure(text=f"Downloading {filename}...", text_color=self.c["muted"])
+
+        def _work():
+            ok = self.app.api.download_artifact(filename, str(save_path)) if self.app.api else False
+            if not self.parent.winfo_exists():
+                return
+            if ok:
+                msg = f"Saved: {save_path}"
+                clr = self.c["success"]
+            else:
+                msg = f"Download failed: {filename}"
+                clr = self.c["danger"]
+            self.parent.after(0, lambda: self._artifact_status.configure(text=msg, text_color=clr))
+
+        threading.Thread(target=_work, daemon=True).start()

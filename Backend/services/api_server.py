@@ -65,6 +65,7 @@ def _run_server(host: str, port: int) -> None:
 def _build_app():
     from fastapi import FastAPI, HTTPException
     from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.responses import FileResponse
 
     cfg         = _state_ref.get("config", {}).get("api_server", {})
     instance_id = cfg.get("instance_id", "local")
@@ -111,7 +112,9 @@ def _build_app():
 
         # Positions + PnL (safe for early startup)
         active_cnt = closed_cnt = 0
+        all_pos = []
         pnl = {}
+        pnl_actual = {"realized": 0.0, "unrealized": 0.0, "total": 0.0}
         try:
             with state["locks"]["positions"]:
                 all_pos    = state["positions"]["positions"]
@@ -122,6 +125,28 @@ def _build_app():
                 pnl = dict(state["positions"]["pnl"])
         except (KeyError, TypeError):
             pass
+
+        if all_pos:
+            try:
+                closed_pos = [p for p in all_pos
+                              if p.get("position_details", {}).get("status") == "CLOSED"]
+                active_pos = [p for p in all_pos
+                              if p.get("position_details", {}).get("status") == "ACTIVE"]
+                pnl_actual["realized"] = round(sum(
+                    float(p.get("position_stats", {}).get("final_pnl_realistic",
+                          p.get("position_stats", {}).get("final_pnl", 0.0)))
+                    for p in closed_pos
+                ), 2)
+                pnl_actual["unrealized"] = round(sum(
+                    float(p.get("position_stats", {}).get("pnl_realistic",
+                          p.get("position_stats", {}).get("pnl", 0.0)))
+                    for p in active_pos
+                ), 2)
+                pnl_actual["total"] = round(
+                    pnl_actual["realized"] + pnl_actual["unrealized"], 2
+                )
+            except Exception:
+                pass
 
         # Capital (safe for early startup)
         capital = {}
@@ -176,6 +201,7 @@ def _build_app():
             "active_positions": active_cnt,
             "closed_positions": closed_cnt,
             "pnl":              pnl,
+            "pnl_actual":       pnl_actual,
             "capital":          capital,
             "paper_capital":    paper_capital,
             "metrics":          metrics,
@@ -225,6 +251,10 @@ def _build_app():
         if path is None:
             raise HTTPException(404, f"Unknown config: {name}")
         try:
+            if name == "strategy":
+                from utils.config_loader import normalize_strategy_config
+                body = normalize_strategy_config(body)
+
             # 1. SSOT update
             state = _state_ref
             if state.get("config"):
@@ -232,6 +262,14 @@ def _build_app():
                     with state["locks"]["config"]:
                         if name == "strategy":
                             state["config"].setdefault("strategy", {}).update(body)
+                            from utils.config_loader import normalize_strategy_config
+                            normalize_strategy_config(state["config"]["strategy"])
+                            state["config"]["mode"] = (
+                                state["config"]["strategy"]
+                                .get("trading_mode", {})
+                                .get("mode", "paper")
+                                .upper()
+                            )
                         elif name == "system":
                             _apply_system_to_ssot(state, body)
                 except Exception:
@@ -260,23 +298,32 @@ def _build_app():
 
         state = _state_ref
 
-        # 1. Strategy: fast single-key SSOT update (strategy dict is fully nested)
-        if name == "strategy" and state.get("config"):
-            try:
-                with state["locks"]["config"]:
-                    _set_nested(state["config"].get("strategy", {}), key_path, value)
-            except Exception:
-                pass
-
-        # 2. Disk update (read → patch → write)
+        # 1. Disk update (read -> patch -> normalize -> write)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             _set_nested(data, key_path, value)
+
+            if name == "strategy":
+                from utils.config_loader import normalize_strategy_config
+                normalize_strategy_config(data)
+
             path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         except Exception as e:
             raise HTTPException(500, f"Disk write failed: {e}")
 
-        # 3. System: reload full SSOT from patched JSON (fixes categorical→flat mismatch)
+        # 2. SSOT update from normalized file data
+        if name == "strategy" and state.get("config"):
+            try:
+                with state["locks"]["config"]:
+                    state["config"]["strategy"] = data
+                    state["config"]["paper_trading"] = data.get("paper_trading", {})
+                    state["config"]["mode"] = (
+                        data.get("trading_mode", {}).get("mode", "paper").upper()
+                    )
+            except Exception:
+                pass
+
+        # 3. System: reload full SSOT from patched JSON (fixes categorical->flat mismatch)
         if name == "system" and state.get("config"):
             try:
                 from utils.config_loader import apply_system_config_to_ssot
@@ -410,6 +457,66 @@ def _build_app():
             return {"ok": True, "message": "Exit all triggered"}
         except Exception as e:
             return {"ok": False, "message": str(e)}
+
+    # ── Artifacts ─────────────────────────────────────────────────────────
+
+    @app.get("/artifacts/list")
+    def list_artifacts():
+        try:
+            analysis_dir = Path(_state_ref.get("config", {}).get("paths", {}).get("analysis", ""))
+            artifacts_dir = analysis_dir / "artifacts"
+            if not artifacts_dir.exists():
+                return []
+
+            files = sorted(
+                [p for p in artifacts_dir.iterdir() if p.is_file()],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            out = []
+            for fp in files[:100]:
+                st = fp.stat()
+                out.append({
+                    "name": fp.name,
+                    "size": st.st_size,
+                    "mtime": st.st_mtime,
+                    "updated_at": datetime.fromtimestamp(st.st_mtime).isoformat(),
+                })
+            return out
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.post("/artifacts/generate")
+    def generate_artifacts():
+        try:
+            from utils.artifacts import prepare_session_artifacts
+            result = prepare_session_artifacts(_state_ref, reason="manual")
+            return {"ok": True, "result": result}
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.get("/artifacts/download")
+    def download_artifact(filename: str):
+        try:
+            if not filename or "/" in filename or "\\" in filename:
+                raise HTTPException(400, "Invalid filename")
+
+            analysis_dir = Path(_state_ref.get("config", {}).get("paths", {}).get("analysis", ""))
+            artifacts_dir = analysis_dir / "artifacts"
+            file_path = artifacts_dir / filename
+
+            if not file_path.exists() or not file_path.is_file():
+                raise HTTPException(404, f"Artifact not found: {filename}")
+
+            return FileResponse(
+                path=str(file_path),
+                filename=file_path.name,
+                media_type="application/octet-stream",
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(500, str(e))
 
     # ── Logs ──────────────────────────────────────────────────────────────
 

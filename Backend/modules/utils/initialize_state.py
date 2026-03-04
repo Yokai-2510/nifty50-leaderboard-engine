@@ -324,6 +324,7 @@ def create_position_template() -> Dict[str, Any]:
             "fill_time_ist":         "",
 
             "status":                "PENDING",  # "PENDING"|"PLACED"|"FILLED"|"REJECTED"|"TIMEOUT"
+            "broker_confirmed":      False,
             "rejection_reason":      None,
             "confirmation_attempts": 0,
             "confirmation_timeout":  False

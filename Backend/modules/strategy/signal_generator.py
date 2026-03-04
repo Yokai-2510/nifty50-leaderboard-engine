@@ -34,6 +34,7 @@ from loguru import logger as _logger
 
 from strategy.entry_filters        import evaluate_entry, evaluate_bootstrap_entry
 from strategy.direction_prediction import update_direction_metrics
+from utils.utilities               import is_market_active
 
 _log = _logger.bind(module="SIGNAL")
 
@@ -50,7 +51,7 @@ def generate_signals(state: dict) -> None:
 
             update_direction_metrics(state, option_ring_buffers)
 
-            if _is_market_open(state) and state["system"].get("trading_active", True):
+            if _is_market_open(state):
                 _try_bootstrap(state)
                 _process_overtake_queue(state)
 
@@ -70,11 +71,8 @@ def generate_signals(state: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def _is_market_open(state: dict) -> bool:
-    # Returns True only if current time is at or after market_open (e.g. 09:15).
-    market_open_str = state["config"]["timing"].get("market_open", "09:15:00")
-    h, m, s         = map(int, market_open_str.split(":"))
-    now             = datetime.now().time()
-    return not (now.hour < h or (now.hour == h and now.minute < m))
+    # Single source of truth for day + time guards.
+    return is_market_active(state)
 
 
 # ---------------------------------------------------------------------------

@@ -62,6 +62,10 @@ def evaluate_position(state: dict, worker_id: int) -> None:
             if _is_position_active(state, signal["symbol"]):
                 continue
 
+            # Pause/resume only gates order placement. Signal generation can continue.
+            if not state["system"].get("trading_active", True):
+                continue
+
             position = order_management.place_entry_order(state, signal, worker_id)
             if position is None:
                 continue

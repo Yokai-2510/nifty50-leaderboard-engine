@@ -1,8 +1,8 @@
 {
   "_doc": "HFT momentum strategy config. Pipeline: leaderboard \u2192 entry_filters \u2192 direction_prediction \u2192 instrument_selection \u2192 exit_conditions. Active position lifecycle in positions. 7 top-level sections.",
   "trading_mode": {
-    "_doc": "Controls real vs simulated execution. mode: 'paper'=no orders placed, fills simulated at limit price; 'live'=real order placed, broker polled for fill confirmation. place_actual_orders and require_broker_confirmation are derived from mode but can be overridden.",
-    "mode": "live",
+    "_doc": "Controls real vs simulated execution. mode: 'paper'=no orders placed, fills simulated at limit price; 'live'=real order placed, broker-polled fill confirmation. place_actual_orders and require_broker_confirmation are auto-derived from mode.",
+    "mode": "paper",
     "place_actual_orders": false,
     "require_broker_confirmation": false
   },

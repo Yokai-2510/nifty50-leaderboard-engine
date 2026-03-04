@@ -121,9 +121,15 @@ class SystemPage(ConfigPage):
         self._bind_entry(c1, "Market Close",
                          "Fallback NSE close time used when Upstox API timings are unavailable (HH:MM:SS).",
                          "market.timing.market_close", 100)
-        self._bind_entry(c1, "Auto Shutdown",
-                         "System shuts down automatically at this time daily.",
-                         "market.timing.auto_shutdown_time", 100)
+        ctk.CTkLabel(
+            c1,
+            text=("Auto-shutdown is runtime-derived as market_close + 15 minutes. "
+                  "It follows API timings when market_calendar.use_api_timings is enabled."),
+            font=("Helvetica", 11),
+            text_color=self.c["muted"],
+            wraplength=780,
+            justify="left",
+        ).pack(anchor="w", padx=16, pady=(8, 8))
 
         c_cal = self._card(s); c_cal.pack(fill="x", padx=8, pady=8)
         self._section_lbl(c_cal, "MARKET CALENDAR  (Upstox API)"); self._sep(c_cal)
@@ -375,11 +381,11 @@ class SystemPage(ConfigPage):
         self._section_lbl(c3, "TAB NAMES"); self._sep(c3)
         for key_suffix, label, desc in [
             ("summary_dashboard",  "Dashboard Tab",        "Session KPIs, uptime, PnL summary."),
-            ("active_positions",   "Active Positions Tab", "Live open positions (13 columns)."),
+            ("active_positions",   "Active Positions Tab", "Live open positions with mode and theoretical vs actual PnL."),
             ("closed_positions",   "Closed Positions Tab", "All closed positions this session."),
             ("live_leaderboard",   "Live Leaderboard Tab", "Real-time Nifty 50 top gainers/losers."),
-            ("pre_settlement",     "Pre Settlement Tab",   "09:10 snapshot — baseline option premiums."),
-            ("post_settlement",    "Post Settlement Tab",  "09:15 opening leaderboard snapshot."),
+            ("pre_settlement",     "Pre Settlement Tab",   "Pre-market snapshot (around 09:08)."),
+            ("post_settlement",    "Post Settlement Tab",  "Settlement baseline snapshot (around 09:10)."),
             ("market_open",        "Market Open Tab",      "Market-open leaderboard."),
             ("eod",                "EOD Tab",              "End-of-day leaderboard."),
             ("overtake_logs",      "Overtake Logs Tab",    "Signal journal with overtake context."),
@@ -393,15 +399,18 @@ class SystemPage(ConfigPage):
 
         c1 = self._card(s); c1.pack(fill="x", padx=8, pady=8)
         self._section_lbl(c1, "BACKGROUND SERVICE"); self._sep(c1)
-        self._bind_entry(c1, "Positions Sync Interval (sec)",
-                         "How often the background service syncs broker positions to the SSOT.",
-                         "services.background_service.positions_sync_interval_seconds", 80)
         self._bind_entry(c1, "Capital Sync Interval (sec)",
                          "How often margin and equity data is fetched from the broker.",
                          "services.background_service.capital_sync_interval_seconds", 80)
-        self._bind_switch(c1, "Manual Close Detection",
-                          "Detect if a position was manually closed via the broker platform.",
-                          "services.background_service.manual_close_detection_enabled")
+        ctk.CTkLabel(
+            c1,
+            text=("Broker position sync and manual-close detection are configured in "
+                  "Strategy → Positions → Broker Sync (live mode only)."),
+            font=("Helvetica", 11),
+            text_color=self.c["muted"],
+            wraplength=780,
+            justify="left",
+        ).pack(anchor="w", padx=16, pady=(8, 8))
 
         c2 = self._card(s); c2.pack(fill="x", padx=8, pady=8)
         self._section_lbl(c2, "SESSION RESTORE"); self._sep(c2)
@@ -411,8 +420,7 @@ class SystemPage(ConfigPage):
                           "services.resume.resume_on_restart")
         self._bind_switch(c2, "Close Positions on Startup",
                           "Send broker close orders for any ACTIVE positions found in "
-                          "session_state.json on startup. Note: broker positions are always "
-                          "exited on startup — active position state is NOT preserved across restarts.",
+                          "session_state.json on startup before strategy threads begin.",
                           "services.resume.close_positions_on_startup")
 
         c3 = self._card(s); c3.pack(fill="x", padx=8, pady=8)
@@ -431,12 +439,22 @@ class SystemPage(ConfigPage):
                           "services.startup_diagnostics.print_leaderboard")
 
         c4 = self._card(s); c4.pack(fill="x", padx=8, pady=8)
-        self._section_lbl(c4, "SYSTEM STATUS FILE"); self._sep(c4)
-        self._bind_switch(c4, "Status File Enabled",
+        self._section_lbl(c4, "CONFIG PERSISTENCE"); self._sep(c4)
+        self._bind_switch(c4, "SSOT Dump Enabled",
+                          "Periodically persist in-memory config state back to source JSON files. "
+                          "Not required for normal GUI edits (those are already saved immediately).",
+                          "services.ssot_dump.enabled")
+        self._bind_entry(c4, "Dump Interval (sec)",
+                         "How often to write strategy/system config snapshots from memory.",
+                         "services.ssot_dump.interval_seconds", 80)
+
+        c5 = self._card(s); c5.pack(fill="x", padx=8, pady=8)
+        self._section_lbl(c5, "SYSTEM STATUS FILE"); self._sep(c5)
+        self._bind_switch(c5, "Status File Enabled",
                           "Write system_status.json to the project root every N seconds. "
                           "Used by external dashboards and monitoring tools.",
                           "services.system_status.enabled")
-        self._bind_entry(c4, "Update Interval (sec)",
+        self._bind_entry(c5, "Update Interval (sec)",
                          "How often to write system_status.json.",
                          "services.system_status.update_interval_seconds", 80)
 
