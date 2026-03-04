@@ -71,9 +71,12 @@ def fetch_nifty_50(state: Dict[str, Any]) -> bool:
             "user_agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         )
-        
-        headers = {"User-Agent": user_agent}
-        response = requests.get(csv_url, headers=headers, timeout=10)
+        timeout = state["config"].get("api", {}).get("nifty_fetch_timeout", 10)
+        headers = {
+            "User-Agent": user_agent,
+            "Accept": "text/csv,*/*;q=0.8",
+        }
+        response = requests.get(csv_url, headers=headers, timeout=timeout)
         response.raise_for_status()
         
         # Ensure cache directory exists
@@ -96,6 +99,15 @@ def fetch_nifty_50(state: Dict[str, Any]) -> bool:
         
     except Exception as e:
         logger_nifty.error(f"Failed to fetch Nifty 50 list: {e}")
+
+        # Fallback: if network fetch fails but a cache file exists, use it.
+        if csv_path.exists():
+            logger_nifty.warning("Using cached Nifty 50 list after fetch failure")
+            success = _load_from_cache(state, csv_path, source="cached_fallback")
+            if success:
+                _update_system_status(state, csv_path, True)
+            return success
+
         _update_system_status(state, csv_path, False)
         return False
 
