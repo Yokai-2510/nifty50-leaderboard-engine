@@ -1,0 +1,11 @@
+{
+  "api_url": "http://localhost:8080",
+  "poll_interval": 2,
+  "auto_connect": true,
+  "show_errors": true,
+  "confirm_dangerous": true,
+  "show_field_desc": true,
+  "start_minimized": false,
+  "window_width": 1300,
+  "window_height": 840
+}

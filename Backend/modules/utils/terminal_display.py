@@ -182,6 +182,7 @@ def _heartbeats(state: Dict[str, Any]) -> list:
         "websocket_io": 60, "websocket_processor": 60,
         "signal_generation": 120, "snapshot_service": 300,
         "background": 120, "google_sheets": 120,
+        "schedule": 120,
     }
     try:
         now   = time.time()

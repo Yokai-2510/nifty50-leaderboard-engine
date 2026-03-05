@@ -46,12 +46,11 @@ def generate_signals(state: dict) -> None:
 
     while state["system"]["is_running"]:
         try:
-            from data_management.websocket_data import get_option_ring_buffers_ref
-            option_ring_buffers = get_option_ring_buffers_ref() or {}
+            if state["system"].get("trading_active", True) and _is_market_open(state):
+                from data_management.websocket_data import get_option_ring_buffers_ref
+                option_ring_buffers = get_option_ring_buffers_ref() or {}
 
-            update_direction_metrics(state, option_ring_buffers)
-
-            if _is_market_open(state):
+                update_direction_metrics(state, option_ring_buffers)
                 _try_bootstrap(state)
                 _process_overtake_queue(state)
 

@@ -50,9 +50,10 @@ def initialize_state() -> Dict[str, Any]:
             "is_running":         False,
             # trading_active: controls whether new signals are accepted.
             # False = infrastructure stays up but no new entries (pause mode).
-            # Toggle via POST /control/start and /control/stop from the GUI.
+            # Controlled by schedule_service and by POST /control/start|stop.
             # is_running=False triggers full graceful shutdown (SIGTERM / /control/shutdown).
             "trading_active":     True,
+            "manual_pause":       False,
             "market_status":      "CLOSED",
 
             "heartbeats": {
@@ -62,7 +63,8 @@ def initialize_state() -> Dict[str, Any]:
                 "snapshot_service":    0.0,
                 "broker_sync":         0.0,
                 "background":          0.0,
-                "google_sheets":       0.0
+                "google_sheets":       0.0,
+                "schedule":            0.0
             },
 
             "metrics": {

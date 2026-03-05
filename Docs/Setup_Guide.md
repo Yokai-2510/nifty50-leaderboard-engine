@@ -99,20 +99,61 @@ python3 -m playwright install chromium
 
 ## 5. Pull Backend-Only Code (Sparse Checkout)
 
+Use one auth method below. If repo is private, HTTPS without auth will fail.
+
+### 5.1 Option A (Recommended for private repo): SSH key auth on EC2
+
+Generate key on EC2:
+```bash
+ssh-keygen -t ed25519 -C "ec2-rank-momentum" -f ~/.ssh/id_ed25519 -N ""
+cat ~/.ssh/id_ed25519.pub
+```
+
+Add the printed public key in GitHub:
+- Repo -> `Settings` -> `Deploy keys` -> `Add deploy key`
+- Title: `ec2-backend-readonly`
+- Key: paste `id_ed25519.pub`
+- Keep write access disabled (read-only)
+
+Pin GitHub host key once:
+```bash
+ssh-keyscan github.com >> ~/.ssh/known_hosts
+chmod 600 ~/.ssh/known_hosts
+```
+
+Clone/pull with SSH remote:
+```bash
+mkdir -p ~/trade_backend
+cd ~/trade_backend
+git init
+git remote add origin git@github.com:Yokai-2510/rank_mementum_setup_vijay.git
+git sparse-checkout init --cone
+git sparse-checkout set Backend Docs
+git pull origin main
+```
+
+### 5.2 Option B: HTTPS + PAT (works for private repo too)
+
+Create GitHub Personal Access Token (classic or fine-grained with repo read access), then:
+
 ```bash
 mkdir -p ~/trade_backend
 cd ~/trade_backend
 git init
 git remote add origin https://github.com/Yokai-2510/rank_mementum_setup_vijay.git
 git sparse-checkout init --cone
-git sparse-checkout set Backend
+git sparse-checkout set Backend Docs
 git pull origin main
 ```
+
+When prompted:
+- Username: your GitHub username
+- Password: your PAT (not GitHub account password)
 
 Update later:
 ```bash
 cd ~/trade_backend
-git pull origin main
+git pull --ff-only origin main
 ```
 
 ---
@@ -360,3 +401,120 @@ Distribute with:
 - backend URL (`http://<elastic-ip>:8080`)
 - GUI credentials
 
+---
+
+## 17. Command Quick Reference (Copy/Paste)
+
+### 17.1 Windows -> SSH Login to EC2
+
+```powershell
+$KEY="E:\Projects\Vijay_trading_setup\Backend\source\ubuntu-key.pem"
+& "$env:WINDIR\System32\OpenSSH\ssh.exe" -i $KEY ubuntu@<elastic-ip>
+```
+
+### 17.2 Backend Update from GitHub (EC2)
+
+```bash
+cd ~/trade_backend
+git status
+git pull --ff-only origin main
+```
+
+If repo is now private and remote still points to old HTTPS URL:
+```bash
+cd ~/trade_backend
+git remote -v
+git remote set-url origin git@github.com:Yokai-2510/rank_mementum_setup_vijay.git
+ssh -T git@github.com
+git pull --ff-only origin main
+```
+
+If local config files are modified on EC2:
+```bash
+cd ~/trade_backend
+git stash push -m "ec2-local-config" -- Backend/source/system_configs.json Backend/source/strategy_configs.json
+git pull --ff-only origin main
+git stash pop
+```
+
+### 17.3 Start Backend (Foreground)
+
+```bash
+cd ~/trade_backend
+python3 Backend/trading_automation_service.py
+```
+
+### 17.4 Start Backend (Background)
+
+```bash
+cd ~/trade_backend
+nohup python3 Backend/trading_automation_service.py > backend.out 2>&1 &
+tail -f backend.out
+```
+
+### 17.5 Stop Backend
+
+If running in current terminal:
+```bash
+Ctrl+C
+```
+
+If running in background:
+```bash
+ps -ef | grep trading_automation_service.py
+pkill -f trading_automation_service.py
+```
+
+### 17.6 Health and Port Checks
+
+```bash
+curl http://127.0.0.1:8080/health
+curl http://127.0.0.1:8080/status
+ss -ltnp | grep 8080
+```
+
+From local Windows:
+```powershell
+curl http://<elastic-ip>:8080/health
+```
+
+### 17.7 systemd Service Commands
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now rank-momentum.timer
+sudo systemctl start rank-momentum.service
+sudo systemctl stop rank-momentum.service
+sudo systemctl restart rank-momentum.service
+sudo systemctl status rank-momentum.service --no-pager
+sudo journalctl -u rank-momentum.service -n 200 --no-pager
+sudo journalctl -u rank-momentum.service -f
+sudo systemctl list-timers | grep rank-momentum
+```
+
+### 17.8 Logs and Recent Errors
+
+```bash
+cd ~/trade_backend
+tail -f backend.out
+tail -n 200 Backend/data/$(date +%F)/strategies/default/logs/system.log
+tail -n 200 Backend/data/$(date +%F)/strategies/default/logs/strategy.log
+```
+
+### 17.9 Python/Dependency Commands
+
+```bash
+python3 --version
+python3 -m pip --version
+python3 -m pip install --user --break-system-packages -r Docs/requirements.txt
+python3 -m pip install --user --break-system-packages playwright
+python3 -m playwright install chromium
+python3 -m py_compile Backend/trading_automation_service.py
+```
+
+### 17.10 Cron Commands (if using cron, not systemd timer)
+
+```bash
+crontab -e
+crontab -l
+```

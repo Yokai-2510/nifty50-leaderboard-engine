@@ -192,6 +192,7 @@ def _build_app():
         return {
             "is_running":       system.get("is_running", False),
             "trading_active":   system.get("trading_active", True),
+            "manual_pause":     system.get("manual_pause", False),
             "session_date":     system.get("session_date", ""),
             "market_status":    system.get("market_status", "CLOSED"),
             "mode":             state.get("config", {}).get("strategy", {})
@@ -409,12 +410,27 @@ def _build_app():
 
     @app.post("/control/start")
     def control_start():
-        _state_ref.get("system", {})["trading_active"] = True
-        return {"ok": True, "message": "Trading resumed"}
+        system = _state_ref.get("system", {})
+        system["manual_pause"] = False
+
+        try:
+            from utils.utilities import is_market_active
+            active_now = bool(is_market_active(_state_ref))
+        except Exception:
+            active_now = False
+
+        system["trading_active"] = active_now
+        if active_now:
+            msg = "Trading resumed"
+        else:
+            msg = "Manual pause cleared. Trading resumes automatically at market open."
+        return {"ok": True, "message": msg}
 
     @app.post("/control/stop")
     def control_stop():
-        _state_ref.get("system", {})["trading_active"] = False
+        system = _state_ref.get("system", {})
+        system["manual_pause"] = True
+        system["trading_active"] = False
         return {"ok": True, "message": "Trading paused"}
 
     @app.post("/control/shutdown")

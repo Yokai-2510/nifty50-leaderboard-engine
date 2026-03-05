@@ -267,6 +267,65 @@ Services monitored:
 - 5 theme buttons — click to switch instantly
 - Default: `Dark Grey`
 
+### 1.12 Useful Commands (Operator Quick Use)
+
+Use these when running backend on EC2 and frontend on your PC.
+
+**SSH login (Windows PowerShell):**
+```powershell
+$KEY="E:\Projects\Vijay_trading_setup\Backend\source\ubuntu-key.pem"
+& "$env:WINDIR\System32\OpenSSH\ssh.exe" -i $KEY ubuntu@<elastic-ip>
+```
+
+**Start backend:**
+```bash
+cd ~/trade_backend
+python3 Backend/trading_automation_service.py
+```
+
+**Stop backend:**
+```bash
+pkill -f trading_automation_service.py
+```
+
+**Update backend from GitHub:**
+```bash
+cd ~/trade_backend
+git pull --ff-only origin main
+```
+
+If repo is private and pull fails with auth error, switch remote to SSH deploy-key flow:
+```bash
+cd ~/trade_backend
+git remote set-url origin git@github.com:Yokai-2510/rank_mementum_setup_vijay.git
+ssh -T git@github.com
+git pull --ff-only origin main
+```
+
+**Health checks:**
+```bash
+curl http://127.0.0.1:8080/health
+curl http://127.0.0.1:8080/status
+```
+
+**Check if port 8080 is listening:**
+```bash
+ss -ltnp | grep 8080
+```
+
+**View logs (today):**
+```bash
+tail -n 200 Backend/data/$(date +%F)/strategies/default/logs/system.log
+tail -n 200 Backend/data/$(date +%F)/strategies/default/logs/strategy.log
+```
+
+**Run in background with log file:**
+```bash
+cd ~/trade_backend
+nohup python3 Backend/trading_automation_service.py > backend.out 2>&1 &
+tail -f backend.out
+```
+
 ---
 
 ## Part 2 — Backend Working and Explanation

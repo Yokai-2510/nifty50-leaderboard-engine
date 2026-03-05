@@ -25,6 +25,7 @@ Notes:
 
 import time
 from datetime import datetime
+from utils.utilities import is_market_active
 
 
 def rank_stocks(state: dict) -> None:
@@ -33,6 +34,10 @@ def rank_stocks(state: dict) -> None:
 
     while state["system"]["is_running"]:
         try:
+            if not state["system"].get("trading_active", True) or not is_market_active(state):
+                time.sleep(max(update_interval, 0.25))
+                continue
+
             state["system"]["heartbeats"]["signal_generation"] = time.time()
             update_leaderboard(state)
             time.sleep(update_interval)

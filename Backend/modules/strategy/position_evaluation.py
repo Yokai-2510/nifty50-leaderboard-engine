@@ -47,6 +47,7 @@ from strategy.strategy_utils import (
     calculate_paper_charges,
 )
 from strategy import order_management
+from utils.utilities import is_market_active
 
 _log = _logger.bind(module="POSITION_WORKER")
 
@@ -59,11 +60,10 @@ def evaluate_position(state: dict, worker_id: int) -> None:
             if signal is None:
                 continue
 
-            if _is_position_active(state, signal["symbol"]):
+            if not state["system"].get("trading_active", True) or not is_market_active(state):
                 continue
 
-            # Pause/resume only gates order placement. Signal generation can continue.
-            if not state["system"].get("trading_active", True):
+            if _is_position_active(state, signal["symbol"]):
                 continue
 
             position = order_management.place_entry_order(state, signal, worker_id)
