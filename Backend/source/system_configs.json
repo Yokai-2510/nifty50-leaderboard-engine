@@ -216,6 +216,16 @@
     "username": "admin",
     "password": "trading123"
   },
+  "daily_scheduler": {
+    "enabled": true,
+    "premarket_check_time": "08:00:00",
+    "trading_start_offset_minutes": 30,
+    "auto_continue_daily": true,
+    "use_manual_timings": false,
+    "manual_premarket_time": "08:00:00",
+    "manual_trading_start_time": "08:45:00",
+    "manual_auto_shutdown_time": "15:45:00"
+  },
   "quick_links": {
     "upstox_url": "https://upstox.com",
     "google_sheets_url": "https://docs.google.com/spreadsheets/d/1iJSXJkM2cWoyPD1DMdyFmH2WxWbgyZYzn0HXVQl_0yg",

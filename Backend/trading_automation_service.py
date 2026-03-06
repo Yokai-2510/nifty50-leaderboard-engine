@@ -76,19 +76,62 @@ def run_loop() -> None:
     signal.signal(signal.SIGTERM, _outer_signal_handler)
     signal.signal(signal.SIGINT,  _outer_signal_handler)
 
-    from services.orchestrator import main
+    # Check if daily scheduler is enabled by reading config directly
+    scheduler_enabled = _is_scheduler_enabled()
+
+    if scheduler_enabled:
+        print("[LOOP] Daily scheduler enabled — starting scheduler loop")
+        _run_scheduler_loop()
+    else:
+        print("[LOOP] Daily scheduler disabled — using single-shot main()")
+        _run_single_shot_loop()
+
+    print("[LOOP] Process exit")
+
+
+def _is_scheduler_enabled() -> bool:
+    """Check system_configs.json to see if daily_scheduler is enabled."""
+    try:
+        import json
+        cfg_path = _BACKEND / "source" / "system_configs.json"
+        with open(cfg_path, "r", encoding="utf-8-sig") as f:
+            cfg = json.loads(f.read().strip())
+        return cfg.get("daily_scheduler", {}).get("enabled", False)
+    except Exception:
+        return False
+
+
+def _run_scheduler_loop() -> None:
+    """Run with the daily scheduler (Phase 1 at 08:00, Phase 2 before market open)."""
+    global _stop_flag
+
+    from utils.initialize_state import initialize_state
+    from utils.config_loader import load_configs
+    from services.api_server import start_api_server
+    from services.daily_scheduler import run_daily_scheduler
 
     crash_count = 0
 
-    print("[LOOP] run_loop started — entering main() ...")
-
     while not _stop_flag:
-        restart_requested = run_loop_state.get("restart_requested", False)
-        run_loop_state["restart_requested"] = False  # consume the flag
+        run_loop_state["restart_requested"] = False
 
         try:
-            main()
-            crash_count = 0  # clean exit resets crash counter
+            # Create fresh state and start API server early
+            state = initialize_state()
+            load_configs(state)
+
+            # Seed paper capital
+            starting = state["config"].get("paper_trading", {}).get("starting_capital", 500000.0)
+            with state["locks"]["capital"]:
+                state["capital"]["paper"]["starting_capital"] = float(starting)
+                state["capital"]["paper"]["current_capital"] = float(starting)
+
+            state["system"]["is_running"] = True
+            start_api_server(state)
+
+            # Run the daily scheduler (blocking)
+            run_daily_scheduler(state)
+            crash_count = 0
 
         except KeyboardInterrupt:
             _stop_flag = True
@@ -96,7 +139,59 @@ def run_loop() -> None:
             break
 
         except SystemExit as e:
-            # sys.exit() from main — honour the exit code
+            code = e.code if e.code is not None else 0
+            print(f"[LOOP] sys.exit({code}) — exiting")
+            sys.exit(code)
+
+        except Exception as e:
+            crash_count += 1
+            print(f"[LOOP] Scheduler CRASHED ({crash_count}/{MAX_CRASHES}): {e}")
+            traceback.print_exc()
+
+            if crash_count >= MAX_CRASHES or _stop_flag:
+                print("[LOOP] Max crashes reached — exiting")
+                sys.exit(1)
+
+            delay = min(CRASH_DELAY * crash_count, 60)
+            print(f"[LOOP] Restarting scheduler in {delay}s ...")
+            time.sleep(delay)
+            continue
+
+        if _stop_flag:
+            break
+
+        if run_loop_state.get("restart_requested", False):
+            run_loop_state["restart_requested"] = False
+            print(f"[LOOP] Restart requested — restarting in {CLEAN_RESTART_DELAY}s ...")
+            time.sleep(CLEAN_RESTART_DELAY)
+            continue
+
+        print("[LOOP] Scheduler exited cleanly")
+        break
+
+
+def _run_single_shot_loop() -> None:
+    """Original single-shot loop — calls main() with crash recovery."""
+    global _stop_flag
+
+    from services.orchestrator import main
+
+    crash_count = 0
+
+    while not _stop_flag:
+        restart_requested = run_loop_state.get("restart_requested", False)
+        run_loop_state["restart_requested"] = False
+
+        try:
+            main()
+            crash_count = 0
+
+        except KeyboardInterrupt:
+            _stop_flag = True
+            print("[LOOP] KeyboardInterrupt — shutting down")
+            break
+
+        except SystemExit as e:
             code = e.code if e.code is not None else 0
             print(f"[LOOP] main() called sys.exit({code}) — exiting")
             sys.exit(code)
@@ -113,25 +208,20 @@ def run_loop() -> None:
             delay = min(CRASH_DELAY * crash_count, 60)
             print(f"[LOOP] Restarting in {delay}s ...")
             time.sleep(delay)
-            continue   # restart — don't fall through to exit below
+            continue
 
-        # ── Reached here only on a clean exit (no exception) ──────────────
         if _stop_flag:
             print("[LOOP] Clean shutdown — exiting")
             break
 
-        # Check if a restart was requested via /control/restart
         if run_loop_state.get("restart_requested", False) or restart_requested:
             run_loop_state["restart_requested"] = False
             print(f"[LOOP] Restart requested — restarting main() in {CLEAN_RESTART_DELAY}s ...")
             time.sleep(CLEAN_RESTART_DELAY)
             continue
 
-        # Normal clean exit (/control/shutdown with no restart flag)
         print("[LOOP] main() exited cleanly — process exiting")
         break
-
-    print("[LOOP] Process exit")
 
 
 if __name__ == "__main__":

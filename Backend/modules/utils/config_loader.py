@@ -180,6 +180,9 @@ def _load_categorical_system_config(state: Dict[str, Any], sc: Dict[str, Any]) -
     # --- gui_auth ---
     state["config"]["gui_auth"] = sc.get("gui_auth", {})
 
+    # --- daily_scheduler ---
+    state["config"]["daily_scheduler"] = sc.get("daily_scheduler", {})
+
     # Unused but kept for downstream modules that might reference them
     state["config"]["execution"] = sc.get("execution", {})
     state["config"]["risk"]      = sc.get("risk",      {})
@@ -426,6 +429,17 @@ def _set_config_defaults(state: Dict[str, Any]) -> None:
     api_srv.setdefault("cors_origins",                     ["http://localhost:3000"])
     api_srv.setdefault("state_broadcast_interval_seconds", 3)
 
+    # --- Daily scheduler ---
+    ds = state["config"].setdefault("daily_scheduler", {})
+    ds.setdefault("enabled",                       False)
+    ds.setdefault("premarket_check_time",          "08:00:00")
+    ds.setdefault("trading_start_offset_minutes",  30)
+    ds.setdefault("auto_continue_daily",           True)
+    ds.setdefault("use_manual_timings",            False)
+    ds.setdefault("manual_premarket_time",         "08:00:00")
+    ds.setdefault("manual_trading_start_time",     "08:45:00")
+    ds.setdefault("manual_auto_shutdown_time",     "15:45:00")
+
     # --- Market hours bypass ---
     state["config"].setdefault("ignore_market_hours", False)
 
@@ -529,8 +543,9 @@ def build_system_config_from_ssot(state: Dict[str, Any]) -> dict:
             "ssot_dump":           cfg.get("ssot_dump",           {}),
             "system_status":       cfg.get("system_status",       {}),
         },
-        "api_server": cfg.get("api_server", {}),
-        "gui_auth":   cfg.get("gui_auth",   {}),
+        "api_server":      cfg.get("api_server", {}),
+        "gui_auth":        cfg.get("gui_auth",   {}),
+        "daily_scheduler": cfg.get("daily_scheduler", {}),
     }
 
 

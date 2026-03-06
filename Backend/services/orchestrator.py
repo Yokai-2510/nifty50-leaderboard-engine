@@ -148,6 +148,49 @@ def main() -> None:
     graceful_shutdown(state)           # Wait for threads to drain, print session runtime
 
 
+def start_trading_session(state: dict) -> None:
+    """
+    Phase 2 entry -- starts the trading session assuming all data fetches
+    and checks were already done in Phase 1 (daily_scheduler).
+
+    This function does NOT perform auth, nifty fetch, or instrument fetch.
+    It picks up from session start onward.
+    """
+    log = logger.bind(module="MAIN")
+
+    restore_session(state)
+    cleanup_old_data(state)
+
+    log.success("Phase 2 -- starting trading session (data already fetched)")
+
+    start_session(state)
+    start_schedule_service(state)
+
+    if not start_websocket_service(state):
+        log.error("WebSocket service failed to start")
+        return
+
+    log.info("Waiting for initial market data...")
+    time.sleep(3)
+
+    run_preflight_checks(state)
+    run_system_checkup(state)
+    run_startup_diagnostics(state)
+
+    start_strategy_service(state)
+    start_snapshot_service(state)
+    start_background_service(state)
+    start_google_sheets_service(state)
+    start_display_service(state)
+
+    log.success("READY -- all services running  |  Ctrl+C to exit")
+
+    while state["system"]["is_running"]:
+        time.sleep(1)
+
+    graceful_shutdown(state)
+
+
 if __name__ == "__main__":
     main()
 

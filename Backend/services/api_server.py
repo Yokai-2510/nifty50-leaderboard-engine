@@ -206,7 +206,10 @@ def _build_app():
             "capital":          capital,
             "paper_capital":    paper_capital,
             "metrics":          metrics,
-            "last_updated":     datetime.now().isoformat(),
+            "scheduler_phase":      system.get("scheduler_phase", "N/A"),
+            "preflight_result":     _summarize_preflight(system.get("preflight_result")),
+            "auto_continue_daily":  state.get("config", {}).get("daily_scheduler", {}).get("auto_continue_daily", False),
+            "last_updated":         datetime.now().isoformat(),
         }
 
     # ── Positions ─────────────────────────────────────────────────────────
@@ -448,6 +451,42 @@ def _build_app():
         _state_ref.get("system", {})["is_running"] = False
         return {"ok": True, "message": "Restart initiated"}
 
+    @app.post("/control/start_day")
+    def control_start_day():
+        """Manually trigger Phase 1 pre-market checks (for testing or late start)."""
+        phase = _state_ref.get("system", {}).get("scheduler_phase", "N/A")
+        if phase == "PHASE_2":
+            raise HTTPException(400, "Trading session already running")
+        if phase in ("PHASE_1",):
+            raise HTTPException(400, "Phase 1 already in progress")
+        _state_ref.get("system", {})["scheduler_phase"] = "PHASE_1"
+        return {"ok": True, "message": "Phase 1 triggered manually"}
+
+    @app.post("/control/auto_continue")
+    def control_auto_continue(body: dict):
+        """Toggle auto_continue_daily. Body: {"enabled": true/false}"""
+        enabled = body.get("enabled", True)
+        try:
+            with _state_ref["locks"]["config"]:
+                _state_ref["config"].setdefault("daily_scheduler", {})["auto_continue_daily"] = enabled
+        except (KeyError, TypeError):
+            pass
+        return {"ok": True, "auto_continue_daily": enabled}
+
+    @app.get("/scheduler/status")
+    def scheduler_status():
+        """Detailed scheduler status."""
+        system = _state_ref.get("system", {})
+        ds_cfg = _state_ref.get("config", {}).get("daily_scheduler", {})
+        return {
+            "enabled":              ds_cfg.get("enabled", False),
+            "phase":                system.get("scheduler_phase", "N/A"),
+            "auto_continue_daily":  ds_cfg.get("auto_continue_daily", False),
+            "use_manual_timings":   ds_cfg.get("use_manual_timings", False),
+            "premarket_check_time": ds_cfg.get("premarket_check_time", "08:00:00"),
+            "preflight_result":     _summarize_preflight(system.get("preflight_result")),
+        }
+
     @app.post("/control/exit_position/{position_id}")
     def control_exit_position(position_id: str):
         """Set exit trigger on a single position by ID. The monitor loop executes the exit."""
@@ -608,6 +647,19 @@ def _set_nested(d: dict, key_path: str, value) -> None:
             d[k] = {}
         d = d[k]
     d[keys[-1]] = value
+
+
+def _summarize_preflight(result):
+    """Compact summary of preflight result for API responses."""
+    if not result:
+        return None
+    return {
+        "passed": result.get("passed", False),
+        "checks": [
+            {"name": name, "ok": ok, "detail": detail}
+            for name, ok, detail in result.get("results", [])
+        ],
+    }
 
 
 def _apply_system_to_ssot(state: dict, sys_cfg: dict) -> None:

@@ -1,128 +1,534 @@
-# Setup Guide
-## Rank Momentum v2 - AWS EC2 Deployment (Backend) + Remote GUI Access
+# Complete Setup Guide
 
-This guide is for the production model you are using now:
-- Backend runs on EC2 (Ubuntu).
-- Frontend GUI runs on any Windows PC.
-- GUI connects to one stable backend URL: `http://<elastic-ip>:8080`.
+## Rank Momentum v2 — From Zero to Production
 
----
+This guide covers **everything** — account creation, local dev setup, cloud deployment, frontend build, and all configurations required to go from a blank machine to a fully operational trading system.
 
-## 1. Architecture You Are Deploying
-
-- Backend process: `Backend/trading_automation_service.py`
-- Backend API bind: `0.0.0.0:8080`
-- Stable address: AWS Elastic IP
-- Frontend host setting: `http://<elastic-ip>:8080`
-
-No VPN or Tailscale required for this model.
+**Last Updated:** 2026-03-06
 
 ---
 
-## 2. AWS Console Setup (One-Time)
+## Table of Contents
 
-### 2.1 Launch instance
-
-Use these values:
-- AMI: Ubuntu 24.04 LTS
-- Instance type: `t3.small` (recommended minimum)
-- Key pair: create/download `.pem`
-- Storage: 20 GB+
-- Region: same region you plan to keep long-term
-
-### 2.2 Allocate and associate Elastic IP
-
-1. EC2 -> `Elastic IPs` -> `Allocate Elastic IP address`.
-2. Select allocated IP -> `Actions` -> `Associate Elastic IP address`.
-3. Resource type `Instance` -> choose your EC2 instance -> Associate.
-
-After this, your backend URL base is stable:
-- `http://<elastic-ip>:8080`
-
-### 2.3 Security Group inbound rules
-
-Required inbound rules:
-- `SSH` / TCP / `22` / source `My IP` (recommended)
-- `Custom TCP` / TCP / `8080` / source:
-  - `My IP` while testing from one machine.
-  - specific client IP ranges in production.
-  - avoid `0.0.0.0/0` unless intentionally public.
+1. [Architecture Overview](#1-architecture-overview)
+2. [Account Setup: Upstox](#2-account-setup-upstox)
+3. [Account Setup: Google Sheets](#3-account-setup-google-sheets)
+4. [Account Setup: GitHub (Private Repo)](#4-account-setup-github-private-repo)
+5. [Account Setup: AWS](#5-account-setup-aws)
+6. [Local Dev Setup (Windows)](#6-local-dev-setup-windows)
+7. [Tauri Frontend Setup (Windows)](#7-tauri-frontend-setup-windows)
+8. [Build Tauri Desktop App (EXE/MSI)](#8-build-tauri-desktop-app-exemsi)
+9. [AWS EC2 Setup (Cloud Backend)](#9-aws-ec2-setup-cloud-backend)
+10. [EC2 Server Provisioning](#10-ec2-server-provisioning)
+11. [Deploy Backend to EC2](#11-deploy-backend-to-ec2)
+12. [Credentials Setup on EC2](#12-credentials-setup-on-ec2)
+13. [Backend Configuration](#13-backend-configuration)
+14. [Start Backend](#14-start-backend)
+15. [Frontend Connection](#15-frontend-connection)
+16. [Production Scheduling (systemd)](#16-production-scheduling-systemd)
+17. [Tailscale VPN Setup (Optional)](#17-tailscale-vpn-setup-optional)
+18. [Verification Checklist](#18-verification-checklist)
+19. [Troubleshooting](#19-troubleshooting)
+20. [Backend Update Workflow](#20-backend-update-workflow)
 
 ---
 
-## 3. Windows SSH Access to EC2
+## 1. Architecture Overview
 
-### 3.1 If `ssh` command is not recognized
-
-Use full path:
-```powershell
-& "$env:WINDIR\System32\OpenSSH\ssh.exe" -V
+```
++---------------------+          HTTP :8080          +---------------------+
+|   Windows PC        | <------------------------->  |   AWS EC2 (Ubuntu)  |
+|                     |                              |                     |
+|  Tauri Desktop App  |                              |  Python Backend     |
+|  (React + Rust)     |                              |  (trading_automation|
+|                     |                              |   _service.py)      |
++---------------------+                              +---------------------+
+                                                              |
+                                                     Upstox WebSocket + REST
+                                                     Google Sheets API
 ```
 
-### 3.2 Fix PEM permissions (Windows)
+- **Backend** runs on EC2 (Ubuntu). Always-on process with auto-restart.
+- **Frontend** runs on your Windows PC as a native desktop app.
+- **Connection**: Frontend connects to `http://<elastic-ip>:8080` (or Tailscale IP).
 
-```powershell
-$k="E:\Projects\Vijay_trading_setup\Backend\source\ubuntu-key.pem"
-$u="$env:USERDOMAIN\$env:USERNAME"
-icacls $k /inheritance:r
-icacls $k /remove "Users" "Authenticated Users" "Everyone"
-icacls $k /grant:r "${u}:(R)"
-```
+---
 
-### 3.3 Connect
+## 2. Account Setup: Upstox
 
-```powershell
-& "$env:WINDIR\System32\OpenSSH\ssh.exe" -i "E:\Projects\Vijay_trading_setup\Backend\source\ubuntu-key.pem" ubuntu@<elastic-ip>
+### 2.1 Create Upstox Account
+
+1. Go to [upstox.com](https://upstox.com) and complete KYC
+2. Fund your account (minimum depends on margin requirements)
+3. Enable F&O segment (required for options trading)
+
+### 2.2 Create Upstox API App
+
+1. Go to [Upstox Developer Portal](https://account.upstox.com/developer/apps)
+2. Click **New App**
+3. Fill in:
+   - **App Name**: `Rank Momentum`
+   - **Redirect URL**: `https://127.0.0.1:5000/callback` (or any URL — we use Playwright, not manual redirect)
+   - **Description**: Trading automation
+4. After creation, note down:
+   - **API Key** (also called Client ID)
+   - **API Secret**
+5. These go into `credentials.json`
+
+### 2.3 Get TOTP Seed
+
+The system uses TOTP (Time-based One-Time Password) for automated 2FA login.
+
+1. In Upstox app or web: Go to **Settings** -> **Security** -> **2-Factor Authentication**
+2. When setting up TOTP, the app shows a QR code. Instead of scanning it, look for the **"Can't scan?"** or **"Setup key"** link
+3. Copy the **TOTP secret key** (a base32 string like `JBSWY3DPEHPK3PXP`)
+4. This goes into `credentials.json` as `totp_key`
+
+**If TOTP is already set up** and you don't have the seed:
+- Disable 2FA in Upstox settings
+- Re-enable it and capture the seed this time
+
+### 2.4 credentials.json — Upstox Section
+
+```json
+{
+  "upstox": {
+    "api_key": "your-api-key-here",
+    "api_secret": "your-api-secret-here",
+    "redirect_uri": "https://127.0.0.1:5000/callback",
+    "totp_key": "your-totp-seed-here"
+  }
+}
 ```
 
 ---
 
-## 4. Ubuntu Server Provisioning
+## 3. Account Setup: Google Sheets
 
-Run on EC2:
+### 3.1 Create Google Cloud Project
 
-```bash
-sudo apt update
-sudo apt -y upgrade
-sudo apt -y install git python3 python3-pip curl
-python3 -m pip install --user --upgrade pip
+1. Go to [Google Cloud Console](https://console.cloud.google.com/)
+2. Click **Select a Project** -> **New Project**
+3. Name: `Rank Momentum`
+4. Click **Create**
+
+### 3.2 Enable APIs
+
+1. In your project, go to **APIs & Services** -> **Library**
+2. Search and enable:
+   - **Google Sheets API**
+   - **Google Drive API**
+
+### 3.3 Create Service Account
+
+1. Go to **APIs & Services** -> **Credentials**
+2. Click **Create Credentials** -> **Service Account**
+3. Name: `rank-momentum-sheets`
+4. Click **Create and Continue**
+5. Role: skip (no role needed)
+6. Click **Done**
+
+### 3.4 Create Service Account Key
+
+1. Click on the newly created service account
+2. Go to **Keys** tab
+3. Click **Add Key** -> **Create New Key** -> **JSON**
+4. Download the JSON file
+
+### 3.5 Share Spreadsheet with Service Account
+
+1. Open the downloaded JSON key — find `client_email` (looks like `rank-momentum-sheets@project.iam.gserviceaccount.com`)
+2. Create a new Google Spreadsheet (or use existing)
+3. Click **Share** -> paste the `client_email` -> give **Editor** access
+4. Note the **Spreadsheet ID** from the URL: `https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/edit`
+
+### 3.6 credentials.json — Google Sheets Section
+
+The entire downloaded JSON key goes into `credentials.json`:
+
+```json
+{
+  "upstox": { ... },
+  "gsheets": {
+    "type": "service_account",
+    "project_id": "your-project-id",
+    "private_key_id": "abc123...",
+    "private_key": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n",
+    "client_email": "rank-momentum-sheets@your-project.iam.gserviceaccount.com",
+    "client_id": "123456789",
+    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+    "token_uri": "https://oauth2.googleapis.com/token",
+    "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+    "client_x509_cert_url": "https://www.googleapis.com/robot/v1/metadata/x509/..."
+  }
+}
 ```
 
-Do not install `python3-playwright` via apt. Use pip:
+### 3.7 Update system_configs.json
 
-```bash
-python3 -m pip install --user --break-system-packages playwright
-python3 -m playwright install chromium
+Set the spreadsheet ID in `system_configs.json`:
+
+```json
+{
+  "google_sheets": {
+    "enabled": true,
+    "spreadsheet_id": "<your-spreadsheet-id>",
+    "spreadsheet_name": "Rank Momentum Paper Trade"
+  }
+}
 ```
 
 ---
 
-## 5. Pull Backend-Only Code (Sparse Checkout)
+## 4. Account Setup: GitHub (Private Repo)
 
-Use one auth method below. If repo is private, HTTPS without auth will fail.
+### 4.1 Make Repo Private
 
-### 5.1 Option A (Recommended for private repo): SSH key auth on EC2
+1. Go to your repo on GitHub
+2. Settings -> General -> Danger Zone -> **Change repository visibility** -> Private
 
-Generate key on EC2:
+### 4.2 SSH Deploy Key for EC2 (read-only access)
+
+This allows your EC2 server to pull code without a personal access token.
+
+**On EC2** (do this after setting up the server — see Section 10):
+
 ```bash
 ssh-keygen -t ed25519 -C "ec2-rank-momentum" -f ~/.ssh/id_ed25519 -N ""
 cat ~/.ssh/id_ed25519.pub
 ```
 
-Add the printed public key in GitHub:
-- Repo -> `Settings` -> `Deploy keys` -> `Add deploy key`
-- Title: `ec2-backend-readonly`
-- Key: paste `id_ed25519.pub`
-- Keep write access disabled (read-only)
+**On GitHub:**
+1. Repo -> Settings -> Deploy keys -> Add deploy key
+2. Title: `ec2-backend-readonly`
+3. Key: paste the public key from above
+4. Leave "Allow write access" **unchecked**
+5. Click Add key
 
-Pin GitHub host key once:
+**On EC2:**
 ```bash
 ssh-keyscan github.com >> ~/.ssh/known_hosts
-chmod 600 ~/.ssh/known_hosts
 ```
 
-Clone/pull with SSH remote:
+### 4.3 Alternative: HTTPS + PAT
+
+If you prefer HTTPS over SSH:
+
+1. GitHub -> Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens
+2. Create token with:
+   - Repository access: select your repo
+   - Permissions: Contents (read-only)
+3. Use the token as password when git prompts
+
 ```bash
+git config --global credential.helper store
+# Credentials saved after first use
+```
+
+---
+
+## 5. Account Setup: AWS
+
+### 5.1 Create AWS Account
+
+1. Go to [aws.amazon.com](https://aws.amazon.com/) -> Create an AWS Account
+2. Complete identity verification and payment method
+3. Select **Basic Support** (free)
+
+### 5.2 Recommended Region
+
+Use **Asia Pacific (Mumbai) — ap-south-1** for lowest latency to NSE/Upstox servers.
+
+---
+
+## 6. Local Dev Setup (Windows)
+
+### 6.1 Install Python 3.11+
+
+1. Download from [python.org](https://www.python.org/downloads/)
+2. During install: check **"Add Python to PATH"**
+3. Verify: `python --version`
+
+### 6.2 Install Git
+
+1. Download from [git-scm.com](https://git-scm.com/download/win)
+2. Default settings are fine
+3. Verify: `git --version`
+
+### 6.3 Clone the Repo
+
+```bash
+git clone https://github.com/Yokai-2510/rank_mementum_setup_vijay.git
+cd rank_mementum_setup_vijay
+```
+
+### 6.4 Install Python Dependencies
+
+```bash
+pip install -r Docs/requirements.txt
+```
+
+### 6.5 Install Playwright (for local testing)
+
+```bash
+pip install playwright
+python -m playwright install chromium
+```
+
+### 6.6 Create credentials.json
+
+Create `Backend/source/credentials.json` with your Upstox and GSheets credentials (see sections 2 and 3).
+
+### 6.7 Run Backend Locally (for testing)
+
+```bash
+python Backend/trading_automation_service.py
+```
+
+Or dev mode (single-shot, no crash recovery):
+```bash
+python Backend/services/orchestrator.py
+```
+
+---
+
+## 7. Tauri Frontend Setup (Windows)
+
+The Tauri frontend requires Node.js, Rust, and C++ build tools.
+
+### 7.1 Install Node.js 20 LTS
+
+```powershell
+# Using winget
+winget install OpenJS.NodeJS.LTS
+
+# Or download from https://nodejs.org/
+```
+
+Verify:
+```powershell
+node --version    # v20.x.x
+npm --version     # 10.x.x
+```
+
+### 7.2 Install Rust Toolchain
+
+1. Download `rustup-init.exe` from [rustup.rs](https://rustup.rs/)
+   - A copy is available at `Backend/source/rustup-init.exe`
+2. Run it and select **default** installation (stable toolchain)
+3. Restart your terminal after installation
+
+Verify:
+```powershell
+rustc --version    # rustc 1.7x.x
+cargo --version    # cargo 1.7x.x
+```
+
+### 7.3 Install Microsoft C++ Build Tools
+
+Tauri requires C++ compilation tools for the Rust native shell.
+
+1. Download [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+2. Run the installer
+3. In the workload selector, check: **"Desktop development with C++"**
+4. Click Install (downloads ~2-3 GB)
+
+### 7.4 Verify WebView2 Runtime
+
+WebView2 is usually pre-installed on Windows 10/11. If not:
+- Download from [Microsoft WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+- Install the "Evergreen Bootstrapper"
+
+### 7.5 Install Tauri Project Dependencies
+
+```bash
+cd Frontend/Tauri
+npm install
+```
+
+### 7.6 Run in Development Mode
+
+```bash
+cd Frontend/Tauri
+npm run tauri dev
+```
+
+This launches:
+- **Vite dev server** at `http://localhost:1420` (hot reload)
+- **Native Tauri window** that loads the dev server
+
+Changes to React code auto-refresh. Changes to Rust code require a rebuild.
+
+### 7.7 Web-Only Development (No Rust Required)
+
+If you only want to work on the React UI without the native shell:
+
+```bash
+cd Frontend/Tauri
+npm run dev
+# Opens http://localhost:1420 in your browser
+```
+
+This is faster for UI development — no Rust compilation needed.
+
+---
+
+## 8. Build Tauri Desktop App (EXE/MSI)
+
+### 8.1 Build Command
+
+```bash
+cd Frontend/Tauri
+npm run tauri build
+```
+
+Build time: ~2-5 minutes on first build (Rust compilation).
+
+### 8.2 Build Output
+
+Output directory: `Frontend/Tauri/src-tauri/target/release/bundle/`
+
+```
+bundle/
+  msi/
+    Rank Momentum Desktop_0.1.0_x64_en-US.msi    # MSI installer
+  nsis/
+    Rank Momentum Desktop_0.1.0_x64-setup.exe     # NSIS EXE installer
+```
+
+### 8.3 Which to Distribute?
+
+**Recommended: NSIS installer (.exe)**
+- Familiar double-click install for Windows users
+- Includes uninstaller
+- Smaller download than MSI
+- Auto-installs WebView2 if missing
+
+**Alternative: MSI installer (.msi)**
+- For enterprise/IT-managed deployments
+- Can be deployed via Group Policy
+
+### 8.4 Running the Installed App
+
+After installation, the app appears as **"Rank Momentum Desktop"** in the Start Menu.
+
+On first launch:
+1. Enter **Backend URL**: `http://<elastic-ip>:8080`
+2. Enter **Username**: `admin`
+3. Enter **Password**: `trading123`
+4. Click Login
+
+---
+
+## 9. AWS EC2 Setup (Cloud Backend)
+
+### 9.1 Launch EC2 Instance
+
+1. Log into [AWS Console](https://console.aws.amazon.com/) -> EC2
+2. Click **Launch Instance**
+3. Configure:
+
+| Setting       | Value                                                    |
+| ------------- | -------------------------------------------------------- |
+| Name          | `rank-momentum-backend`                                  |
+| AMI           | Ubuntu 24.04 LTS (or latest Ubuntu LTS)                  |
+| Instance type | `t3.small` (2 vCPU, 2 GB RAM — minimum recommended)      |
+| Key pair      | Create new -> name: `ubuntu-key` -> Download `.pem` file |
+| Storage       | 20 GB gp3 (minimum)                                      |
+| Region        | ap-south-1 (Mumbai)                                      |
+
+4. Click **Launch Instance**
+
+### 9.2 Allocate Elastic IP
+
+An Elastic IP gives your server a stable public IP that doesn't change on restart.
+
+1. EC2 -> **Elastic IPs** (left sidebar) -> **Allocate Elastic IP address**
+2. Click **Allocate**
+3. Select the new IP -> **Actions** -> **Associate Elastic IP address**
+4. Resource type: Instance -> Select your EC2 instance -> **Associate**
+
+**Your backend URL is now stable: `http://<elastic-ip>:8080`**
+
+### 9.3 Configure Security Group
+
+The security group controls which traffic can reach your server.
+
+1. EC2 -> Instances -> Click your instance -> **Security** tab -> Click the security group link
+2. **Edit inbound rules** -> Add:
+
+| Type | Protocol | Port | Source | Purpose |
+|------|----------|------|--------|---------|
+| SSH | TCP | 22 | My IP | SSH access |
+| Custom TCP | TCP | 8080 | My IP | Backend API (from your PC) |
+
+**Important:**
+- **Never** set source to `0.0.0.0/0` for port 8080 (exposes your trading system to the entire internet)
+- If your home IP changes, update the security group rule
+- If using Tailscale VPN, you can restrict 8080 to Tailscale IP ranges only
+
+### 9.4 Save the PEM Key
+
+Store `ubuntu-key.pem` securely:
+- Recommended location: `Backend/source/ubuntu-key.pem` (git-ignored)
+- On Windows, fix permissions (see Section 6 of Developer Reference)
+
+---
+
+## 10. EC2 Server Provisioning
+
+### 10.1 Connect via SSH
+
+```powershell
+$KEY = "E:\Projects\Vijay_trading_setup\Backend\source\ubuntu-key.pem"
+& "$env:WINDIR\System32\OpenSSH\ssh.exe" -i $KEY ubuntu@<elastic-ip>
+```
+
+### 10.2 Update System
+
+```bash
+sudo apt update && sudo apt -y upgrade
+```
+
+### 10.3 Install Required Packages
+
+```bash
+sudo apt -y install git python3 python3-pip curl
+```
+
+### 10.4 Install Playwright (for automated 2FA login)
+
+```bash
+python3 -m pip install --user --break-system-packages playwright
+python3 -m playwright install chromium
+# Install system dependencies for headless Chromium
+python3 -m playwright install-deps chromium
+```
+
+### 10.5 Set Timezone to IST
+
+```bash
+sudo timedatectl set-timezone Asia/Kolkata
+timedatectl
+# Should show: Time zone: Asia/Kolkata (IST, +0530)
+```
+
+---
+
+## 11. Deploy Backend to EC2
+
+### 11.1 Setup Git and Clone (Private Repo with SSH Key)
+
+```bash
+# Generate SSH key for GitHub
+ssh-keygen -t ed25519 -C "ec2-rank-momentum" -f ~/.ssh/id_ed25519 -N ""
+cat ~/.ssh/id_ed25519.pub
+# Copy the output -> add as Deploy Key in GitHub repo settings (read-only)
+
+# Pin GitHub host key
+ssh-keyscan github.com >> ~/.ssh/known_hosts
+
+# Clone with sparse checkout (backend + docs only)
 mkdir -p ~/trade_backend
 cd ~/trade_backend
 git init
@@ -132,137 +538,225 @@ git sparse-checkout set Backend Docs
 git pull origin main
 ```
 
-### 5.2 Option B: HTTPS + PAT (works for private repo too)
+### 11.2 Install Python Dependencies
 
-Create GitHub Personal Access Token (classic or fine-grained with repo read access), then:
-
-```bash
-mkdir -p ~/trade_backend
-cd ~/trade_backend
-git init
-git remote add origin https://github.com/Yokai-2510/rank_mementum_setup_vijay.git
-git sparse-checkout init --cone
-git sparse-checkout set Backend Docs
-git pull origin main
-```
-
-When prompted:
-- Username: your GitHub username
-- Password: your PAT (not GitHub account password)
-
-Update later:
 ```bash
 cd ~/trade_backend
-git pull --ff-only origin main
-```
-
----
-
-## 6. Install Python Dependencies
-
-From repo root (`~/trade_backend`):
-
-```bash
 python3 -m pip install --user --break-system-packages -r Docs/requirements.txt
 ```
 
-If requirements file location differs in your branch, use that path.
+### 11.3 Verify
 
----
-
-## 7. Credentials Files
-
-You need `Backend/source/credentials.json` on EC2.
-
-1. Create file:
 ```bash
-nano /home/ubuntu/trade_backend/Backend/source/credentials.json
-```
-2. Paste full JSON.
-3. Save in nano:
-   - `Ctrl+O`, Enter
-   - `Ctrl+X`
-4. Restrict permissions:
-```bash
-chmod 600 /home/ubuntu/trade_backend/Backend/source/credentials.json
+python3 -m py_compile Backend/trading_automation_service.py
+echo "Compilation OK"
 ```
 
-Security note:
-- Never commit `credentials.json`.
-- Rotate any credential that was exposed in chat, screenshots, or logs.
+---
+
+## 12. Credentials Setup on EC2
+
+### 12.1 Create credentials.json
+
+```bash
+nano ~/trade_backend/Backend/source/credentials.json
+```
+
+Paste the full JSON (see sections 2.4 and 3.6 for structure):
+
+```json
+{
+  "upstox": {
+    "api_key": "your-api-key",
+    "api_secret": "your-api-secret",
+    "redirect_uri": "https://127.0.0.1:5000/callback",
+    "totp_key": "your-totp-seed"
+  },
+  "gsheets": {
+    "type": "service_account",
+    "project_id": "...",
+    "private_key_id": "...",
+    "private_key": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n",
+    "client_email": "...@...iam.gserviceaccount.com",
+    "client_id": "...",
+    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+    "token_uri": "https://oauth2.googleapis.com/token",
+    "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+    "client_x509_cert_url": "..."
+  }
+}
+```
+
+Save: `Ctrl+O`, Enter, `Ctrl+X`
+
+### 12.2 Secure the File
+
+```bash
+chmod 600 ~/trade_backend/Backend/source/credentials.json
+```
+
+### 12.3 Verify credentials.json is git-ignored
+
+```bash
+cd ~/trade_backend
+cat .gitignore | grep credentials
+# Should show a line matching credentials.json
+```
 
 ---
 
-## 8. Required Runtime Config for EC2
+## 13. Backend Configuration
 
-In `Backend/source/system_configs.json` ensure:
-- `auth.headless = true`
-- `market.ignore_market_hours = false`
-- `market.market_calendar.enabled = true`
-- `market.market_calendar.use_api_timings = true`
-- `api_server.enabled = true`
-- `api_server.host = "0.0.0.0"`
-- `api_server.port = 8080`
+### 13.1 Required Settings for EC2
+
+Edit `Backend/source/system_configs.json`:
+
+```bash
+nano ~/trade_backend/Backend/source/system_configs.json
+```
+
+Ensure these values:
+
+```json
+{
+  "auth": {
+    "headless": true
+  },
+  "market": {
+    "ignore_market_hours": false,
+    "market_calendar": {
+      "enabled": true,
+      "use_api_timings": true
+    }
+  },
+  "api_server": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 8080
+  }
+}
+```
+
+Key settings explained:
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `auth.headless` | `true` | EC2 has no display — Playwright must run headless |
+| `market.ignore_market_hours` | `false` | Production: respect actual market hours |
+| `market_calendar.enabled` | `true` | Check holidays/timings via Upstox API |
+| `market_calendar.use_api_timings` | `true` | Use live market times instead of hardcoded |
+| `api_server.enabled` | `true` | Required for frontend connection |
+| `api_server.host` | `"0.0.0.0"` | Listen on all interfaces (needed for external access) |
+| `api_server.port` | `8080` | Must match security group rule |
+
+### 13.2 Change GUI Password
+
+In `system_configs.json`, update:
+
+```json
+{
+  "gui_auth": {
+    "username": "admin",
+    "password": "your-strong-password-here"
+  }
+}
+```
+
+### 13.3 Google Sheets Spreadsheet ID
+
+```json
+{
+  "google_sheets": {
+    "enabled": true,
+    "spreadsheet_id": "your-spreadsheet-id-from-url"
+  }
+}
+```
 
 ---
 
-## 9. Start Backend
+## 14. Start Backend
+
+### 14.1 First Run (Foreground)
 
 ```bash
 cd ~/trade_backend
 python3 Backend/trading_automation_service.py
 ```
 
-Expected:
-- `[API] Started on 0.0.0.0:8080`
-- system init logs
-- strategy/services ready log
+Expected output:
+```
+============================================================
+  RANK MOMENTUM -- HFT v2
+============================================================
+[API] Started on 0.0.0.0:8080
+[AUTH] Performing fresh authentication
+[AUTH] Authentication successful
+[CAL] Market Calendar: TRADING_DAY | NFO session 09:15:00 - 15:30:00
+...
+[SYS] Preflight 8/8 -- OK Market data | OK Nifty index | ...
+[SYS] Strategy started -- Leaderboard + SignalGen + 10x PosEval | Mode: PAPER
+[SYS] READY -- all services running | Ctrl+C to exit
+```
 
-Stop:
-- `Ctrl+C`
+Stop with `Ctrl+C`.
+
+### 14.2 Background Run
+
+```bash
+cd ~/trade_backend
+nohup python3 Backend/trading_automation_service.py > backend.out 2>&1 &
+tail -f backend.out
+```
 
 ---
 
-## 10. Health Checks
+## 15. Frontend Connection
 
-From EC2:
-```bash
-curl http://127.0.0.1:8080/health
+### 15.1 From Tauri Desktop App
+
+1. Launch **Rank Momentum Desktop**
+2. Backend URL: `http://<elastic-ip>:8080`
+3. Username: `admin`
+4. Password: (from `gui_auth` in system_configs.json)
+5. Click Login
+
+### 15.2 Health Check from Browser
+
+Open in browser: `http://<elastic-ip>:8080/health`
+
+Expected:
+```json
+{
+  "status": "ok",
+  "is_running": true,
+  "instance_id": "local",
+  "timestamp": "2026-03-06T10:30:00"
+}
 ```
 
-From your Windows machine:
+### 15.3 Health Check from PowerShell
+
 ```powershell
 curl http://<elastic-ip>:8080/health
+curl http://<elastic-ip>:8080/status
 ```
 
-Browser check:
-- `http://<elastic-ip>:8080/health`
-
 ---
 
-## 11. Frontend Connection (Any PC)
+## 16. Production Scheduling (systemd)
 
-On GUI login screen:
-- Backend URL: `http://<elastic-ip>:8080`
-- Username/password: from `system_configs.json -> gui_auth`
+### 16.1 Create Service File
 
-Default:
-- username `admin`
-- password `trading123`
+```bash
+sudo nano /etc/systemd/system/rank-momentum.service
+```
 
----
-
-## 12. Scheduling (Automatic Daily Start/Stop)
-
-Use one of these patterns.
-
-### 12.1 Recommended: systemd service + systemd timer
-
-Create service `/etc/systemd/system/rank-momentum.service`:
+Paste:
 
 ```ini
 [Unit]
-Description=Rank Momentum Backend
+Description=Rank Momentum Trading Backend
 After=network-online.target
 Wants=network-online.target
 
@@ -272,14 +766,20 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/trade_backend
 ExecStart=/usr/bin/python3 /home/ubuntu/trade_backend/Backend/trading_automation_service.py
 Restart=on-failure
-RestartSec=5
+RestartSec=10
 Environment=PYTHONUNBUFFERED=1
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Create timer `/etc/systemd/system/rank-momentum.timer`:
+### 16.2 Create Timer (Weekday Start)
+
+```bash
+sudo nano /etc/systemd/system/rank-momentum.timer
+```
+
+Paste:
 
 ```ini
 [Unit]
@@ -294,227 +794,219 @@ Unit=rank-momentum.service
 WantedBy=timers.target
 ```
 
-Enable:
+### 16.3 Enable and Start
+
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now rank-momentum.timer
+
+# Verify
 sudo systemctl list-timers | grep rank-momentum
 ```
 
-### 12.2 Cron alternative
-
-If server timezone is UTC, convert IST schedule correctly.
-
-Example 08:45 IST = 03:15 UTC:
-```bash
-crontab -e
-15 3 * * 1-5 /usr/bin/python3 /home/ubuntu/trade_backend/Backend/trading_automation_service.py >> /home/ubuntu/trade_backend/backend.log 2>&1
-```
-
----
-
-## 13. EOD and Shutdown Behavior
-
-Current runtime model:
-- Session starts before market open (`open - 30 min`).
-- Session auto-shutdown is `market close + 15 min` (from Upstox timings when enabled).
-- On shutdown:
-  - active positions are closed (EOD cleanup path),
-  - session state is saved,
-  - artifacts are generated for GUI download.
-
----
-
-## 14. Troubleshooting
-
-### 14.1 EC2 console says running but browser SSH fails
-
-Check:
-- Security group has SSH/22 from your current IP.
-- NACL/route table not blocking.
-- instance status checks all green.
-- retry from `SSH client` tab command locally.
-
-### 14.2 `BrowserType.launch: Missing X server or $DISPLAY`
-
-Cause:
-- Playwright running headed mode on server.
-
-Fix:
-- set `auth.headless = true`.
-
-### 14.3 `curl 127.0.0.1:8080/health` works on EC2 but not from local PC
-
-Cause:
-- SG rule for 8080 missing or wrong source.
-
-Fix:
-- add inbound TCP 8080 from your client IP / range.
-
-### 14.4 `ModuleNotFoundError: No module named snapshots`
-
-Fix:
-- pull latest backend (`git pull origin main`), this branch includes snapshot import fallback.
-
-### 14.5 Nifty fetch intermittent timeout
-
-Fix:
-- pull latest backend patch for Nifty fetcher fallback/cache behavior.
-
-### 14.6 GUI shows old behavior after backend patch
-
-Fix:
-1. restart backend process.
-2. restart GUI.
-3. verify with `/health` and `/status`.
-
----
-
-## 15. Backend Update Workflow
+### 16.4 Manual Start/Stop
 
 ```bash
-cd ~/trade_backend
-git pull origin main
-python3 -m py_compile Backend/trading_automation_service.py
-sudo systemctl restart rank-momentum.service   # if using systemd service
-```
-
----
-
-## 16. Frontend EXE Build (Windows)
-
-From project root on Windows dev machine:
-
-```powershell
-pip install pyinstaller customtkinter
-pyinstaller `
-  --onefile `
-  --windowed `
-  --name "RankMomentumGUI" `
-  Frontend\GUI\app.py
-```
-
-Output:
-- `dist\RankMomentumGUI.exe`
-
-Distribute with:
-- backend URL (`http://<elastic-ip>:8080`)
-- GUI credentials
-
----
-
-## 17. Command Quick Reference (Copy/Paste)
-
-### 17.1 Windows -> SSH Login to EC2
-
-```powershell
-$KEY="E:\Projects\Vijay_trading_setup\Backend\source\ubuntu-key.pem"
-& "$env:WINDIR\System32\OpenSSH\ssh.exe" -i $KEY ubuntu@<elastic-ip>
-```
-
-### 17.2 Backend Update from GitHub (EC2)
-
-```bash
-cd ~/trade_backend
-git status
-git pull --ff-only origin main
-```
-
-If repo is now private and remote still points to old HTTPS URL:
-```bash
-cd ~/trade_backend
-git remote -v
-git remote set-url origin git@github.com:Yokai-2510/rank_mementum_setup_vijay.git
-ssh -T git@github.com
-git pull --ff-only origin main
-```
-
-If local config files are modified on EC2:
-```bash
-cd ~/trade_backend
-git stash push -m "ec2-local-config" -- Backend/source/system_configs.json Backend/source/strategy_configs.json
-git pull --ff-only origin main
-git stash pop
-```
-
-### 17.3 Start Backend (Foreground)
-
-```bash
-cd ~/trade_backend
-python3 Backend/trading_automation_service.py
-```
-
-### 17.4 Start Backend (Background)
-
-```bash
-cd ~/trade_backend
-nohup python3 Backend/trading_automation_service.py > backend.out 2>&1 &
-tail -f backend.out
-```
-
-### 17.5 Stop Backend
-
-If running in current terminal:
-```bash
-Ctrl+C
-```
-
-If running in background:
-```bash
-ps -ef | grep trading_automation_service.py
-pkill -f trading_automation_service.py
-```
-
-### 17.6 Health and Port Checks
-
-```bash
-curl http://127.0.0.1:8080/health
-curl http://127.0.0.1:8080/status
-ss -ltnp | grep 8080
-```
-
-From local Windows:
-```powershell
-curl http://<elastic-ip>:8080/health
-```
-
-### 17.7 systemd Service Commands
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now rank-momentum.timer
 sudo systemctl start rank-momentum.service
 sudo systemctl stop rank-momentum.service
 sudo systemctl restart rank-momentum.service
 sudo systemctl status rank-momentum.service --no-pager
-sudo journalctl -u rank-momentum.service -n 200 --no-pager
-sudo journalctl -u rank-momentum.service -f
-sudo systemctl list-timers | grep rank-momentum
 ```
 
-### 17.8 Logs and Recent Errors
+### 16.5 View Logs
+
+```bash
+sudo journalctl -u rank-momentum.service -f          # Follow live
+sudo journalctl -u rank-momentum.service -n 200       # Last 200 lines
+```
+
+---
+
+## 17. Tailscale VPN Setup (Optional)
+
+Tailscale creates a private network between your PC and EC2 server, eliminating the need for public IP exposure.
+
+### 17.1 Install Tailscale on EC2
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+```
+
+Follow the auth URL to log in with your Tailscale account.
+
+### 17.2 Install Tailscale on Windows
+
+1. Download from [tailscale.com/download](https://tailscale.com/download)
+2. Install and sign in with the same account
+
+### 17.3 Get Tailscale IPs
+
+```bash
+# On EC2
+tailscale ip -4
+# Returns something like: 100.64.x.x
+```
+
+### 17.4 Connect Frontend via Tailscale
+
+Backend URL: `http://100.64.x.x:8080` (use Tailscale IP instead of Elastic IP)
+
+### 17.5 Secure the Security Group
+
+With Tailscale, you can remove the port 8080 rule from the AWS security group entirely — all traffic goes through the VPN tunnel.
+
+Keep only:
+- SSH (22) from My IP (for initial setup)
+
+---
+
+## 18. Verification Checklist
+
+After completing setup, verify each component:
+
+- [ ] **Upstox API**: `curl http://<ip>:8080/test/connectivity` shows `upstox: true`
+- [ ] **Google Sheets**: same endpoint shows `google_sheets: true`
+- [ ] **Backend Running**: `curl http://<ip>:8080/health` returns `is_running: true`
+- [ ] **Frontend Connects**: Tauri app shows Dashboard after login
+- [ ] **WebSocket Active**: Status page shows `websocket_io` heartbeat < 60s old
+- [ ] **Paper Mode**: Strategy page shows mode: `paper`
+- [ ] **Positions**: Trades page loads (empty is fine before market open)
+- [ ] **Logs**: Logs page shows log files and content
+- [ ] **systemd Timer**: `sudo systemctl list-timers | grep rank-momentum` shows next trigger
+- [ ] **credentials.json secure**: `ls -la Backend/source/credentials.json` shows `-rw-------`
+- [ ] **credentials.json git-ignored**: `git check-ignore Backend/source/credentials.json` outputs the path
+
+---
+
+## 19. Troubleshooting
+
+### 19.1 `BrowserType.launch: Missing X server or $DISPLAY`
+
+**Cause:** Playwright running in headed mode on headless server.
+**Fix:** Set `auth.headless = true` in `system_configs.json`.
+
+### 19.2 Backend starts but frontend can't connect
+
+**Check 1:** Security group has port 8080 open for your IP.
+```bash
+ss -ltnp | grep 8080   # Must show LISTEN
+```
+
+**Check 2:** `api_server.enabled = true` and `host = "0.0.0.0"` in config.
+
+**Check 3:** Elastic IP is associated with the instance.
+
+### 19.3 `ModuleNotFoundError`
+
+**Fix:** Install dependencies.
+```bash
+python3 -m pip install --user --break-system-packages -r Docs/requirements.txt
+```
+
+### 19.4 Authentication fails on EC2
+
+**Check 1:** `credentials.json` exists and has correct Upstox API key/secret.
+```bash
+python3 -c "import json; print(json.load(open('Backend/source/credentials.json'))['upstox']['api_key'][:10])"
+```
+
+**Check 2:** TOTP seed is correct.
+
+**Check 3:** Playwright + Chromium installed.
+```bash
+python3 -m playwright install chromium
+python3 -m playwright install-deps chromium
+```
+
+### 19.5 Google Sheets not updating
+
+**Check 1:** `google_sheets.enabled = true` in system_configs.json.
+**Check 2:** Service account email has Editor access to the spreadsheet.
+**Check 3:** Spreadsheet ID matches.
+
+### 19.6 `npm run tauri dev` fails on Windows
+
+**Check 1:** Rust installed. `rustc --version` should work.
+**Check 2:** Visual Studio Build Tools with C++ workload installed.
+**Check 3:** Node modules installed. Run `npm install` in `Frontend/Tauri/`.
+
+### 19.7 Nifty 50 fetch timeout
+
+This sometimes happens when the NIFTY indices website is slow.
+- The system caches the CSV after first successful fetch
+- Set `broker.force_fetch.nifty50 = false` to use cache
+
+### 19.8 WebSocket keeps disconnecting
+
+- Check if auth token is valid: `curl http://127.0.0.1:8080/test/connectivity`
+- Check network: `ping api.upstox.com`
+- View WS logs: `grep "WS" backend.out | tail -50`
+
+### 19.9 Server disk full
+
+```bash
+df -h
+du -sh ~/trade_backend/Backend/data/*
+# Delete old data
+rm -rf ~/trade_backend/Backend/data/2026-02-*
+```
+
+Set `data.data_cleanup.retention_days = 3` in system_configs.json for automatic cleanup.
+
+### 19.10 `Permission denied` on credentials.json
+
+```bash
+chmod 600 ~/trade_backend/Backend/source/credentials.json
+chown ubuntu:ubuntu ~/trade_backend/Backend/source/credentials.json
+```
+
+### 19.11 PEM key permission error (Windows SSH)
+
+```powershell
+$k = "path\to\ubuntu-key.pem"
+$u = "$env:USERDOMAIN\$env:USERNAME"
+icacls $k /inheritance:r
+icacls $k /remove "Users" "Authenticated Users" "Everyone"
+icacls $k /grant:r "${u}:(R)"
+```
+
+### 19.12 `tauri build` fails with signing error
+
+For development builds, signing is optional. If it fails:
+1. Check that you have the latest Rust: `rustup update`
+2. Try: `npm run tauri build -- --no-bundle` for just the EXE without installer
+
+---
+
+## 20. Backend Update Workflow
+
+### Push from local -> GitHub -> Pull on EC2
+
+```bash
+# On local Windows
+git add <files>
+git commit -m "fix: description"
+git push origin main
+
+# On EC2
+cd ~/trade_backend
+git pull --ff-only origin main
+sudo systemctl restart rank-momentum.service
+```
+
+### If EC2 has local config changes
 
 ```bash
 cd ~/trade_backend
-tail -f backend.out
-tail -n 200 Backend/data/$(date +%F)/strategies/default/logs/system.log
-tail -n 200 Backend/data/$(date +%F)/strategies/default/logs/strategy.log
+git stash push -m "ec2-config" -- Backend/source/system_configs.json Backend/source/strategy_configs.json
+git pull --ff-only origin main
+git stash pop
 ```
 
-### 17.9 Python/Dependency Commands
+### Verify after update
 
 ```bash
-python3 --version
-python3 -m pip --version
-python3 -m pip install --user --break-system-packages -r Docs/requirements.txt
-python3 -m pip install --user --break-system-packages playwright
-python3 -m playwright install chromium
 python3 -m py_compile Backend/trading_automation_service.py
-```
-
-### 17.10 Cron Commands (if using cron, not systemd timer)
-
-```bash
-crontab -e
-crontab -l
+curl http://127.0.0.1:8080/health
 ```
