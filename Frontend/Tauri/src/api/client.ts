@@ -143,6 +143,48 @@ export class ApiClient {
     return this.request<ControlResult>("POST", "/control/restart");
   }
 
+  startDay() {
+    return this.request<ControlResult>("POST", "/control/start_day");
+  }
+
+  setAutoContinue(enabled: boolean) {
+    return this.request<ControlResult>("POST", "/control/auto_continue", {
+      body: { enabled },
+    });
+  }
+
+  getSchedulerStatus() {
+    return this.request<{
+      enabled: boolean;
+      phase: string;
+      auto_continue_daily: boolean;
+      use_manual_timings: boolean;
+      premarket_check_time: string;
+      preflight_result: { passed: boolean; checks: { name: string; ok: boolean; detail: string }[] } | null;
+    }>("GET", "/scheduler/status");
+  }
+
+  getMarketData() {
+    return this.request<{
+      leaderboard: {
+        top_gainers: Record<string, unknown>[];
+        top_losers: Record<string, unknown>[];
+        most_active: Record<string, unknown>[];
+        last_updated: number;
+      };
+      nifty_index: {
+        ltp?: number;
+        prev_close?: number;
+        open?: number;
+        high?: number;
+        low?: number;
+        change_pct?: number;
+      };
+      market_day: Record<string, unknown>;
+      market_status: string;
+    }>("GET", "/market/data");
+  }
+
   getLogFiles() {
     return this.request<LogFileMeta[]>("GET", "/logs/files");
   }

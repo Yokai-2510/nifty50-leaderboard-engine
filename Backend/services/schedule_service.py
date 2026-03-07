@@ -74,6 +74,11 @@ def _schedule_loop(state: Dict[str, Any]) -> None:
                 _set_system_field(state, "trading_active", False)
                 last_shutdown_date = today
                 print(f"[SCHED] Auto-shutdown window reached ({auto_shutdown_time}) — trading paused")
+                # End the session so daily_scheduler can reset for the next day
+                ds_cfg = state.get("config", {}).get("daily_scheduler", {})
+                if ds_cfg.get("enabled", False):
+                    _set_system_field(state, "is_running", False)
+                    print("[SCHED] Daily scheduler mode — setting is_running=False for end-of-day reset")
 
             state["system"]["heartbeats"]["schedule"] = time.time()
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """
 trading_automation_service — production entry point with graceful crash recovery.
 
@@ -127,10 +128,11 @@ def _run_scheduler_loop() -> None:
                 state["capital"]["paper"]["current_capital"] = float(starting)
 
             state["system"]["is_running"] = True
+            state["system"]["trading_active"] = False  # no trading until Phase 2
             start_api_server(state)
 
-            # Run the daily scheduler (blocking)
-            run_daily_scheduler(state)
+            # Run the daily scheduler (blocking -- only returns on explicit shutdown/restart)
+            run_daily_scheduler(state, run_loop_state)
             crash_count = 0
 
         except KeyboardInterrupt:

@@ -55,8 +55,9 @@ def initialize_state() -> Dict[str, Any]:
             "trading_active":     True,
             "manual_pause":       False,
             "market_status":      "CLOSED",
-            "scheduler_phase":    "N/A",
-            "preflight_result":   None,
+            "scheduler_phase":              "N/A",
+            "preflight_result":            None,
+            "explicit_shutdown_requested": False,
 
             "heartbeats": {
                 "websocket_io":        0.0,

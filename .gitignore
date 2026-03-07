@@ -56,6 +56,8 @@ TODO.txt
 *.swp
 *.swo
 .obsidian/
+claude/
+.claude/
 
 # OS
 .DS_Store

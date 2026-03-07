@@ -20,7 +20,8 @@ from typing import Dict, Any
 
 def register_signal_handlers(state: Dict[str, Any]) -> None:
     def _handler(signum, frame):
-        state["system"]["is_running"] = False
+        state["system"]["is_running"]                = False
+        state["system"]["explicit_shutdown_requested"] = True
 
     signal.signal(signal.SIGINT,  _handler)
     signal.signal(signal.SIGTERM, _handler)

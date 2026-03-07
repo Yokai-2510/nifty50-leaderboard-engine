@@ -25,8 +25,8 @@ This guide covers **everything** — account creation, local dev setup, cloud de
 13. [Backend Configuration](#13-backend-configuration)
 14. [Start Backend](#14-start-backend)
 15. [Frontend Connection](#15-frontend-connection)
-16. [Production Scheduling (systemd)](#16-production-scheduling-systemd)
-17. [Tailscale VPN Setup (Optional)](#17-tailscale-vpn-setup-optional)
+16. [Production: Always-On Backend (systemd)](#16-production-always-on-backend-systemd)
+17. [Security: Restricting API Access](#17-security-restricting-api-access)
 18. [Verification Checklist](#18-verification-checklist)
 19. [Troubleshooting](#19-troubleshooting)
 20. [Backend Update Workflow](#20-backend-update-workflow)
@@ -50,7 +50,7 @@ This guide covers **everything** — account creation, local dev setup, cloud de
 
 - **Backend** runs on EC2 (Ubuntu). Always-on process with auto-restart.
 - **Frontend** runs on your Windows PC as a native desktop app.
-- **Connection**: Frontend connects to `http://<elastic-ip>:8080` (or Tailscale IP).
+- **Connection**: Frontend connects to `http://<elastic-ip>:8080`.
 
 ---
 
@@ -465,7 +465,6 @@ The security group controls which traffic can reach your server.
 **Important:**
 - **Never** set source to `0.0.0.0/0` for port 8080 (exposes your trading system to the entire internet)
 - If your home IP changes, update the security group rule
-- If using Tailscale VPN, you can restrict 8080 to Tailscale IP ranges only
 
 ### 9.4 Save the PEM Key
 
@@ -633,6 +632,13 @@ Ensure these values:
     "enabled": true,
     "host": "0.0.0.0",
     "port": 8080
+  },
+  "daily_scheduler": {
+    "enabled": true,
+    "premarket_check_time": "08:00:00",
+    "trading_start_offset_minutes": 30,
+    "auto_continue_daily": true,
+    "use_manual_timings": false
   }
 }
 ```
@@ -648,6 +654,10 @@ Key settings explained:
 | `api_server.enabled` | `true` | Required for frontend connection |
 | `api_server.host` | `"0.0.0.0"` | Listen on all interfaces (needed for external access) |
 | `api_server.port` | `8080` | Must match security group rule |
+| `daily_scheduler.enabled` | `true` | Enable the 2-phase daily lifecycle (Phase 1 at 08:00, Phase 2 before market open) |
+| `daily_scheduler.auto_continue_daily` | `true` | Repeat the daily cycle automatically each trading day |
+| `daily_scheduler.premarket_check_time` | `"08:00:00"` | When to run Phase 1 (auth, fetch instruments, connectivity checks) |
+| `daily_scheduler.trading_start_offset_minutes` | `30` | Start Phase 2 this many minutes before market open |
 
 ### 13.2 Change GUI Password
 
@@ -744,7 +754,14 @@ curl http://<elastic-ip>:8080/status
 
 ---
 
-## 16. Production Scheduling (systemd)
+## 16. Production: Always-On Backend (systemd)
+
+With the daily scheduler enabled, the backend runs **24/7**. It handles all timing internally:
+- Phase 1 at 08:00 IST (auth, data fetches, connectivity checks)
+- Phase 2 at ~08:45 IST (full trading session)
+- Sleeps overnight and repeats the next trading day
+
+No systemd timer is needed — just an always-on service.
 
 ### 16.1 Create Service File
 
@@ -756,7 +773,7 @@ Paste:
 
 ```ini
 [Unit]
-Description=Rank Momentum Trading Backend
+Description=Rank Momentum Trading Backend (always-on with daily scheduler)
 After=network-online.target
 Wants=network-online.target
 
@@ -765,7 +782,7 @@ Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/trade_backend
 ExecStart=/usr/bin/python3 /home/ubuntu/trade_backend/Backend/trading_automation_service.py
-Restart=on-failure
+Restart=always
 RestartSec=10
 Environment=PYTHONUNBUFFERED=1
 
@@ -773,38 +790,19 @@ Environment=PYTHONUNBUFFERED=1
 WantedBy=multi-user.target
 ```
 
-### 16.2 Create Timer (Weekday Start)
+Key difference from a timer-based setup: `Restart=always` keeps the process alive 24/7. The daily scheduler inside the Python process manages the trading lifecycle.
 
-```bash
-sudo nano /etc/systemd/system/rank-momentum.timer
-```
-
-Paste:
-
-```ini
-[Unit]
-Description=Start Rank Momentum every weekday before market
-
-[Timer]
-OnCalendar=Mon..Fri 08:45:00 Asia/Kolkata
-Persistent=true
-Unit=rank-momentum.service
-
-[Install]
-WantedBy=timers.target
-```
-
-### 16.3 Enable and Start
+### 16.2 Enable and Start
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now rank-momentum.timer
+sudo systemctl enable --now rank-momentum.service
 
 # Verify
-sudo systemctl list-timers | grep rank-momentum
+sudo systemctl status rank-momentum.service --no-pager
 ```
 
-### 16.4 Manual Start/Stop
+### 16.3 Manual Start/Stop
 
 ```bash
 sudo systemctl start rank-momentum.service
@@ -813,7 +811,7 @@ sudo systemctl restart rank-momentum.service
 sudo systemctl status rank-momentum.service --no-pager
 ```
 
-### 16.5 View Logs
+### 16.4 View Logs
 
 ```bash
 sudo journalctl -u rank-momentum.service -f          # Follow live
@@ -822,42 +820,37 @@ sudo journalctl -u rank-momentum.service -n 200       # Last 200 lines
 
 ---
 
-## 17. Tailscale VPN Setup (Optional)
+## 17. Security: Restricting API Access
 
-Tailscale creates a private network between your PC and EC2 server, eliminating the need for public IP exposure.
+Your backend exposes port 8080 with the trading API. Secure it properly.
 
-### 17.1 Install Tailscale on EC2
+### 17.1 AWS Security Group (Primary Method)
 
-```bash
-curl -fsSL https://tailscale.com/install.sh | sh
-sudo tailscale up
+In the EC2 security group, restrict port 8080 to **your IP only**:
+
+| Type | Port | Source | Purpose |
+|------|------|--------|---------|
+| Custom TCP | 8080 | `<your-home-ip>/32` | Backend API |
+| SSH | 22 | `<your-home-ip>/32` | Server access |
+
+If your home IP changes (dynamic ISP), update the security group rule. You can find your current IP at [checkip.amazonaws.com](https://checkip.amazonaws.com/).
+
+### 17.2 GUI Authentication
+
+The backend requires login credentials (set in `system_configs.json` -> `gui_auth`). Change the default password before deploying:
+
+```json
+{
+  "gui_auth": {
+    "username": "admin",
+    "password": "your-strong-password-here"
+  }
+}
 ```
 
-Follow the auth URL to log in with your Tailscale account.
+### 17.3 Frontend Connection
 
-### 17.2 Install Tailscale on Windows
-
-1. Download from [tailscale.com/download](https://tailscale.com/download)
-2. Install and sign in with the same account
-
-### 17.3 Get Tailscale IPs
-
-```bash
-# On EC2
-tailscale ip -4
-# Returns something like: 100.64.x.x
-```
-
-### 17.4 Connect Frontend via Tailscale
-
-Backend URL: `http://100.64.x.x:8080` (use Tailscale IP instead of Elastic IP)
-
-### 17.5 Secure the Security Group
-
-With Tailscale, you can remove the port 8080 rule from the AWS security group entirely — all traffic goes through the VPN tunnel.
-
-Keep only:
-- SSH (22) from My IP (for initial setup)
+The Tauri desktop app connects directly to `http://<elastic-ip>:8080`. No VPN or tunneling is needed — the security group + GUI auth provide the access control.
 
 ---
 

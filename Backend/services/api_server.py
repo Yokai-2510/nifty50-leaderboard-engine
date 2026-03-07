@@ -212,6 +212,37 @@ def _build_app():
             "last_updated":         datetime.now().isoformat(),
         }
 
+    # ── Market Data ─────────────────────────────────────────────────────────
+
+    @app.get("/market/data")
+    def market_data():
+        """Leaderboard, Nifty index, and market day info — available 24/7."""
+        state = _state_ref
+        md = {}
+        try:
+            with state["locks"]["market_data"]:
+                lb = state["market_data"].get("leaderboard", {})
+                md["leaderboard"] = {
+                    "top_gainers":  list(lb.get("top_gainers", [])),
+                    "top_losers":   list(lb.get("top_losers", [])),
+                    "most_active":  list(lb.get("most_active", [])),
+                    "last_updated": lb.get("last_updated", 0.0),
+                }
+                ni = state["market_data"].get("nifty_index", {})
+                md["nifty_index"] = dict(ni)
+        except (KeyError, TypeError):
+            md["leaderboard"] = {"top_gainers": [], "top_losers": [], "most_active": [], "last_updated": 0.0}
+            md["nifty_index"] = {}
+
+        try:
+            with state["locks"]["system"]:
+                md["market_day"] = dict(state["system"].get("market_day", {}))
+        except (KeyError, TypeError):
+            md["market_day"] = {}
+
+        md["market_status"] = state.get("system", {}).get("market_status", "CLOSED")
+        return md
+
     # ── Positions ─────────────────────────────────────────────────────────
 
     @app.get("/positions")
@@ -438,7 +469,9 @@ def _build_app():
 
     @app.post("/control/shutdown")
     def control_shutdown():
-        _state_ref.get("system", {})["is_running"] = False
+        system = _state_ref.get("system", {})
+        system["is_running"]                = False
+        system["explicit_shutdown_requested"] = True
         return {"ok": True, "message": "Shutdown initiated"}
 
     @app.post("/control/restart")

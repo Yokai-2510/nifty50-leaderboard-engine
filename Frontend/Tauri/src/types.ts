@@ -43,6 +43,12 @@ export interface BackendStatus {
     total_signals_rejected?: number;
     total_trades_executed?: number;
   };
+  scheduler_phase?: string;
+  auto_continue_daily?: boolean;
+  preflight_result?: {
+    passed: boolean;
+    checks: { name: string; ok: boolean; detail: string }[];
+  } | null;
   last_updated?: string;
 }
 
