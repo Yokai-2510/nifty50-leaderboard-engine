@@ -23,7 +23,7 @@
     "bootstrap_orders": {
       "_doc": "Fire signals at market open (09:15) without waiting for an overtake. Fires once per session for top GAINER and top LOSER. wait_for_first_tick: skip if leaderboard has no live price yet.",
       "enabled": true,
-      "wait_for_first_tick": false
+      "wait_for_first_tick": true
     },
     "change_pct_threshold": {
       "_doc": "Rejects signals where the stock hasn't moved enough from prev_close. mode='custom': fixed gainer_min_pct/loser_min_pct. mode='auto_premarket': reads #1 gainer/loser % from 09:10 pre-market snapshot in state['market_data']['pre_settlement_leaderboard'].",
@@ -38,8 +38,8 @@
     },
     "discard_overtakes": {
       "_doc": "Blocks repeated A-B rank-1 ping-pong and rapid re-entries. reject_pair_flip: block A\u2192B immediately after B\u2192A. pair_cooldown_seconds: min gap between same pair triggering. symbol_cooldown_seconds: min gap for same symbol regardless of pair.",
-      "enabled": false,
-      "reject_pair_flip": false,
+      "enabled": true,
+      "reject_pair_flip": true,
       "pair_cooldown_seconds": 0.0,
       "symbol_cooldown_seconds": 0.0
     },
