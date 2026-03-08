@@ -133,7 +133,6 @@ export interface AppConfig {
   preferences: {
     theme: "deep_ocean" | "snow_graphite" | "terminal_green";
     accentHex: string;
-    compactCards: boolean;
     autoRefresh: boolean;
   };
   cache: {

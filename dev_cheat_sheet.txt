@@ -1,0 +1,26 @@
+can you design this in such a way that upon the first start up of the program it does the thing it will at 8am  , because I wanna test it and I am running this at 2 30 am so I can't wait till 8 am yk , also this will be good and won't hurt anything in the main flow as well ! 
+moreover WHAT THE FUCK HAVE YOU DONE WITH THE FRONTEND ! 
+THE FRONTEND LOOKS UGLY JUST WEIRD GRADIENT ! 
+I NEED POSLISHED GUI LIKE SHADCN TYPE OF STUFF , PREMIUM POLISHED UI 
+MOREOVER , WHAT THE FUCK IS GOING ON IN THIS PAGES ! 
+LOOK AT THE CTK MODULES ! I WANT THINGS TO BE EXACTLY LKE THAT , THE GUI AND INTERFACES ! OBV YOU CAN USE YOUR OWN WIDGETS AND CARDS AND OPTIMIZE STUFF ! 
+BUT THE OVERALL STRUCTURE / PAGES AND LAYOUT SHOULD BE LIKE THAT ! 
+
+MOREOVER THE CTK MIGHT BE UPDATED AND MIGHT HAVE REDUNATANY CONFIGS AND ALL 
+SO JUST USE WHAT'S NECESSARY IN THE TAURI GUI 
+
+MOREOVER , YOU DO NOT HAVE TO COPY EXACTLY LIKE THAT JUST MAP THE LAYOUT OF THE CTK FIRST THEN YOU WILL KNOW WHAT FEATURES AND CATEGORIES I WANT 
+THEN YOU CAN DO AN OVERHAUL OR REDESIGN ! 
+LIKE DASHBOARD SHOWING ALL THE NECESSARY INFO ! 
+TRADES SHOWING LIVE AND PAST TRADES 
+STRATEGY CONFIGS HAVING SECTIONS FOR EACH TYPE OF CONFIG 
+SO ON ... FOR THE REST ! 
+
+SO YOU CAN USE IF YOU WANNA USE CARDS OR WHATEVER 
+
+BUT THE OVERALL DESIGN SHOULD BE PREMIUM AND HIGH UI UX ENGINEER DESIGNED ! 
+and keep the configs intact well at least the relevant ones , and features like individual connection testing and all that stuff 
+you can even resdesign the layout and all that once you understand what everything is needed and how in a general sense and what's necessary ! 
+but do not cut short on important configs like especially the strategy config ! 
+wtf instead of ui to change the strategy it is right now just dumping all the strategy json !!! what the fuck!!!! 
+just go through the disaster what tauri frntend is rn and recitufy it most importantly obv manage the data and live data etc so taht it is independant and only updates the data fields not the     

@@ -7,125 +7,196 @@ interface TradesPageProps {
   onExit: (positionId: string) => Promise<ControlResult>;
 }
 
+function formatRupee(value: number): string {
+  const v = Number.isFinite(value) ? value : 0;
+  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(v);
+}
+
+function formatPnlPct(value: number): string {
+  const v = Number.isFinite(value) ? value : 0;
+  const sign = v >= 0 ? "+" : "";
+  return `${sign}${v.toFixed(2)}%`;
+}
+
+function formatHoldTime(seconds: number | undefined): string {
+  if (seconds === undefined || seconds === null || !Number.isFinite(seconds)) return "-";
+  const totalSeconds = Math.round(Math.abs(seconds));
+  const minutes = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  if (minutes === 0) return `${secs}s`;
+  return `${minutes}m ${secs}s`;
+}
+
+function computeHoldSeconds(pos: PositionRecord): number | undefined {
+  const entryTime = pos.entry_details?.fill_time_ist;
+  const exitTime = pos.exit_details?.fill_time_ist;
+  if (!entryTime || !exitTime) return undefined;
+  try {
+    const entryMs = new Date(entryTime).getTime();
+    const exitMs = new Date(exitTime).getTime();
+    if (Number.isNaN(entryMs) || Number.isNaN(exitMs)) return undefined;
+    return (exitMs - entryMs) / 1000;
+  } catch {
+    return undefined;
+  }
+}
+
 export function TradesPage({ active, closed, onExit }: TradesPageProps) {
+  const [tab, setTab] = useState<"active" | "closed">("active");
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
 
   async function triggerExit(positionId: string) {
     setBusyId(positionId);
-    const result = await onExit(positionId);
-    setMessage(result.message || (result.ok ? "Exit trigger set" : "Exit failed"));
+    setToast(null);
+    try {
+      const result = await onExit(positionId);
+      const ok = result.ok ?? false;
+      setToast({ message: result.message || (ok ? "Exit triggered" : "Exit failed"), ok });
+    } catch {
+      setToast({ message: "Exit request failed", ok: false });
+    }
     setBusyId(null);
+    setTimeout(() => setToast(null), 4000);
   }
 
   return (
     <div className="page-stack">
-      {message ? <section className="toast">{message}</section> : null}
+      <div className="tab-bar">
+        <button type="button" className={`tab-btn ${tab === "active" ? "active" : ""}`} onClick={() => setTab("active")}>
+          Active Trades ({active.length})
+        </button>
+        <button type="button" className={`tab-btn ${tab === "closed" ? "active" : ""}`} onClick={() => setTab("closed")}>
+          Closed Trades ({closed.length})
+        </button>
+      </div>
 
-      <section className="panel">
-        <div className="panel-head">
-          <h3>Active Positions</h3>
-          <span>{active.length} rows</span>
-        </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Symbol</th>
-                <th>Direction</th>
-                <th>Qty</th>
-                <th>Entry</th>
-                <th>LTP</th>
-                <th>PnL</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {active.map((row, idx) => {
-                const meta = row.position_details ?? {};
-                const instrument = row.instrument_details ?? {};
-                const entry = row.entry_details ?? {};
-                const stats = row.position_stats ?? {};
-                const id = String(meta.id ?? `active-${idx}`);
-                const pnl = Number(stats.pnl ?? stats.final_pnl ?? 0);
-                return (
-                  <tr key={id}>
-                    <td>{id}</td>
-                    <td>{String(instrument.symbol ?? instrument.trading_symbol ?? "-")}</td>
-                    <td>{String(meta.direction ?? "-")}</td>
-                    <td>{String(instrument.quantity ?? "-")}</td>
-                    <td>{formatMoney(Number(entry.filled_price ?? 0))}</td>
-                    <td>{formatMoney(Number(stats.current_ltp ?? 0))}</td>
-                    <td className={pnl >= 0 ? "good-text" : "danger-text"}>{formatMoney(pnl)}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn danger mini"
-                        disabled={busyId !== null}
-                        onClick={() => void triggerExit(id)}
-                      >
-                        {busyId === id ? "..." : "Exit"}
-                      </button>
+      {toast ? <div className={`toast ${toast.ok ? "success" : "danger"}`}>{toast.message}</div> : null}
+
+      {/* ── Active Tab (table style with column headers) ─────── */}
+      {tab === "active" ? (
+        <section className="panel">
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Type</th>
+                  <th>Strike</th>
+                  <th>Entry</th>
+                  <th>LTP</th>
+                  <th>Lots</th>
+                  <th>PnL %</th>
+                  <th style={{ textAlign: "center" }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {active.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} style={{ textAlign: "center", padding: "40px 16px" }}>
+                      <span className="text-muted">No active positions</span>
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                ) : (
+                  active.map((pos, idx) => {
+                    const meta = pos.position_details ?? {};
+                    const instrument = pos.instrument_details ?? {};
+                    const entry = pos.entry_details ?? {};
+                    const stats = pos.position_stats ?? {};
+                    const id = String(meta.id ?? `active-${idx}`);
+                    const pnlPct = stats.pnl_pct ?? 0;
 
-      <section className="panel">
-        <div className="panel-head">
-          <h3>Closed Positions</h3>
-          <span>{closed.length} rows</span>
-        </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Symbol</th>
-                <th>Outcome</th>
-                <th>Entry</th>
-                <th>Exit</th>
-                <th>Final PnL</th>
-              </tr>
-            </thead>
-            <tbody>
-              {closed.map((row, idx) => {
-                const meta = row.position_details ?? {};
-                const instrument = row.instrument_details ?? {};
-                const entry = row.entry_details ?? {};
-                const exit = row.exit_details ?? {};
-                const stats = row.position_stats ?? {};
-                const id = String(meta.id ?? `closed-${idx}`);
-                const pnl = Number(stats.final_pnl ?? stats.pnl ?? 0);
-                return (
-                  <tr key={id}>
-                    <td>{id}</td>
-                    <td>{String(instrument.symbol ?? instrument.trading_symbol ?? "-")}</td>
-                    <td>{String(meta.outcome ?? "-")}</td>
-                    <td>{formatMoney(Number(entry.filled_price ?? 0))}</td>
-                    <td>{formatMoney(Number(exit.filled_price ?? 0))}</td>
-                    <td className={pnl >= 0 ? "good-text" : "danger-text"}>{formatMoney(pnl)}</td>
+                    return (
+                      <tr key={id}>
+                        <td style={{ fontWeight: 600 }}>{instrument.symbol ?? instrument.trading_symbol ?? "-"}</td>
+                        <td>
+                          <span className={`badge ${instrument.option_type === "CE" ? "green" : "red"}`}>
+                            {instrument.option_type ?? "-"}
+                          </span>
+                        </td>
+                        <td>{instrument.strike ?? "-"}</td>
+                        <td>{formatRupee(entry.filled_price ?? 0)}</td>
+                        <td>{formatRupee(stats.current_ltp ?? 0)}</td>
+                        <td>{instrument.quantity ?? "-"}</td>
+                        <td className={pnlPct >= 0 ? "text-success" : "text-danger"} style={{ fontWeight: 700 }}>
+                          {formatPnlPct(pnlPct)}
+                        </td>
+                        <td style={{ textAlign: "center" }}>
+                          <button
+                            type="button"
+                            className="btn danger sm"
+                            disabled={busyId !== null}
+                            onClick={() => void triggerExit(id)}
+                          >
+                            {busyId === id ? "..." : "Exit"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {/* ── Closed Tab ─────────────────────────────────────────── */}
+      {tab === "closed" ? (
+        <section className="panel">
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Mode</th>
+                  <th>Symbol</th>
+                  <th>Type</th>
+                  <th>Strike</th>
+                  <th>Entry</th>
+                  <th>Exit</th>
+                  <th>PnL %</th>
+                  <th>Trigger</th>
+                  <th>Hold Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                {closed.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} style={{ textAlign: "center", padding: "32px 16px" }}>
+                      <span className="text-muted">No closed positions</span>
+                    </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                ) : (
+                  closed.map((pos, idx) => {
+                    const meta = pos.position_details ?? {};
+                    const instrument = pos.instrument_details ?? {};
+                    const entry = pos.entry_details ?? {};
+                    const exit = pos.exit_details ?? {};
+                    const stats = pos.position_stats ?? {};
+                    const id = String(meta.id ?? `closed-${idx}`);
+                    const pnlPct = stats.final_pnl_pct ?? stats.pnl_pct ?? 0;
+                    const holdSecs = computeHoldSeconds(pos);
+
+                    return (
+                      <tr key={id}>
+                        <td><span className="badge yellow">{(meta.mode ?? "paper").toUpperCase()}</span></td>
+                        <td>{instrument.symbol ?? instrument.trading_symbol ?? "-"}</td>
+                        <td><span className={`badge ${instrument.option_type === "CE" ? "green" : "red"}`}>{instrument.option_type ?? "-"}</span></td>
+                        <td>{instrument.strike ?? "-"}</td>
+                        <td>{formatRupee(entry.filled_price ?? 0)}</td>
+                        <td>{formatRupee(exit.filled_price ?? 0)}</td>
+                        <td className={pnlPct >= 0 ? "text-success" : "text-danger"}>{formatPnlPct(pnlPct)}</td>
+                        <td>{exit.trigger ?? "-"}</td>
+                        <td>{formatHoldTime(holdSecs)}</td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }
-
-function formatMoney(value: number): string {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 2,
-  }).format(Number.isFinite(value) ? value : 0);
-}
-

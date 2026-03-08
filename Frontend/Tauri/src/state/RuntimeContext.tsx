@@ -20,7 +20,10 @@ import type {
   RuntimeState,
 } from "../types";
 
-interface RuntimeActions {
+/* ──────────────────────────────────────────────────────────────
+   Runtime Actions — stable interface, never causes re-renders.
+   ────────────────────────────────────────────────────────────── */
+export interface RuntimeActions {
   login: (baseUrl: string, username: string, password: string) => Promise<boolean>;
   logout: () => void;
   refreshNow: () => Promise<void>;
@@ -32,19 +35,34 @@ interface RuntimeActions {
   patchConfigLive: (name: ConfigName, keyPath: string, value: unknown) => Promise<ControlResult>;
   loadLogFiles: () => Promise<LogFileMeta[]>;
   loadLogContent: (filepath: string, level: string, search: string, tags: string) => Promise<string[]>;
+  getMarketData: () => Promise<Record<string, unknown> | null>;
 }
 
-interface RuntimeContextValue {
-  state: RuntimeState;
-  actions: RuntimeActions;
-}
+/* ──────────────────────────────────────────────────────────────
+   Two separate contexts so pages that only need actions
+   (Strategy, System, Credentials, Logs) do NOT re-render
+   on every status poll.
+   ────────────────────────────────────────────────────────────── */
+const RuntimeStateContext = createContext<RuntimeState>({
+  connected: false,
+  authReady: false,
+  authBusy: false,
+  authenticated: false,
+  authError: null,
+  status: null,
+  activePositions: [],
+  closedPositions: [],
+  connectivity: null,
+  lastStatusAt: null,
+  lastPositionsAt: null,
+  lastError: null,
+});
 
-const RuntimeContext = createContext<RuntimeContextValue | null>(null);
+const RuntimeActionsContext = createContext<RuntimeActions>(null!);
 
+/* ── Helpers ──────────────────────────────────────────────────── */
 function statusFingerprint(status: BackendStatus | null): string {
-  if (!status) {
-    return "";
-  }
+  if (!status) return "";
   const snapshot = { ...status };
   delete snapshot.last_updated;
   return JSON.stringify(snapshot);
@@ -55,26 +73,18 @@ function positionsFingerprint(rows: PositionRecord[]): string {
     .map((row) => {
       const meta = row.position_details ?? {};
       const stats = row.position_stats ?? {};
-      return [
-        meta.id ?? "",
-        meta.status ?? "",
-        String(stats.current_ltp ?? ""),
-        String(stats.pnl ?? stats.final_pnl ?? ""),
-      ].join(":");
+      return [meta.id ?? "", meta.status ?? "", String(stats.current_ltp ?? ""), String(stats.pnl ?? stats.final_pnl ?? "")].join(":");
     })
     .join("|");
 }
 
 function configCacheKey(name: ConfigName): "strategyConfig" | "systemConfig" | "credentialsConfig" {
-  if (name === "strategy") {
-    return "strategyConfig";
-  }
-  if (name === "system") {
-    return "systemConfig";
-  }
+  if (name === "strategy") return "strategyConfig";
+  if (name === "system") return "systemConfig";
   return "credentialsConfig";
 }
 
+/* ── Provider ─────────────────────────────────────────────────── */
 export function RuntimeProvider({ children }: PropsWithChildren) {
   const { ready, config, updateConfig } = useAppConfig();
 
@@ -106,20 +116,13 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   );
 
   useEffect(() => {
-    if (!ready) {
-      return;
-    }
-    setState((prev) => ({
-      ...prev,
-      authReady: true,
-      authError: null,
-    }));
+    if (!ready) return;
+    setState((prev) => ({ ...prev, authReady: true, authError: null }));
   }, [ready]);
 
+  /* ── Polling callbacks ──────────────────────────────────────── */
   const refreshStatus = useCallback(async () => {
-    if (statusInFlightRef.current) {
-      return;
-    }
+    if (statusInFlightRef.current) return;
     statusInFlightRef.current = true;
     try {
       const status = await client.getStatus();
@@ -131,9 +134,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
         lastStatusAt: new Date().toISOString(),
         lastError: null,
       }));
-      if (nextFp && nextFp !== statusFpRef.current) {
-        statusFpRef.current = nextFp;
-      }
+      if (nextFp && nextFp !== statusFpRef.current) statusFpRef.current = nextFp;
 
       const now = Date.now();
       if (now - lastStatusCacheWriteRef.current > 20_000) {
@@ -141,28 +142,19 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
         updateConfig((prev) => ({
           ...prev,
           updatedAt: new Date().toISOString(),
-          cache: {
-            ...prev.cache,
-            lastStatus: status,
-          },
+          cache: { ...prev.cache, lastStatus: status },
         }));
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      setState((prev) => ({
-        ...prev,
-        connected: false,
-        lastError: message,
-      }));
+      setState((prev) => ({ ...prev, connected: false, lastError: message }));
     } finally {
       statusInFlightRef.current = false;
     }
   }, [client, updateConfig]);
 
   const refreshPositions = useCallback(async () => {
-    if (positionsInFlightRef.current) {
-      return;
-    }
+    if (positionsInFlightRef.current) return;
     positionsInFlightRef.current = true;
     try {
       const [active, closed] = await Promise.all([
@@ -187,11 +179,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
       closedFpRef.current = closedFp;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      setState((prev) => ({
-        ...prev,
-        connected: false,
-        lastError: message,
-      }));
+      setState((prev) => ({ ...prev, connected: false, lastError: message }));
     } finally {
       positionsInFlightRef.current = false;
     }
@@ -201,88 +189,47 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     await Promise.all([refreshStatus(), refreshPositions()]);
   }, [refreshPositions, refreshStatus]);
 
+  /* ── Status polling loop ────────────────────────────────────── */
   useEffect(() => {
-    if (!state.authenticated || !config.preferences.autoRefresh) {
-      return;
-    }
-
+    if (!state.authenticated || !config.preferences.autoRefresh) return;
     let cancelled = false;
     let failures = 0;
     let timerId: number | null = null;
-
     const run = async () => {
       const startedAt = Date.now();
-      try {
-        await refreshStatus();
-        failures = 0;
-      } catch {
-        failures += 1;
-      }
-
+      try { await refreshStatus(); failures = 0; } catch { failures += 1; }
       if (!cancelled) {
         const base = config.polling.statusMs;
         const backoff = Math.min(base * Math.max(1, failures), 6000);
         const drift = Date.now() - startedAt;
-        const nextDelay = Math.max(200, backoff - drift);
-        timerId = window.setTimeout(run, nextDelay);
+        timerId = window.setTimeout(run, Math.max(200, backoff - drift));
       }
     };
-
     void run();
-    return () => {
-      cancelled = true;
-      if (timerId) {
-        window.clearTimeout(timerId);
-      }
-    };
-  }, [
-    state.authenticated,
-    config.preferences.autoRefresh,
-    config.polling.statusMs,
-    refreshStatus,
-  ]);
+    return () => { cancelled = true; if (timerId) window.clearTimeout(timerId); };
+  }, [state.authenticated, config.preferences.autoRefresh, config.polling.statusMs, refreshStatus]);
 
+  /* ── Positions polling loop ─────────────────────────────────── */
   useEffect(() => {
-    if (!state.authenticated || !config.preferences.autoRefresh) {
-      return;
-    }
-
+    if (!state.authenticated || !config.preferences.autoRefresh) return;
     let cancelled = false;
     let failures = 0;
     let timerId: number | null = null;
-
     const run = async () => {
       const startedAt = Date.now();
-      try {
-        await refreshPositions();
-        failures = 0;
-      } catch {
-        failures += 1;
-      }
-
+      try { await refreshPositions(); failures = 0; } catch { failures += 1; }
       if (!cancelled) {
         const base = config.polling.positionsMs;
         const backoff = Math.min(base * Math.max(1, failures), 7000);
         const drift = Date.now() - startedAt;
-        const nextDelay = Math.max(250, backoff - drift);
-        timerId = window.setTimeout(run, nextDelay);
+        timerId = window.setTimeout(run, Math.max(250, backoff - drift));
       }
     };
-
     void run();
-    return () => {
-      cancelled = true;
-      if (timerId) {
-        window.clearTimeout(timerId);
-      }
-    };
-  }, [
-    state.authenticated,
-    config.preferences.autoRefresh,
-    config.polling.positionsMs,
-    refreshPositions,
-  ]);
+    return () => { cancelled = true; if (timerId) window.clearTimeout(timerId); };
+  }, [state.authenticated, config.preferences.autoRefresh, config.polling.positionsMs, refreshPositions]);
 
+  /* ── Action implementations ─────────────────────────────────── */
   const login = useCallback(
     async (baseUrl: string, username: string, password: string) => {
       setState((prev) => ({ ...prev, authBusy: true, authError: null }));
@@ -293,39 +240,16 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
           updateConfig((prev) => ({
             ...prev,
             updatedAt: new Date().toISOString(),
-            backend: {
-              ...prev.backend,
-              baseUrl: baseUrl.trim(),
-              username,
-              password,
-            },
+            backend: { ...prev.backend, baseUrl: baseUrl.trim(), username, password },
           }));
-          setState((prev) => ({
-            ...prev,
-            authenticated: true,
-            authBusy: false,
-            authError: null,
-            connected: true,
-          }));
+          setState((prev) => ({ ...prev, authenticated: true, authBusy: false, authError: null, connected: true }));
           return true;
         }
-        setState((prev) => ({
-          ...prev,
-          authenticated: false,
-          authBusy: false,
-          authError: result?.message || "Invalid credentials",
-          connected: false,
-        }));
+        setState((prev) => ({ ...prev, authenticated: false, authBusy: false, authError: result?.message || "Invalid credentials", connected: false }));
         return false;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        setState((prev) => ({
-          ...prev,
-          authenticated: false,
-          authBusy: false,
-          authError: message,
-          connected: false,
-        }));
+        setState((prev) => ({ ...prev, authenticated: false, authBusy: false, authError: message, connected: false }));
         return false;
       }
     },
@@ -333,30 +257,17 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   );
 
   const logout = useCallback(() => {
-    setState((prev) => ({
-      ...prev,
-      authenticated: false,
-      connected: false,
-      authError: null,
-    }));
+    setState((prev) => ({ ...prev, authenticated: false, connected: false, authError: null }));
   }, []);
 
   const runConnectivityTest = useCallback(async () => {
     try {
       const result = await client.testConnectivity();
-      setState((prev) => ({
-        ...prev,
-        connectivity: result,
-        connected: true,
-      }));
+      setState((prev) => ({ ...prev, connectivity: result, connected: true }));
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      setState((prev) => ({
-        ...prev,
-        connected: false,
-        lastError: message,
-      }));
+      setState((prev) => ({ ...prev, connected: false, lastError: message }));
       return null;
     }
   }, [client]);
@@ -365,22 +276,15 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     async (action: "start" | "stop" | "exitAll" | "shutdown" | "restart") => {
       try {
         const response =
-          action === "start"
-            ? await client.startTrading()
-            : action === "stop"
-              ? await client.stopTrading()
-              : action === "exitAll"
-                ? await client.exitAllPositions()
-                : action === "shutdown"
-                  ? await client.shutdown()
+          action === "start" ? await client.startTrading()
+            : action === "stop" ? await client.stopTrading()
+              : action === "exitAll" ? await client.exitAllPositions()
+                : action === "shutdown" ? await client.shutdown()
                   : await client.restart();
         await refreshNow();
         return response ?? { ok: false, message: "No response" };
       } catch (error) {
-        return {
-          ok: false,
-          message: error instanceof Error ? error.message : String(error),
-        };
+        return { ok: false, message: error instanceof Error ? error.message : String(error) };
       }
     },
     [client, refreshNow],
@@ -393,10 +297,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
         await refreshNow();
         return response ?? { ok: false, message: "No response" };
       } catch (error) {
-        return {
-          ok: false,
-          message: error instanceof Error ? error.message : String(error),
-        };
+        return { ok: false, message: error instanceof Error ? error.message : String(error) };
       }
     },
     [client, refreshNow],
@@ -409,10 +310,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
         updateConfig((prev) => ({
           ...prev,
           updatedAt: new Date().toISOString(),
-          cache: {
-            ...prev.cache,
-            [configCacheKey(name)]: data,
-          },
+          cache: { ...prev.cache, [configCacheKey(name)]: data },
         }));
         return data;
       } catch (error) {
@@ -432,18 +330,12 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
           updateConfig((prev) => ({
             ...prev,
             updatedAt: new Date().toISOString(),
-            cache: {
-              ...prev.cache,
-              [configCacheKey(name)]: payload,
-            },
+            cache: { ...prev.cache, [configCacheKey(name)]: payload },
           }));
         }
         return response ?? { ok: false, message: "No response" };
       } catch (error) {
-        return {
-          ok: false,
-          message: error instanceof Error ? error.message : String(error),
-        };
+        return { ok: false, message: error instanceof Error ? error.message : String(error) };
       }
     },
     [client, updateConfig],
@@ -455,75 +347,71 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
         const response = await client.patchConfigLive(name, keyPath, value);
         return response ?? { ok: false, message: "No response" };
       } catch (error) {
-        return {
-          ok: false,
-          message: error instanceof Error ? error.message : String(error),
-        };
+        return { ok: false, message: error instanceof Error ? error.message : String(error) };
       }
     },
     [client],
   );
 
   const loadLogFiles = useCallback(async () => {
-    try {
-      return await client.getLogFiles();
-    } catch {
-      return [];
-    }
+    try { return await client.getLogFiles(); } catch { return []; }
   }, [client]);
 
   const loadLogContent = useCallback(
     async (filepath: string, level: string, search: string, tags: string) => {
-      try {
-        return await client.getLogContent(filepath, level, search, tags);
-      } catch {
-        return [];
-      }
+      try { return await client.getLogContent(filepath, level, search, tags); } catch { return []; }
     },
     [client],
   );
 
-  const value = useMemo<RuntimeContextValue>(
-    () => ({
-      state,
-      actions: {
-        login,
-        logout,
-        refreshNow,
-        runConnectivityTest,
-        runControl,
-        exitPosition,
-        loadConfigFile,
-        saveConfigFile,
-        patchConfigLive,
-        loadLogFiles,
-        loadLogContent,
-      },
-    }),
-    [
-      state,
-      login,
-      logout,
-      refreshNow,
-      runConnectivityTest,
-      runControl,
-      exitPosition,
-      loadConfigFile,
-      saveConfigFile,
-      patchConfigLive,
-      loadLogFiles,
-      loadLogContent,
-    ],
+  const getMarketData = useCallback(async (): Promise<Record<string, unknown> | null> => {
+    try { return await client.getMarketData() as Record<string, unknown>; } catch { return null; }
+  }, [client]);
+
+  /* ── Stable actions ref (never changes identity) ────────────── */
+  const actionsRef = useRef<RuntimeActions>(null!);
+  actionsRef.current = {
+    login, logout, refreshNow, runConnectivityTest, runControl,
+    exitPosition, loadConfigFile, saveConfigFile, patchConfigLive,
+    loadLogFiles, loadLogContent, getMarketData,
+  };
+
+  const stableActions = useMemo<RuntimeActions>(() => ({
+    login: (...a) => actionsRef.current.login(...a),
+    logout: () => actionsRef.current.logout(),
+    refreshNow: () => actionsRef.current.refreshNow(),
+    runConnectivityTest: () => actionsRef.current.runConnectivityTest(),
+    runControl: (a) => actionsRef.current.runControl(a),
+    exitPosition: (id) => actionsRef.current.exitPosition(id),
+    loadConfigFile: (n) => actionsRef.current.loadConfigFile(n),
+    saveConfigFile: (n, p) => actionsRef.current.saveConfigFile(n, p),
+    patchConfigLive: (n, k, v) => actionsRef.current.patchConfigLive(n, k, v),
+    loadLogFiles: () => actionsRef.current.loadLogFiles(),
+    loadLogContent: (...a) => actionsRef.current.loadLogContent(...a),
+    getMarketData: () => actionsRef.current.getMarketData(),
+  }), []);
+
+  return (
+    <RuntimeActionsContext.Provider value={stableActions}>
+      <RuntimeStateContext.Provider value={state}>
+        {children}
+      </RuntimeStateContext.Provider>
+    </RuntimeActionsContext.Provider>
   );
-
-  return <RuntimeContext.Provider value={value}>{children}</RuntimeContext.Provider>;
 }
 
+/* ── Hooks ────────────────────────────────────────────────────── */
+/** Use when you need live backend state (causes re-render on poll) */
+export function useRuntimeState() {
+  return useContext(RuntimeStateContext);
+}
+
+/** Use when you only need to call actions (NO re-render on poll) */
+export function useRuntimeActions() {
+  return useContext(RuntimeActionsContext);
+}
+
+/** Convenience: returns both state + actions */
 export function useRuntime() {
-  const ctx = useContext(RuntimeContext);
-  if (!ctx) {
-    throw new Error("useRuntime must be used inside RuntimeProvider");
-  }
-  return ctx;
+  return { state: useRuntimeState(), actions: useRuntimeActions() };
 }
-

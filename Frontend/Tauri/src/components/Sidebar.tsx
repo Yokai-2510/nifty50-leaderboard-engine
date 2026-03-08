@@ -3,7 +3,7 @@ import type { NavPage } from "../types";
 interface NavItem {
   id: NavPage;
   label: string;
-  caption: string;
+  icon: string;
 }
 
 interface SidebarProps {
@@ -11,16 +11,17 @@ interface SidebarProps {
   connected: boolean;
   items: NavItem[];
   onSelect: (page: NavPage) => void;
+  onLogout: () => void;
 }
 
-export function Sidebar({ current, connected, items, onSelect }: SidebarProps) {
+export function Sidebar({ current, connected, items, onSelect, onLogout }: SidebarProps) {
   return (
     <aside className="sidebar">
       <div className="brand">
         <div className="brand-mark">RM</div>
-        <div>
+        <div className="brand-text">
           <h1>Rank Momentum</h1>
-          <p>Desktop Control Panel</p>
+          <p>HFT Momentum v2</p>
         </div>
       </div>
 
@@ -32,17 +33,22 @@ export function Sidebar({ current, connected, items, onSelect }: SidebarProps) {
             className={`nav-item ${item.id === current ? "active" : ""}`}
             onClick={() => onSelect(item.id)}
           >
+            <span className="nav-icon">{item.icon}</span>
             <span>{item.label}</span>
-            <small>{item.caption}</small>
           </button>
         ))}
       </nav>
 
       <div className="sidebar-footer">
-        <span className={`dot ${connected ? "ok" : "down"}`} />
-        <span>{connected ? "Backend connected" : "Backend disconnected"}</span>
+        <div className="sidebar-status">
+          <span className={`dot ${connected ? "ok" : "down"}`} />
+          <span>{connected ? "Backend connected" : "Backend offline"}</span>
+        </div>
+        <button type="button" className="sidebar-logout-btn" onClick={onLogout}>
+          <span style={{ fontSize: 14, opacity: 0.7 }}>{"\u2190"}</span>
+          <span>Logout</span>
+        </button>
       </div>
     </aside>
   );
 }
-

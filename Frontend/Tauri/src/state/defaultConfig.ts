@@ -16,7 +16,6 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   preferences: {
     theme: "deep_ocean",
     accentHex: "#0ea5e9",
-    compactCards: false,
     autoRefresh: true,
   },
   cache: {
@@ -53,7 +52,6 @@ export function sanitizeAppConfig(input: unknown): AppConfig {
     preferences: {
       theme: normalizeTheme(src.preferences?.theme),
       accentHex: src.preferences?.accentHex ?? DEFAULT_APP_CONFIG.preferences.accentHex,
-      compactCards: Boolean(src.preferences?.compactCards ?? DEFAULT_APP_CONFIG.preferences.compactCards),
       autoRefresh: Boolean(src.preferences?.autoRefresh ?? DEFAULT_APP_CONFIG.preferences.autoRefresh),
     },
     cache: {

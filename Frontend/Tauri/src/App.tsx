@@ -6,23 +6,37 @@ import { LoginPage } from "./pages/LoginPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { TradesPage } from "./pages/TradesPage";
 import { StatusPage } from "./pages/StatusPage";
-import { ConfigPage } from "./pages/ConfigPage";
+import { StrategyPage } from "./pages/StrategyPage";
+import { SystemPage } from "./pages/SystemPage";
+import { CredentialsPage } from "./pages/CredentialsPage";
 import { LogsPage } from "./pages/LogsPage";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import type { NavPage } from "./types";
 
-const NAV_ITEMS: Array<{ id: NavPage; label: string; caption: string }> = [
-  { id: "dashboard", label: "Dashboard", caption: "Live overview + controls" },
-  { id: "trades", label: "Trades", caption: "Active and closed positions" },
-  { id: "status", label: "Status", caption: "Runtime and heartbeats" },
-  { id: "strategy", label: "Strategy", caption: "Strategy config JSON" },
-  { id: "system", label: "System", caption: "System config JSON" },
-  { id: "credentials", label: "Credentials", caption: "Credentials JSON" },
-  { id: "logs", label: "Logs", caption: "Structured log reader" },
-  { id: "connections", label: "Connections", caption: "Connectivity and controls" },
-  { id: "settings", label: "Settings", caption: "Desktop app preferences" },
+const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: string }> = [
+  { id: "dashboard", label: "Dashboard", icon: "\u25A3" },
+  { id: "trades", label: "Trades", icon: "\u21C4" },
+  { id: "status", label: "Status", icon: "\u25CE" },
+  { id: "strategy", label: "Strategy", icon: "\u27E1" },
+  { id: "system", label: "System", icon: "\u2630" },
+  { id: "credentials", label: "Credentials", icon: "\u26BF" },
+  { id: "logs", label: "Logs", icon: "\u2261" },
+  { id: "connections", label: "Connections", icon: "\u2295" },
+  { id: "settings", label: "Settings", icon: "\u2699" },
 ];
+
+const PAGE_META: Record<NavPage, { title: string; sub: string }> = {
+  dashboard: { title: "Dashboard", sub: "System overview and live controls" },
+  trades: { title: "Trades", sub: "Active and closed positions" },
+  status: { title: "Status", sub: "Service health and runtime info" },
+  strategy: { title: "Strategy", sub: "Strategy configuration" },
+  system: { title: "System", sub: "System configuration" },
+  credentials: { title: "Credentials", sub: "API keys and service accounts" },
+  logs: { title: "Logs", sub: "Structured log viewer" },
+  connections: { title: "Connections", sub: "Connectivity tests and system controls" },
+  settings: { title: "Settings", sub: "Desktop app preferences" },
+};
 
 function RootContent() {
   const [currentPage, setCurrentPage] = useState<NavPage>("dashboard");
@@ -31,18 +45,13 @@ function RootContent() {
 
   const themeClass = useMemo(() => `theme-${config.preferences.theme}`, [config.preferences.theme]);
   const shellStyle = useMemo(
-    () =>
-      ({
-        "--accent": config.preferences.accentHex,
-      }) as CSSProperties,
+    () => ({ "--accent": config.preferences.accentHex }) as CSSProperties,
     [config.preferences.accentHex],
   );
 
   async function handleLogin(host: string, username: string, password: string) {
     const ok = await actions.login(host, username, password);
-    if (ok) {
-      await actions.refreshNow();
-    }
+    if (ok) await actions.refreshNow();
   }
 
   if (!state.authReady) {
@@ -62,25 +71,22 @@ function RootContent() {
     );
   }
 
+  const meta = PAGE_META[currentPage];
+
   return (
-    <div
-      className={`app-shell ${themeClass} ${config.preferences.compactCards ? "compact" : ""}`}
-      style={shellStyle}
-    >
-      <Sidebar current={currentPage} connected={state.connected} items={NAV_ITEMS} onSelect={setCurrentPage} />
+    <div className={`app-shell ${themeClass}`} style={shellStyle}>
+      <Sidebar
+        current={currentPage}
+        connected={state.connected}
+        items={NAV_ITEMS}
+        onSelect={setCurrentPage}
+        onLogout={() => actions.logout()}
+      />
       <main className="main-pane">
         <header className="topbar">
           <div>
-            <h2>{labelForPage(currentPage)}</h2>
-            <p>Control plane available 24x7. Trading activity follows market schedule and manual pause.</p>
-          </div>
-          <div className="row-actions">
-            <button type="button" className="btn ghost mini" onClick={() => void actions.refreshNow()}>
-              Refresh
-            </button>
-            <button type="button" className="btn ghost mini" onClick={() => actions.logout()}>
-              Logout
-            </button>
+            <h2>{meta.title}</h2>
+            <p>{meta.sub}</p>
           </div>
         </header>
         <section className="page-content">{renderPage(currentPage, state, actions)}</section>
@@ -90,54 +96,46 @@ function RootContent() {
 }
 
 function renderPage(
-  currentPage: NavPage,
+  page: NavPage,
   state: ReturnType<typeof useRuntime>["state"],
   actions: ReturnType<typeof useRuntime>["actions"],
 ) {
-  if (currentPage === "dashboard") {
-    return (
-      <DashboardPage
-        status={state.status}
-        activePositions={state.activePositions}
-        closedPositions={state.closedPositions}
-        onRefresh={actions.refreshNow}
-        onControl={(action) => actions.runControl(action)}
-      />
-    );
+  switch (page) {
+    case "dashboard":
+      return (
+        <DashboardPage
+          status={state.status}
+          activePositions={state.activePositions}
+          closedPositions={state.closedPositions}
+          onControl={(action) => actions.runControl(action)}
+        />
+      );
+    case "trades":
+      return <TradesPage active={state.activePositions} closed={state.closedPositions} onExit={actions.exitPosition} />;
+    case "status":
+      return (
+        <StatusPage
+          status={state.status}
+          connected={state.connected}
+          lastStatusAt={state.lastStatusAt}
+          lastPositionsAt={state.lastPositionsAt}
+        />
+      );
+    case "strategy":
+      return <StrategyPage />;
+    case "system":
+      return <SystemPage />;
+    case "credentials":
+      return <CredentialsPage />;
+    case "logs":
+      return <LogsPage />;
+    case "connections":
+      return <ConnectionsPage />;
+    case "settings":
+      return <SettingsPage />;
+    default:
+      return null;
   }
-  if (currentPage === "trades") {
-    return <TradesPage active={state.activePositions} closed={state.closedPositions} onExit={actions.exitPosition} />;
-  }
-  if (currentPage === "status") {
-    return (
-      <StatusPage
-        status={state.status}
-        connected={state.connected}
-        lastStatusAt={state.lastStatusAt}
-        lastPositionsAt={state.lastPositionsAt}
-      />
-    );
-  }
-  if (currentPage === "strategy") {
-    return <ConfigPage configName="strategy" title="Strategy Configuration (Backend source/strategy_configs.json)" />;
-  }
-  if (currentPage === "system") {
-    return <ConfigPage configName="system" title="System Configuration (Backend source/system_configs.json)" />;
-  }
-  if (currentPage === "credentials") {
-    return <ConfigPage configName="credentials" title="Credentials Configuration (Backend source/credentials.json)" />;
-  }
-  if (currentPage === "logs") {
-    return <LogsPage />;
-  }
-  if (currentPage === "connections") {
-    return <ConnectionsPage />;
-  }
-  return <SettingsPage />;
-}
-
-function labelForPage(page: NavPage): string {
-  return NAV_ITEMS.find((item) => item.id === page)?.label ?? "Dashboard";
 }
 
 export default function App() {
@@ -149,4 +147,3 @@ export default function App() {
     </AppConfigProvider>
   );
 }
-

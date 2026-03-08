@@ -397,7 +397,7 @@ Exit:
 
 ```
 09:15:00  Market opens
-09:15:01  Bootstrap: top gainer = RELIANCE (+1.2%), top loser = HDFC (-0.9%)
+09:15:00  Bootstrap: top gainer = RELIANCE (+1.2%), top loser = HDFC (-0.9%)
 
           RELIANCE bootstrap signal:
             change_pct = +1.2% > threshold → PASS

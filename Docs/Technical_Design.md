@@ -63,18 +63,18 @@ The Rank Momentum v2 system is a production-grade, low-latency algorithmic tradi
 
 ## 2. Tech Stack and Why
 
-| Component | Technology | Why |
-|-----------|-----------|-----|
-| **Language** | Python 3.11+ | Upstox SDK is Python-first; rapid development; GIL is acceptable because hot paths are I/O-bound or use fine-grained locks |
-| **WebSocket** | Upstox Python SDK (protobuf) | Official SDK handles protobuf decoding, auth, reconnect; ~500ns per callback |
-| **REST API** | FastAPI + Uvicorn | Async-capable, auto-docs at `/docs`, fast JSON serialization; runs in a daemon thread |
-| **Logging** | Loguru | Structured logging with module tags, rotation, colored console; zero-config |
-| **Browser Automation** | Playwright (Chromium) | Required for Upstox TOTP 2FA login flow; headless on cloud servers |
-| **Google Sheets** | google-api-python-client + google-auth | Service account auth; batch writes for 9 live tabs |
-| **Data Processing** | Pandas (snapshots only) | CSV/DataFrame operations for leaderboard snapshots; NOT used in hot path |
-| **Desktop Frontend** | Tauri (Rust shell) + React + TypeScript | Native desktop app; small binary; cross-platform; replaces CTK frontend |
-| **Process Manager** | systemd (on EC2) | Always-on service with auto-restart; daily schedule via internal scheduler |
-| **State Management** | In-memory dict + threading.RLock | Sub-microsecond reads; no serialization overhead; see "Why not Redis" below |
+| Component              | Technology                              | Why                                                                                                                        |
+| ---------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| **Language**           | Python 3.11+                            | Upstox SDK is Python-first; rapid development; GIL is acceptable because hot paths are I/O-bound or use fine-grained locks |
+| **WebSocket**          | Upstox Python SDK (protobuf)            | Official SDK handles protobuf decoding, auth, reconnect; ~500ns per callback                                               |
+| **REST API**           | FastAPI + Uvicorn                       | Async-capable, auto-docs at `/docs`, fast JSON serialization; runs in a daemon thread                                      |
+| **Logging**            | Loguru                                  | Structured logging with module tags, rotation, colored console; zero-config                                                |
+| **Browser Automation** | Playwright (Chromium)                   | Required for Upstox TOTP 2FA login flow; headless on cloud servers                                                         |
+| **Google Sheets**      | google-api-python-client + google-auth  | Service account auth; batch writes for 9 live tabs                                                                         |
+| **Data Processing**    | Pandas (snapshots only)                 | CSV/DataFrame operations for leaderboard snapshots; NOT used in hot path                                                   |
+| **Desktop Frontend**   | Tauri (Rust shell) + React + TypeScript | Native desktop app; small binary; cross-platform; replaces CTK frontend                                                    |
+| **Process Manager**    | systemd (on EC2)                        | Always-on service with auto-restart; daily schedule via internal scheduler                                                 |
+| **State Management**   | In-memory dict + threading.RLock        | Sub-microsecond reads; no serialization overhead; see "Why not Redis" below                                                |
 
 ---
 
@@ -301,75 +301,75 @@ state = {
 
 ---
 
-## 7. Low Latency Design
-
-### 7.1 The Hot Path
-
-```
-WebSocket tick -> queue.put() -> DataProcessor -> SSOT update -> Leaderboard detect -> Signal filter -> Position entry
-     ~500ns         ~1us          ~1ms            ~200ns          ~2ms              ~3ms            ~5ms
-```
-
-Total: **~12ms** from tick arrival to entry order decision. Actual order placement adds broker network latency (~50-200ms for REST API, not controllable).
-
-### 7.2 Techniques Used
-
-**1. Queue-decoupled WebSocket I/O**
-```python
-# WS_IO thread -- NEVER blocks
-def on_message(ws, message):
-    raw_queue.put((time.time(), message))  # O(1), <1us
-
-# WS_DataProcessor thread -- processes in bulk
-while True:
-    timestamp, raw = raw_queue.get()       # Blocks here when idle
-    parsed = decode_protobuf(raw)
-    update_ssot(parsed)                    # Acquire lock, single write, release
-    update_ring_buffer(parsed)             # Module-level deque append
-```
-
-**2. Module-level ring buffers (no lock)**
-```python
-# websocket_data.py -- module level, NOT in state dict
-_ring_buffers: dict[str, deque] = {}   # {instrument_key: deque(maxlen=300)}
-
-# Each entry: (epoch_float, ltp_float)
-# Lookup: bisect on timestamps for O(log N) velocity calculation
-# Accessible via websocket_service.get_ring_buffers()
-```
-
-Why module-level? The ring buffers are written by the DataProcessor thread and read by SignalGenerator and PositionWorkers. Putting them in SSOT would require `market_data` lock on every 25ms position monitor tick — unacceptable contention.
-
-**3. Read-then-snapshot pattern**
-```python
-# Position monitor loop (25ms cycle):
-with state["locks"]["market_data"]:
-    ltp = state["market_data"]["options"][symbol][opt_type][strike]["ltp"]
-# Lock released -- all calculations happen here (no lock held):
-pnl_pct = (ltp - fill_price) / fill_price * 100
-if pnl_pct <= stop_loss_pct:
-    trigger_exit("STOP_LOSS")
-```
-
-Lock is held for a single dict read (~100ns). All SL/TP/TSL calculations are lock-free.
-
-**4. Deque-based evaluation queue**
-```python
-state["signals"]["evaluation_queue"] = collections.deque()
-# Leaderboard: evaluation_queue.append(event)    -- O(1)
-# SignalGen:   event = evaluation_queue.popleft()  -- O(1)
-```
-
-No lock needed — `deque.append()` and `deque.popleft()` are thread-safe in CPython.
-
-### 7.3 What's NOT Optimized (by design)
-
-- **Google Sheets writes**: 2s cycle, REST API call, not latency-sensitive
-- **Background capital sync**: 10s cycle, broker API call, informational only
-- **Snapshot disk writes**: Event-driven, writes to SSD, not on hot path
-- **Terminal display**: 3s cycle, print statements, purely visual
-
-These are infrastructure concerns, not trading-path. They run in separate daemon threads and never contend with the hot path.
+	## 7. Low Latency Design
+	
+	### 7.1 The Hot Path
+	
+	```
+	WebSocket tick -> queue.put() -> DataProcessor -> SSOT update -> Leaderboard detect -> Signal filter -> Position entry
+	     ~500ns         ~1us          ~1ms            ~200ns          ~2ms              ~3ms            ~5ms
+	```
+	
+	Total: **~12ms** from tick arrival to entry order decision. Actual order placement adds broker network latency (~50-200ms for REST API, not controllable).
+	
+	### 7.2 Techniques Used
+	
+	**1. Queue-decoupled WebSocket I/O**
+	```python
+	# WS_IO thread -- NEVER blocks
+	def on_message(ws, message):
+	    raw_queue.put((time.time(), message))  # O(1), <1us
+	
+	# WS_DataProcessor thread -- processes in bulk
+	while True:
+	    timestamp, raw = raw_queue.get()       # Blocks here when idle
+	    parsed = decode_protobuf(raw)
+	    update_ssot(parsed)                    # Acquire lock, single write, release
+	    update_ring_buffer(parsed)             # Module-level deque append
+	```
+	
+	**2. Module-level ring buffers (no lock)**
+	```python
+	# websocket_data.py -- module level, NOT in state dict
+	_ring_buffers: dict[str, deque] = {}   # {instrument_key: deque(maxlen=300)}
+	
+	# Each entry: (epoch_float, ltp_float)
+	# Lookup: bisect on timestamps for O(log N) velocity calculation
+	# Accessible via websocket_service.get_ring_buffers()
+	```
+	
+	Why module-level? The ring buffers are written by the DataProcessor thread and read by SignalGenerator and PositionWorkers. Putting them in SSOT would require `market_data` lock on every 25ms position monitor tick — unacceptable contention.
+	
+	**3. Read-then-snapshot pattern**
+	```python
+	# Position monitor loop (25ms cycle):
+	with state["locks"]["market_data"]:
+	    ltp = state["market_data"]["options"][symbol][opt_type][strike]["ltp"]
+	# Lock released -- all calculations happen here (no lock held):
+	pnl_pct = (ltp - fill_price) / fill_price * 100
+	if pnl_pct <= stop_loss_pct:
+	    trigger_exit("STOP_LOSS")
+	```
+	
+	Lock is held for a single dict read (~100ns). All SL/TP/TSL calculations are lock-free.
+	
+	**4. Deque-based evaluation queue**
+	```python
+	state["signals"]["evaluation_queue"] = collections.deque()
+	# Leaderboard: evaluation_queue.append(event)    -- O(1)
+	# SignalGen:   event = evaluation_queue.popleft()  -- O(1)
+	```
+	
+	No lock needed — `deque.append()` and `deque.popleft()` are thread-safe in CPython.
+	
+	### 7.3 What's NOT Optimized (by design)
+	
+	- **Google Sheets writes**: 2s cycle, REST API call, not latency-sensitive
+	- **Background capital sync**: 10s cycle, broker API call, informational only
+	- **Snapshot disk writes**: Event-driven, writes to SSD, not on hot path
+	- **Terminal display**: 3s cycle, print statements, purely visual
+	
+	These are infrastructure concerns, not trading-path. They run in separate daemon threads and never contend with the hot path.
 
 ---
 

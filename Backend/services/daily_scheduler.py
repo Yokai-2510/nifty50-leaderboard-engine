@@ -58,6 +58,7 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
     _set_phase(state, "IDLE")
 
     _active = True          # scheduler-level loop flag (not session-level)
+    _first_run = True       # run Phase 1 immediately on first startup (for testing)
     _last_idle_log = 0.0    # throttle IDLE status messages
 
     while _active:
@@ -74,7 +75,13 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
         if phase == "IDLE":
             now_t = now.time()
 
-            if now_t >= premarket_time and now_t < trading_start:
+            if _first_run:
+                # First startup: run Phase 1 immediately regardless of time
+                _first_run = False
+                _set_phase(state, "PHASE_1")
+                log.info("First startup -- running Phase 1 checks immediately")
+
+            elif now_t >= premarket_time and now_t < trading_start:
                 _set_phase(state, "PHASE_1")
                 log.info(f"Phase 1 triggered at {now.strftime('%H:%M:%S')}")
 

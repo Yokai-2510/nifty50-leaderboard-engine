@@ -20,7 +20,10 @@
     "bundle": {
       "active": true,
       "targets": "all",
-      "identifier": "com.rankmomentum.desktop"
+      "identifier": "com.rankmomentum.desktop",
+      "icon": [
+        "icons/icon.ico"
+      ]
     },
     "windows": [
       {

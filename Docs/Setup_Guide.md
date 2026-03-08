@@ -314,7 +314,6 @@ npm --version     # 10.x.x
 ### 7.2 Install Rust Toolchain
 
 1. Download `rustup-init.exe` from [rustup.rs](https://rustup.rs/)
-   - A copy is available at `Backend/source/rustup-init.exe`
 2. Run it and select **default** installation (stable toolchain)
 3. Restart your terminal after installation
 
