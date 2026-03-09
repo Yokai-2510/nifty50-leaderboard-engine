@@ -122,6 +122,13 @@ def monitor_position(state: dict, position: dict, worker_id: int) -> bool:
         update_trailing_sl(position, exits_cfg.get("trailing_stop", {}))
         update_trailing_target(position, exits_cfg.get("trailing_target", {}))
 
+        # Skip exit evaluation on the very first tick. At market open, ltpc.ltp may
+        # carry the previous day's closing price (stale pre-market data) before any
+        # real trade happens. Waiting for a second fresh tick prevents false triggers.
+        if position["position_stats"]["price_updates_count"] < 2:
+            time.sleep(monitor_ms)
+            continue
+
         # Check if a manual exit was detected externally (background_service sets trigger)
         trigger = position["exit_details"]["trigger"]
         if trigger == "MANUAL":

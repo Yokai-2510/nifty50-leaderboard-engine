@@ -42,6 +42,44 @@
   --card-shadow: 0 1px 4px rgba(0,0,0,0.07), 0 1px 2px rgba(0,0,0,0.04);
 }
 
+/* ── Snow Graphite: element overrides ────────────────────────── */
+.theme-snow_graphite select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%23475569' viewBox='0 0 16 16'%3E%3Cpath d='M8 11.5l-5-5h10z'/%3E%3C/svg%3E");
+}
+.theme-snow_graphite .service-dot.running {
+  box-shadow: 0 0 4px rgba(5,150,105,0.4);
+}
+.theme-snow_graphite .dot.ok {
+  box-shadow: 0 0 4px rgba(5,150,105,0.4);
+}
+.theme-snow_graphite .login-container {
+  box-shadow: 0 4px 24px rgba(15,23,42,0.10), 0 1px 4px rgba(15,23,42,0.06);
+}
+.theme-snow_graphite .login-greeting {
+  background: linear-gradient(135deg, #e8edf5, #f0f4fa);
+}
+.theme-snow_graphite .topbar {
+  background: #ffffff;
+  border-bottom-color: #e2e8f0;
+}
+.theme-snow_graphite .sidebar {
+  background: #f1f5f9;
+  border-right-color: #e2e8f0;
+}
+.theme-snow_graphite .nav-item:hover {
+  background: #e8edf5;
+}
+.theme-snow_graphite th {
+  background: #ffffff;
+}
+.theme-snow_graphite .switch-slider {
+  background: #cbd5e1;
+}
+.theme-snow_graphite .log-viewer {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+}
+
 /* ── Theme: Nord (blue-gray dark) — ID kept as terminal_green for backwards compat */
 .theme-terminal_green {
   --bg: #2e3440; --bg-soft: #3b4252; --bg-card: #3b4252;
@@ -282,6 +320,12 @@ select{appearance:none;cursor:pointer;background-image:url("data:image/svg+xml,%
 .flex{display:flex}.flex-col{flex-direction:column}.items-center{align-items:center}.justify-between{justify-content:space-between}
 .gap-2{gap:8px}.gap-3{gap:12px}.gap-4{gap:16px}.mt-2{margin-top:8px}.mt-4{margin-top:16px}.mb-4{margin-bottom:16px}
 .flex-1{flex:1;min-width:0}.w-full{width:100%}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ── Position Detail Modal ─────────────────────────────────────── */
+.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:999;padding:24px;backdrop-filter:blur(2px)}
+.modal-box{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-lg);width:min(680px,100%);max-height:80vh;display:flex;flex-direction:column;box-shadow:0 24px 64px rgba(0,0,0,.35)}
+.modal-header{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid var(--border);flex-shrink:0}
+.modal-body{flex:1;overflow:auto;padding:16px 18px;font-family:var(--font-mono);font-size:12px;line-height:1.7;color:var(--text-secondary);white-space:pre;margin:0}
 
 /* ── Connection Cards ──────────────────────────────────────────── */
 .conn-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}

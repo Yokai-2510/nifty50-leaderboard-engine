@@ -49,10 +49,23 @@ export class ApiClient {
     }
 
     const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
+
+    // Use Tauri's native HTTP module when running inside the Tauri runtime.
+    // This bypasses WebView2's loopback isolation that blocks requests to
+    // 127.0.0.1 / localhost from installed Tauri production builds.
+    const inTauri = typeof window !== "undefined" && "__TAURI__" in window;
+
+    const promise = (inTauri ? this.tauriFetch<T>(method, url, bodyText, timeoutMs) : this.browserFetch<T>(method, url, bodyText, timeoutMs))
+      .finally(() => { this.inflight.delete(key); });
+
+    this.inflight.set(key, promise);
+    return promise;
+  }
+
+  private async browserFetch<T>(method: string, url: string, bodyText: string, timeoutMs: number): Promise<T> {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
-
-    const promise = (async () => {
+    try {
       const response = await fetch(url, {
         method,
         signal: controller.signal,
@@ -64,18 +77,29 @@ export class ApiClient {
         throw new Error(message || `HTTP ${response.status}`);
       }
       const contentType = response.headers.get("content-type") || "";
-      if (contentType.includes("application/json")) {
-        return (await response.json()) as T;
-      }
-      return (await response.text()) as T;
-    })()
-      .finally(() => {
-        window.clearTimeout(timeout);
-        this.inflight.delete(key);
-      });
+      if (contentType.includes("application/json")) return (await response.json()) as T;
+      return (await response.text()) as unknown as T;
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
 
-    this.inflight.set(key, promise);
-    return promise;
+  private async tauriFetch<T>(method: string, url: string, bodyText: string, timeoutMs: number): Promise<T> {
+    const { fetch: tFetch, Body, ResponseType } = await import("@tauri-apps/api/http");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const response = await tFetch<string>(url, {
+      method: method as any,
+      headers: bodyText ? { "Content-Type": "application/json" } : undefined,
+      body: bodyText ? Body.text(bodyText) : undefined,
+      responseType: ResponseType.Text,
+      timeout: Math.max(1, Math.ceil(timeoutMs / 1000)),
+    });
+    if (!response.ok) {
+      throw new Error(response.data || `HTTP ${response.status}`);
+    }
+    const contentType = (response.headers as Record<string, string>)["content-type"] || "";
+    if (contentType.includes("application/json")) return JSON.parse(response.data) as T;
+    return response.data as unknown as T;
   }
 
   health() {

@@ -18,6 +18,9 @@ Notes:
 """
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 # ---------------------------------------------------------------------------
@@ -102,9 +105,10 @@ def calculate_paper_charges(entry_price: float, exit_price: float, quantity: int
 
 def epoch_to_ist(epoch: float) -> str:
     # Convert epoch timestamp to IST datetime string (ms precision).
+    # Explicitly uses IST timezone so output is correct regardless of server locale.
     if epoch <= 0:
         return ""
-    return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return datetime.fromtimestamp(epoch, tz=_IST).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
 # ---------------------------------------------------------------------------

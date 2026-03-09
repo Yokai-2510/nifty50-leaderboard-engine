@@ -1,5 +1,28 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import type { ControlResult, PositionRecord } from "../types";
+
+/* ── Position Detail Modal ─────────────────────────────────────── */
+function PositionDetailModal({ pos, onClose }: { pos: PositionRecord; onClose: () => void }) {
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [onClose]);
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <span style={{ fontWeight: 700, fontSize: 14 }}>
+            {(pos.instrument_details?.symbol ?? "Position")} — Full Details
+          </span>
+          <button type="button" className="btn ghost sm" onClick={onClose}>✕</button>
+        </div>
+        <pre className="modal-body">{JSON.stringify(pos, null, 2)}</pre>
+      </div>
+    </div>
+  );
+}
 
 interface TradesPageProps {
   active: PositionRecord[];
@@ -45,6 +68,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
   const [tab, setTab] = useState<"active" | "closed">("active");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
+  const [detailPos, setDetailPos] = useState<PositionRecord | null>(null);
 
   async function triggerExit(positionId: string) {
     setBusyId(positionId);
@@ -71,6 +95,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
         </button>
       </div>
 
+      {detailPos ? <PositionDetailModal pos={detailPos} onClose={() => setDetailPos(null)} /> : null}
       {toast ? <div className={`toast ${toast.ok ? "success" : "danger"}`}>{toast.message}</div> : null}
 
       {/* ── Active Tab (table style with column headers) ─────── */}
@@ -88,6 +113,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                   <th>Lots</th>
                   <th>PnL %</th>
                   <th style={{ textAlign: "center" }}>Action</th>
+                  <th style={{ width: 32 }}></th>
                 </tr>
               </thead>
               <tbody>
@@ -131,6 +157,9 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                             {busyId === id ? "..." : "Exit"}
                           </button>
                         </td>
+                        <td>
+                          <button type="button" className="btn ghost mini" title="View details" onClick={() => setDetailPos(pos)}>▶</button>
+                        </td>
                       </tr>
                     );
                   })
@@ -157,6 +186,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                   <th>PnL %</th>
                   <th>Trigger</th>
                   <th>Hold Time</th>
+                  <th style={{ width: 32 }}></th>
                 </tr>
               </thead>
               <tbody>
@@ -188,6 +218,9 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                         <td className={pnlPct >= 0 ? "text-success" : "text-danger"}>{formatPnlPct(pnlPct)}</td>
                         <td>{exit.trigger ?? "-"}</td>
                         <td>{formatHoldTime(holdSecs)}</td>
+                        <td>
+                          <button type="button" className="btn ghost mini" title="View details" onClick={() => setDetailPos(pos)}>▶</button>
+                        </td>
                       </tr>
                     );
                   })

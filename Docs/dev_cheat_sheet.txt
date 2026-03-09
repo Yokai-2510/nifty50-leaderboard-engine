@@ -1,0 +1,190 @@
+================================================================================
+  RANK MOMENTUM — EC2 BACKEND SETUP GUIDE
+  (Complete steps for a fresh Ubuntu EC2 instance)
+================================================================================
+
+PREREQUISITES
+  - Ubuntu EC2 instance (t3.small or better)
+  - Python 3.10+ installed
+  - credentials.json file ready (from the person who set it up)
+  - SSH access to the instance
+
+
+================================================================================
+STEP 1 — INSTALL PYTHON DEPENDENCIES
+================================================================================
+
+sudo apt update
+sudo apt install -y python3-pip git
+
+pip3 install fastapi uvicorn upstox-python-sdk pyotp requests gspread \
+             google-auth websocket-client schedule pytz
+
+
+================================================================================
+STEP 2 — CLONE THE REPO
+================================================================================
+
+cd ~
+git clone git@github.com:Yokai-2510/rank_mementum_setup_vijay.git trade_backend
+cd trade_backend
+
+
+================================================================================
+STEP 3 — PUT CREDENTIALS FILE IN PLACE
+================================================================================
+
+# Copy your credentials.json to the right location
+# (transfer it via SCP from your local machine first if needed)
+
+# From YOUR local machine (run this locally, not on EC2):
+scp -i your-key.pem /path/to/credentials.json ubuntu@<EC2_IP>:~/trade_backend/Backend/source/credentials.json
+
+# Verify it's there
+ls ~/trade_backend/Backend/source/
+
+
+================================================================================
+STEP 4 — KILL ANY EXISTING RUNNING PROCESSES
+================================================================================
+
+# Find and kill any old Python trading processes
+sudo pkill -f trading_automation_service.py
+
+# Or find the PID manually and kill it
+ps aux | grep trading_automation_service
+kill -9 <PID>
+
+# If there's an old systemd service already running
+sudo systemctl stop rankmomentum 2>/dev/null || true
+
+# Verify nothing is using port 8080
+sudo lsof -i :8080
+
+
+================================================================================
+STEP 5 — CREATE THE SYSTEMD SERVICE
+================================================================================
+
+sudo nano /etc/systemd/system/rankmomentum.service
+
+--- PASTE THIS (exactly) ---
+
+[Unit]
+Description=Rank Momentum Trading Backend
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/trade_backend/Backend
+ExecStart=/usr/bin/python3 trading_automation_service.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+
+--- END OF PASTE ---
+
+Save: Ctrl+O → Enter → Ctrl+X
+
+
+================================================================================
+STEP 6 — ENABLE AND START
+================================================================================
+
+sudo systemctl daemon-reload
+sudo systemctl enable rankmomentum
+sudo systemctl start rankmomentum
+
+# Verify it's running (should say "Active: active (running)")
+sudo systemctl status rankmomentum
+
+# Watch live logs to confirm no crash on startup
+sudo journalctl -u rankmomentum -f
+# (Ctrl+C to exit log view)
+
+
+================================================================================
+STEP 7 — VERIFY IT'S WORKING
+================================================================================
+
+# From EC2, test the API directly
+curl http://127.0.0.1:8080/health
+
+# From your local machine / browser
+# Open: http://<EC2_IP>:8080/health
+# Should return: {"status": "ok", ...}
+
+
+================================================================================
+DAY-TO-DAY OPERATIONS
+================================================================================
+
+# --- Update code from GitHub ---
+cd ~/trade_backend
+git fetch origin && git reset --hard origin/main
+sudo systemctl restart rankmomentum
+
+# --- Restart service ---
+sudo systemctl restart rankmomentum
+
+# --- Stop service ---
+sudo systemctl stop rankmomentum
+
+# --- Start service ---
+sudo systemctl start rankmomentum
+
+# --- Watch live logs ---
+sudo journalctl -u rankmomentum -f
+
+# --- See last 100 lines of logs ---
+sudo journalctl -u rankmomentum -n 100
+
+# --- Check if it's running ---
+sudo systemctl status rankmomentum
+
+
+================================================================================
+KILL EXISTING PROCESSES (quick reference)
+================================================================================
+
+# Kill by process name
+sudo pkill -f trading_automation_service.py
+
+# Kill by port (if something is squatting on 8080)
+sudo fuser -k 8080/tcp
+
+# Find what's on 8080
+sudo lsof -i :8080
+
+# Nuclear option — kill all python3 processes (careful!)
+sudo pkill python3
+
+
+================================================================================
+EC2 SECURITY GROUP (AWS Console)
+================================================================================
+
+Inbound rules required:
+  - SSH (22)         → Your IP only (not 0.0.0.0/0)
+  - Custom TCP 8080  → Your IP only (or 0.0.0.0/0 if you need remote GUI access)
+
+To update your IP rule: AWS Console → EC2 → Security Groups → Edit Inbound Rules
+→ change Source to "My IP"
+
+
+================================================================================
+NOTES
+================================================================================
+
+- credentials.json is gitignored — never committed, never overwritten by git pull
+- The backend runs 24/7; the trading session only starts at 08:00 IST (scheduler)
+- First startup immediately runs Phase 1 (no need to wait for 8 AM to test)
+- Logs go to systemd journal (journalctl) — no separate log file needed
+- GUI: connect from Tauri desktop app using http://<EC2_IP>:8080
+
+================================================================================

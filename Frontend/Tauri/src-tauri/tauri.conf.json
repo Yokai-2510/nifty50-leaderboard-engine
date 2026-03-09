@@ -15,6 +15,11 @@
       "all": false,
       "shell": {
         "open": true
+      },
+      "http": {
+        "all": false,
+        "request": true,
+        "scope": ["http://*/*", "https://*/*"]
       }
     },
     "bundle": {
