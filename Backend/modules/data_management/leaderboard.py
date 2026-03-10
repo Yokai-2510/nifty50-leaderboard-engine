@@ -25,7 +25,10 @@ Notes:
 
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from utils.utilities import is_market_active
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 def rank_stocks(state: dict) -> None:

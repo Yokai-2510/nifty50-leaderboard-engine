@@ -183,12 +183,15 @@ def _check_time_based_snapshots(
                 snapshots_taken["pre_market_09_08"] = True
 
     # Pre-market settlement 09:10
+    # Also fires immediately if service restarted after window but market is still open
     if not snapshots_taken["pre_market_settlement_09_10"]:
         cfg = snapshot_config.get("pre_market_settlement_09_10", {})
         if cfg.get("enabled", True):
             target     = cfg.get("time", "09:10:00")
             window_sec = cfg.get("window_seconds", 300)
-            if _in_window(target, window_sec):
+            h, m, s    = map(int, target.split(":"))
+            past_target = current_t >= dt_time(h, m, s)
+            if _in_window(target, window_sec) or (past_target and _is_nse_open(current_time)):
                 print("[SNAP] pre_market_settlement_09_10")
                 save_pre_market_settlement_snapshot(state)
                 snapshots_taken["pre_market_settlement_09_10"] = True

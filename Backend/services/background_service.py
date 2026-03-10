@@ -11,8 +11,11 @@ import json
 import threading
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Dict, Any
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 from brokers.upstox.capital   import get_capital
 from brokers.upstox.positions import get_positions
@@ -365,7 +368,7 @@ def _update_system_status(state: Dict[str, Any]) -> None:
             pnl     = dict(state["positions"]["pnl"])
 
         now     = time.time()
-        now_ist = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
+        now_ist = datetime.fromtimestamp(now, tz=_IST).strftime("%Y-%m-%d %H:%M:%S")
 
         status = {
             "is_running":          state["system"]["is_running"],

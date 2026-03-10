@@ -15,8 +15,11 @@ import json
 import threading
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, Dict
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 ROOT = Path(__file__).parent.parent
 
@@ -577,7 +580,7 @@ def _build_app():
                     "name": fp.name,
                     "size": st.st_size,
                     "mtime": st.st_mtime,
-                    "updated_at": datetime.fromtimestamp(st.st_mtime).isoformat(),
+                    "updated_at": datetime.fromtimestamp(st.st_mtime, tz=_IST).isoformat(),
                 })
             return out
         except Exception as e:

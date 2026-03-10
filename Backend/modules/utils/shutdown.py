@@ -14,8 +14,11 @@ import json
 import signal
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Dict, Any
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 def register_signal_handlers(state: Dict[str, Any]) -> None:
@@ -77,7 +80,7 @@ def _write_final_status(state: Dict[str, Any]) -> None:
         pnl     = dict(state["positions"]["pnl"])
 
     now     = time.time()
-    now_ist = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
+    now_ist = datetime.fromtimestamp(now, tz=_IST).strftime("%Y-%m-%d %H:%M:%S")
     started = state["system"].get("session_started_at", now)
 
     status = {

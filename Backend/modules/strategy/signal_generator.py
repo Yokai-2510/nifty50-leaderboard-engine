@@ -28,7 +28,10 @@ import time
 import csv
 from pathlib import Path
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Optional
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 from loguru import logger as _logger
 
@@ -196,7 +199,7 @@ def _build_signal(
     return {
         "signal_id":             signal_id,
         "timestamp":             current_time,
-        "timestamp_ist":         datetime.fromtimestamp(current_time).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+        "timestamp_ist":         datetime.fromtimestamp(current_time, tz=_IST).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
         "overtake_detect_epoch": detect_epoch,
         "status":                "PENDING",
         "symbol":                symbol,
@@ -285,7 +288,7 @@ def _write_rejected_csv(
         row = {
             "signal_id":             f"REJ_{int(now * 1000)}_{symbol}",
             "timestamp_epoch":       now,
-            "timestamp_ist":         datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            "timestamp_ist":         datetime.fromtimestamp(now, tz=_IST).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
             "overtake_detect_epoch": overtake.get("timestamp", now),
             "is_bootstrap":          False,
             "symbol":                symbol,

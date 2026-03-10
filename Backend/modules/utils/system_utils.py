@@ -24,7 +24,10 @@ Config (system_configs.json → startup_diagnostics):
 import time
 import requests
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Dict, Any
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 from loguru import logger
 
@@ -278,7 +281,7 @@ def print_heartbeats(state: Dict[str, Any]) -> None:
                 status = "IDLE (not started)"
             else:
                 age = int(now - last)
-                status = f"OK  — {age}s ago  ({datetime.fromtimestamp(last).strftime('%H:%M:%S')})"
+                status = f"OK  — {age}s ago  ({datetime.fromtimestamp(last, tz=_IST).strftime('%H:%M:%S')})"
             print(f"  {key:<28} {status}")
     except Exception as e:
         print(f"  ERROR: {e}")
