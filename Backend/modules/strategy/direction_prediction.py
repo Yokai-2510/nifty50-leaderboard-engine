@@ -39,6 +39,8 @@ Functions:
 
 import time
 from typing import Optional, List, Tuple
+from loguru import logger as _logger
+_log = _logger.bind(module="DIRECTION")
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +101,7 @@ def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> str:
     with state["locks"]["market_data"]:
         snapshot = state["market_data"].get("pre_settlement_option_premiums", {}).get(symbol)
         if not snapshot:
+            _log.warning(f"post_settlement_bias: no 09:10 snapshot for {symbol} — falling back to NEUTRAL (basic direction)")
             return "NEUTRAL"
 
         options = state["market_data"]["options"].get(symbol, {})

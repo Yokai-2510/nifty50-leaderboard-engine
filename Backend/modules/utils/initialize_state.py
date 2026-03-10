@@ -34,7 +34,11 @@ Notes:
 import queue
 import threading
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Dict, Any
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 def initialize_state() -> Dict[str, Any]:
@@ -45,7 +49,7 @@ def initialize_state() -> Dict[str, Any]:
 
         "system": {
             "app_id":             f"VijayTrading_{int(time.time())}",
-            "session_date":       time.strftime("%Y-%m-%d"),
+            "session_date":       datetime.now(_IST).strftime("%Y-%m-%d"),
             "session_started_at": 0.0,
             "is_running":         False,
             # trading_active: controls whether new signals are accepted.

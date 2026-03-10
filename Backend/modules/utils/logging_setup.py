@@ -21,8 +21,11 @@ Notes:
 import sys
 from pathlib import Path
 from typing import Dict, Any
+from zoneinfo import ZoneInfo
 
 from loguru import logger
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 # Modules whose logs are routed to strategy.log; everything else → system.log
@@ -53,6 +56,7 @@ def setup_logging(state: Dict[str, Any]) -> None:
     retention = f"{log_cfg.get('retention_days', 7)} days"
 
     logger.remove()  # Drop bootstrap handler added at top of main.py
+    logger.configure(patcher=lambda record: record.update(time=record["time"].astimezone(_IST)))
 
     # Console — INFO and above, compact one-line format
     logger.add(

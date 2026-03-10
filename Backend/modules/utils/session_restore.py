@@ -27,8 +27,12 @@ Notes:
 
 import json
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Dict, Any
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 from loguru import logger
 
@@ -109,7 +113,7 @@ def save_session_state(state: Dict[str, Any]) -> None:
 
         payload = {
             "date":         state["system"]["session_date"],
-            "saved_at":     time.strftime("%Y-%m-%d %H:%M:%S"),
+            "saved_at":     datetime.now(_IST).strftime("%Y-%m-%d %H:%M:%S"),
             "positions":    positions,
             "pnl":          pnl,
             "stats":        stats,

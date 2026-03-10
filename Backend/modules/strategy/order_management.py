@@ -179,7 +179,7 @@ def confirm_entry(
         status = get_order_status(api_cfg, headers, state["positions"]["api_state"],
                                   position["entry_details"]["order_id"])
         if status["success"]:
-            data = status.get("data", {})
+            data = status.get("data") or {}
             if data.get("status") == "complete":
                 fill_epoch = time.time()
                 position["entry_details"]["status"]          = "FILLED"
@@ -318,7 +318,7 @@ def confirm_exit(
         status = get_order_status(api_cfg, headers, state["positions"]["api_state"],
                                   position["exit_details"]["order_id"])
         if status["success"]:
-            data = status.get("data", {})
+            data = status.get("data") or {}
             if data.get("status") == "complete":
                 fill_epoch = time.time()
                 position["exit_details"]["status"]          = "FILLED"
@@ -470,7 +470,7 @@ def _create_position(
     pd["mode"]             = mode
     pd["status"]           = "ACTIVE"
     pd["category"]         = signal.get("category", "")
-    pd["direction"]        = signal.get("direction", "")
+    pd["direction"]        = signal.get("bias_data", {}).get("direction", "")
     pd["worker_id"]        = worker_id
     pd["created_at_epoch"] = now
     pd["created_at_ist"]   = epoch_to_ist(now)
@@ -520,8 +520,8 @@ def _create_position(
     adv = position["advanced_details"]
     adv["overtake_event"]   = signal.get("overtake_data", {})
     adv["option_snapshot"]  = signal.get("option_snapshot", {})
-    adv["direction_mode"]   = ""
-    adv["direction_raw"]    = signal.get("direction", "")
+    adv["direction_mode"]   = signal.get("bias_data", {}).get("mode", "")
+    adv["direction_raw"]    = signal.get("bias_data", {}).get("direction", "")
     lat = adv["latency"]
     lat["overtake_detect_epoch"] = signal.get("overtake_detect_epoch", 0.0)
     lat["overtake_detect_ist"]   = epoch_to_ist(signal.get("overtake_detect_epoch", 0.0))

@@ -106,11 +106,11 @@ def _try_bootstrap(state: dict) -> None:
         symbol   = entry_data["symbol"]
         decision = evaluate_bootstrap_entry(state, symbol, category)
 
-        with state["locks"]["strategy"]:
-            metrics = state["strategy"]["market_metrics"]["symbol_metrics"].get(symbol, {})
         change_pct = entry_data.get("change_pct", 0.0)
+        dir_mode   = state["config"]["strategy"]["direction_prediction"].get("mode", "basic")
         bias_data  = {
-            "direction": metrics.get("bias", ""),
+            "direction": decision.direction,
+            "mode":      dir_mode,
             "change_pct": change_pct,
             "strength":   abs(change_pct)
         }
@@ -147,16 +147,15 @@ def _process_overtake_queue(state: dict) -> None:
         category     = overtake["category"]
         detect_epoch = overtake.get("timestamp", time.time())
 
-        with state["locks"]["strategy"]:
-            metrics = state["strategy"]["market_metrics"]["symbol_metrics"].get(symbol, {})
         change_pct = overtake.get("change_pct", 0.0)
+        decision   = evaluate_entry(state, symbol, category, overtake)
+        dir_mode   = state["config"]["strategy"]["direction_prediction"].get("mode", "basic")
         bias_data  = {
-            "direction": metrics.get("bias", ""),
+            "direction": decision.direction,
+            "mode":      dir_mode,
             "change_pct": change_pct,
             "strength":   abs(change_pct)
         }
-
-        decision = evaluate_entry(state, symbol, category, overtake)
 
         if decision.passed:
             signal = _build_signal(symbol, category, decision, overtake, detect_epoch,
