@@ -296,7 +296,7 @@ body{font-family:var(--font-main);background:var(--bg);color:var(--text);-webkit
 .tab-btn.active{color:var(--accent);border-bottom-color:var(--accent)}
 
 /* ── Tables ────────────────────────────────────────────────────── */
-.table-wrap{overflow:auto;max-height:460px}
+.table-wrap{overflow:auto;max-height:calc(100vh - 240px)}
 table{width:100%;border-collapse:collapse}
 th,td{text-align:left;padding:8px 10px;font-size:13px;border-bottom:1px solid var(--border)}
 th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em;position:sticky;top:0;background:var(--bg-card)}

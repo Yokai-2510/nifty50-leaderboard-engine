@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import type { ControlResult, PositionRecord } from "../types";
 
-/* ── Position Detail Modal (active trades only) ──────────────── */
+/* ── Position Detail Modal (active trades — tab-based) ─────── */
 function PositionDetailModal({ pos, onClose }: { pos: PositionRecord; onClose: () => void }) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -18,7 +18,9 @@ function PositionDetailModal({ pos, onClose }: { pos: PositionRecord; onClose: (
           </span>
           <button type="button" className="btn ghost sm" onClick={onClose}>✕</button>
         </div>
-        <pre className="modal-body">{JSON.stringify(pos, null, 2)}</pre>
+        <div style={{ padding: "8px 0" }}>
+          <DetailPanel pos={pos} />
+        </div>
       </div>
     </div>
   );

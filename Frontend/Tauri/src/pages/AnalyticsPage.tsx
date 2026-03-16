@@ -188,7 +188,7 @@ export function AnalyticsPage() {
           </div>
 
           {/* Single table */}
-          <div className="table-wrap" style={{ maxHeight: 600 }}>
+          <div className="table-wrap">
             <table>
               <thead>
                 <tr>
@@ -230,7 +230,7 @@ export function AnalyticsPage() {
             <h3>Overtake Events</h3>
             <span className="text-muted text-xs">{overtakes.length} events</span>
           </div>
-          <div className="table-wrap" style={{ maxHeight: 600 }}>
+          <div className="table-wrap">
             <table>
               <thead>
                 <tr>

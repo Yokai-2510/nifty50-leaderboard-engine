@@ -263,10 +263,14 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
       {/* -- Strategy Activity (full-width) -------------------------- */}
       <div className="info-card">
         <div className="info-card-header">Strategy Activity</div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 8 }}>
           <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
-            <span className="info-value" style={{ fontSize: 20 }}>{signals}</span>
-            <span className="info-label">Signals Generated</span>
+            <span className="info-value" style={{ fontSize: 20 }}>{signals + rejected}</span>
+            <span className="info-label">Total Signals</span>
+          </div>
+          <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
+            <span className={`info-value ${signals > 0 ? "text-success" : ""}`} style={{ fontSize: 20 }}>{signals}</span>
+            <span className="info-label">Accepted</span>
           </div>
           <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
             <span className={`info-value ${rejected > 0 ? "text-warning" : ""}`} style={{ fontSize: 20 }}>{rejected}</span>
@@ -274,11 +278,11 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
           </div>
           <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
             <span className="info-value" style={{ fontSize: 20 }}>{executed}</span>
-            <span className="info-label">Executed</span>
+            <span className="info-label">Trades Closed</span>
           </div>
           <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
             <span className="info-value text-accent" style={{ fontSize: 20 }}>{activeCount}</span>
-            <span className="info-label">Active Positions</span>
+            <span className="info-label">Active</span>
           </div>
         </div>
       </div>

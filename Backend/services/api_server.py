@@ -517,15 +517,20 @@ def _build_app():
             with _state_ref["locks"]["positions"]:
                 all_pos = _state_ref["positions"]["positions"]
                 for p in all_pos:
-                    if (p.get("position_details", {}).get("id") == position_id
-                            and p.get("position_details", {}).get("status") == "ACTIVE"):
-                        p["exit_details"]["trigger"] = "MANUAL"
-                        p["exit_details"]["manual_source"] = "gui_single"
-                        p["exit_details"]["manual_already_closed"] = False
-                        return {"ok": True, "message": f"Manual exit set for {position_id}"}
-            raise HTTPException(404, f"Active position not found: {position_id}")
-        except HTTPException:
-            raise
+                    if p.get("position_details", {}).get("id") == position_id:
+                        status = p.get("position_details", {}).get("status", "")
+                        if status == "ACTIVE":
+                            trigger = p.get("exit_details", {}).get("trigger")
+                            if trigger:
+                                return {"ok": True, "message": f"Exit already in progress ({trigger})"}
+                            p["exit_details"]["trigger"] = "MANUAL"
+                            p["exit_details"]["manual_source"] = "gui_single"
+                            p["exit_details"]["manual_already_closed"] = False
+                            return {"ok": True, "message": f"Manual exit set for {position_id}"}
+                        if status == "CLOSED":
+                            return {"ok": True, "message": "Position already closed"}
+                        return {"ok": False, "message": f"Position status: {status}"}
+            return {"ok": False, "message": f"Position not found: {position_id}"}
         except Exception as e:
             raise HTTPException(500, str(e))
 
