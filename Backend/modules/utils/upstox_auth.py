@@ -100,7 +100,7 @@ def _write_system_status(state: Dict[str, Any], success: bool) -> None:
         status_file = source_dir / "system_status.json"
 
         full_status = {}
-        if status_file.exists():
+        if status_file.exists() and status_file.stat().st_size > 0:
             with open(status_file, "r") as f:
                 full_status = json.load(f)
 

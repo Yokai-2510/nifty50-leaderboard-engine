@@ -84,16 +84,14 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
     return pnl < 0 ? sum + Math.abs(pnl) : sum;
   }, 0);
 
-  // Capital: determine paper vs live mode
-  const isLiveMode = status?.mode?.toLowerCase() === "live";
+  // Capital
   const startingCapital = pc?.starting_capital ?? 0;
   const currentCapital = pc?.current_capital ?? 0;
   const charges = pc?.total_charges ?? 0;
 
-  // Live mode capital from status.capital (flat keys from /status)
+  // Broker capital from Upstox API (available_margin)
   const capitalData = status?.capital as Record<string, unknown> | undefined;
-  const availableMargin = (capitalData?.available_margin as number) ?? 0;
-  const usedMargin = (capitalData?.used_margin as number) ?? 0;
+  const brokerFunds = (capitalData?.available_margin as number) ?? 0;
 
   const signals = status?.metrics?.total_signals_generated ?? 0;
   const rejected = status?.metrics?.total_signals_rejected ?? 0;
@@ -304,25 +302,11 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
 
         {/* Capital Card */}
         <div className="info-card">
-          <div className="info-card-header">
-            Capital
-            {status?.mode && <span className={`badge ${modeBadge(status.mode)}`}>{status.mode.toUpperCase()}</span>}
-          </div>
-          {isLiveMode ? (
-            <>
-              <div className="info-row"><span className="info-label">Available Margin</span><span className="info-value">{fmt(availableMargin)}</span></div>
-              <div className="info-row"><span className="info-label">Used Margin</span><span className="info-value">{fmt(usedMargin)}</span></div>
-              <div className="info-row"><span className="info-label">Paper Starting</span><span className="info-value text-muted">{startingCapital > 0 ? fmt(startingCapital) : "\u2014"}</span></div>
-              <div className="info-row"><span className="info-label">Paper Current</span><span className="info-value text-muted">{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
-            </>
-          ) : (
-            <>
-              <div className="info-row"><span className="info-label">Starting</span><span className="info-value">{startingCapital > 0 ? fmt(startingCapital) : "\u2014"}</span></div>
-              <div className="info-row"><span className="info-label">Current</span><span className={`info-value ${pnlClass(currentCapital - startingCapital)}`}>{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
-              <div className="info-row"><span className="info-label">Charges</span><span className="info-value text-warning">{charges > 0 ? fmt(charges) : "\u2014"}</span></div>
-              <div className="info-row"><span className="info-label">Broker Margin</span><span className="info-value text-muted">{availableMargin > 0 ? fmt(availableMargin) : "\u2014"}</span></div>
-            </>
-          )}
+          <div className="info-card-header">Capital</div>
+          <div className="info-row"><span className="info-label">Paper Starting</span><span className="info-value">{startingCapital > 0 ? fmt(startingCapital) : "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Paper Current</span><span className={`info-value ${pnlClass(currentCapital - startingCapital)}`}>{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Upstox Funds</span><span className="info-value">{brokerFunds > 0 ? fmt(brokerFunds) : "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Charges</span><span className="info-value text-warning">{charges > 0 ? fmt(charges) : "\u2014"}</span></div>
         </div>
 
         {/* Session Card */}

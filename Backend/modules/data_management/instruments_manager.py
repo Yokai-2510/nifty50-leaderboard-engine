@@ -292,7 +292,7 @@ def _update_system_status(state: Dict[str, Any], stocks_mapped: int, options_und
         source_dir = Path(state["config"]["paths"]["source"])
         status_file = source_dir / "system_status.json"
         
-        if status_file.exists():
+        if status_file.exists() and status_file.stat().st_size > 0:
             with open(status_file, "r") as f:
                 full_status = json.load(f)
         else:

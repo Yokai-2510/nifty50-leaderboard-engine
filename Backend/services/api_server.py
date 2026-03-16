@@ -395,7 +395,8 @@ def _build_app():
             resp = _req.get(
                 "https://api.upstox.com/v2/user/profile",
                 headers={"Authorization": f"Bearer {api_key}",
-                         "Accept":        "application/json"},
+                         "Accept":        "application/json",
+                         "Content-Type":  "application/json"},
                 timeout=5,
             )
             if resp.status_code == 200:
@@ -428,7 +429,8 @@ def _build_app():
                 auth_header = headers.get("Authorization", "")
                 resp = _req.get(
                     "https://api.upstox.com/v2/user/profile",
-                    headers={"Authorization": auth_header, "Accept": "application/json"},
+                    headers={"Authorization": auth_header, "Accept": "application/json",
+                            "Content-Type": "application/json"},
                     timeout=5,
                 )
                 # Any HTTP response = API reachable

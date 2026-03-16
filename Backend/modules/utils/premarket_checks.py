@@ -98,17 +98,23 @@ def _check_auth(state: Dict[str, Any]) -> Tuple[bool, str]:
 
 def _fetch_broker_profile(state: Dict[str, Any]) -> None:
     """Fetch Upstox user profile and store in state for dashboard display."""
+    log = logger.bind(module="PREMARKET")
     try:
         import requests
         headers = state.get("config", {}).get("headers", {})
         auth = headers.get("Authorization", "")
         if not auth:
+            log.debug("Broker profile: no auth header, skipping")
             return
         resp = requests.get(
             "https://api.upstox.com/v2/user/profile",
-            headers={"Authorization": auth, "Accept": "application/json"},
+            headers={"Authorization": auth, "Accept": "application/json",
+                     "Content-Type": "application/json"},
             timeout=5,
         )
+        if resp.status_code != 200:
+            log.warning(f"Broker profile: HTTP {resp.status_code}")
+            return
         data = resp.json().get("data", {})
         if data:
             state["system"]["broker_profile"] = {
@@ -117,8 +123,11 @@ def _fetch_broker_profile(state: Dict[str, Any]) -> None:
                 "broker": data.get("broker", "UPSTOX"),
                 "user_id": data.get("user_id", ""),
             }
-    except Exception:
-        pass  # Non-critical
+            log.info(f"Broker profile loaded: {data.get('user_name', '?')}")
+        else:
+            log.warning("Broker profile: empty data in response")
+    except Exception as e:
+        log.warning(f"Broker profile fetch failed: {e}")
 
 
 def _check_market_day(state: Dict[str, Any]) -> Tuple[bool, str, bool]:
@@ -172,7 +181,8 @@ def _check_upstox_api(state: Dict[str, Any]) -> Tuple[bool, str]:
             return False, "No auth headers"
         resp = requests.get(
             "https://api.upstox.com/v2/user/profile",
-            headers={"Authorization": auth, "Accept": "application/json"},
+            headers={"Authorization": auth, "Accept": "application/json",
+                     "Content-Type": "application/json"},
             timeout=5,
         )
         # Any HTTP response (even 4xx) means the API is reachable.
