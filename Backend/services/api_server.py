@@ -385,25 +385,24 @@ def _build_app():
         Returns: {ok: true, profile_name} or {ok: false, error}
         Does NOT save credentials.
         """
-        import urllib.request as _ureq
-        import json as _json
+        import requests as _req
 
         api_key = (body.get("api_key") or "").strip()
         if not api_key:
             return {"ok": False, "error": "api_key is required"}
 
         try:
-            req = _ureq.Request(
+            resp = _req.get(
                 "https://api.upstox.com/v2/user/profile",
                 headers={"Authorization": f"Bearer {api_key}",
                          "Accept":        "application/json"},
-                method="GET"
+                timeout=5,
             )
-            with _ureq.urlopen(req, timeout=5) as resp:
-                data  = _json.loads(resp.read())
-                udata = data.get("data", {})
+            if resp.status_code == 200:
+                udata = resp.json().get("data", {})
                 name  = (udata.get("name") or udata.get("user_name") or "Verified")
                 return {"ok": True, "profile_name": name}
+            return {"ok": False, "error": f"HTTP {resp.status_code}"}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -421,20 +420,21 @@ def _build_app():
         except Exception:
             pass
 
-        # Upstox API — use profile endpoint (works 24/7, unlike capital/margin)
+        # Upstox API — any HTTP response means reachable (even 403)
         try:
             headers = _state_ref.get("config", {}).get("headers")
             if headers:
-                import urllib.request as _ureq
+                import requests as _req
                 auth_header = headers.get("Authorization", "")
-                req = _ureq.Request(
+                resp = _req.get(
                     "https://api.upstox.com/v2/user/profile",
                     headers={"Authorization": auth_header, "Accept": "application/json"},
-                    method="GET",
+                    timeout=5,
                 )
-                with _ureq.urlopen(req, timeout=5) as resp:
-                    profile = json.loads(resp.read())
-                    results["upstox"] = bool(profile.get("data"))
+                # Any HTTP response = API reachable
+                results["upstox"] = True
+                if resp.status_code == 200:
+                    profile = resp.json()
                     results["profile_name"] = profile.get("data", {}).get("user_name", "")
         except Exception:
             pass

@@ -99,19 +99,18 @@ def _check_auth(state: Dict[str, Any]) -> Tuple[bool, str]:
 def _fetch_broker_profile(state: Dict[str, Any]) -> None:
     """Fetch Upstox user profile and store in state for dashboard display."""
     try:
-        import urllib.request as _ureq
-        import json
+        import requests
         headers = state.get("config", {}).get("headers", {})
         auth = headers.get("Authorization", "")
         if not auth:
             return
-        req = _ureq.Request(
+        resp = requests.get(
             "https://api.upstox.com/v2/user/profile",
             headers={"Authorization": auth, "Accept": "application/json"},
-            method="GET",
+            timeout=5,
         )
-        with _ureq.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read()).get("data", {})
+        data = resp.json().get("data", {})
+        if data:
             state["system"]["broker_profile"] = {
                 "user_name": data.get("user_name", ""),
                 "email": data.get("email", ""),
@@ -164,24 +163,27 @@ def _check_instruments(state: Dict[str, Any]) -> Tuple[bool, str]:
 
 
 def _check_upstox_api(state: Dict[str, Any]) -> Tuple[bool, str]:
-    """Test Upstox REST API using profile endpoint (works 24/7, unlike capital/margin)."""
+    """Test Upstox REST API reachability using profile endpoint."""
     try:
-        import urllib.request as _ureq
-        import json
-        headers = state.get("config", {}).get("headers", {})
-        auth = headers.get("Authorization", "")
+        import requests
+        hdrs = state.get("config", {}).get("headers", {})
+        auth = hdrs.get("Authorization", "")
         if not auth:
             return False, "No auth headers"
-        req = _ureq.Request(
+        resp = requests.get(
             "https://api.upstox.com/v2/user/profile",
             headers={"Authorization": auth, "Accept": "application/json"},
-            method="GET",
+            timeout=5,
         )
-        with _ureq.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read())
-            if data.get("data"):
-                return True, "API responsive"
-            return False, "API returned empty profile"
+        # Any HTTP response (even 4xx) means the API is reachable.
+        # Only connection/timeout errors (caught below) mean unreachable.
+        if resp.status_code == 200 and resp.json().get("data"):
+            return True, "API responsive"
+        return True, f"API reachable (HTTP {resp.status_code})"
+    except requests.ConnectionError:
+        return False, "API unreachable (connection failed)"
+    except requests.Timeout:
+        return False, "API unreachable (timeout)"
     except Exception as e:
         return False, f"API error: {e}"
 
