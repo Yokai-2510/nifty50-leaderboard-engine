@@ -273,9 +273,18 @@ def cleanup_position(state: dict, position: dict) -> None:
     # rollups (paper capital, win/loss, counts) include this position.
     _update_portfolio_stats(state, position)
 
-    # Queue for snapshot service to persist to disk
-    with state["locks"]["system"]:
-        state["snapshot_queues"]["positions_closed_pending"].append(position.copy())
+    # Persist position snapshot to disk immediately (crash-safe)
+    try:
+        try:
+            from snapshots.position_closed import save_position_closed_snapshot
+        except ModuleNotFoundError:
+            from modules.snapshots.position_closed import save_position_closed_snapshot
+        save_position_closed_snapshot(state, position.copy())
+    except Exception as e:
+        _log.error(f"Failed to save position snapshot immediately: {e}")
+        # Fallback: queue for snapshot service to retry
+        with state["locks"]["system"]:
+            state["snapshot_queues"]["positions_closed_pending"].append(position.copy())
 
     stats = position["position_stats"]
     _log.info(

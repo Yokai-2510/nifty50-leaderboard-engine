@@ -131,8 +131,16 @@ def _close_active_positions(state: Dict[str, Any]) -> int:
             # Outcome
             pd["outcome"] = "WIN" if pnl > 0 else ("LOSS" if pnl < 0 else "BREAKEVEN")
 
-            # Queue for snapshot
-            state["snapshot_queues"]["positions_closed_pending"].append(position.copy())
+            # Persist position snapshot to disk immediately (crash-safe)
+            try:
+                try:
+                    from snapshots.position_closed import save_position_closed_snapshot
+                except ModuleNotFoundError:
+                    from modules.snapshots.position_closed import save_position_closed_snapshot
+                save_position_closed_snapshot(state, position.copy())
+            except Exception:
+                # Fallback: queue for snapshot service to retry
+                state["snapshot_queues"]["positions_closed_pending"].append(position.copy())
 
             closed += 1
 

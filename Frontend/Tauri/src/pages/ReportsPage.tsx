@@ -152,9 +152,9 @@ export function ReportsPage() {
   return (
     <div className="page-stack">
       {/* Date selector + Download */}
-      <div className="filters" style={{ justifyContent: "flex-start" }}>
-        <label className="flex items-center gap-2">
-          <span className="text-muted text-sm">Date:</span>
+      <div className="filters" style={{ justifyContent: "flex-start", alignItems: "center" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span className="text-muted text-sm" style={{ whiteSpace: "nowrap" }}>Date:</span>
           {loadingDates ? (
             <span className="text-muted text-sm">Loading...</span>
           ) : dates.length > 0 ? (
@@ -169,7 +169,7 @@ export function ReportsPage() {
               style={{ width: 180 }}
             />
           )}
-        </label>
+        </div>
         {downloadUrl && (
           <a
             href={downloadUrl}

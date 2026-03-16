@@ -721,49 +721,85 @@ def _build_app():
         )
         return {"dates": dates}
 
+    def _strategy_dirs(date: str):
+        """Yield all strategy dirs for a date: data/{date}/strategies/*/"""
+        strats = ROOT / "data" / date / "strategies"
+        if strats.exists():
+            for d in sorted(strats.iterdir()):
+                if d.is_dir():
+                    yield d
+
     @app.get("/reports/{date}/positions")
     def report_positions(date: str):
-        """Return closed position snapshots for a given date."""
-        positions_dir = ROOT / "data" / date / "positions"
-        if not positions_dir.exists():
-            return {"positions": []}
+        """Return closed position snapshots for a given date (flattened for frontend)."""
         positions = []
-        for fp in sorted(positions_dir.glob("*.json")):
-            try:
-                positions.append(json.loads(fp.read_text(encoding="utf-8")))
-            except Exception:
+        for strat_dir in _strategy_dirs(date):
+            positions_dir = strat_dir / "orders" / "positions"
+            if not positions_dir.exists():
                 continue
+            for fp in sorted(positions_dir.glob("*.json")):
+                try:
+                    raw = json.loads(fp.read_text(encoding="utf-8"))
+                    pos = raw.get("position_data", raw)
+                    inst = pos.get("instrument_details", {})
+                    ent  = pos.get("entry_details", {})
+                    ext  = pos.get("exit_details", {})
+                    stat = pos.get("position_stats", {})
+                    pd   = pos.get("position_details", {})
+                    positions.append({
+                        "position_id":  pd.get("id", ""),
+                        "symbol":       inst.get("symbol", ""),
+                        "option_type":  inst.get("option_type", ""),
+                        "strike":       inst.get("strike", 0),
+                        "entry_price":  ent.get("filled_price", 0),
+                        "exit_price":   ext.get("filled_price", 0),
+                        "pnl":          stat.get("final_pnl", 0),
+                        "pnl_pct":      stat.get("final_pnl_pct", 0),
+                        "trigger":      ext.get("trigger", ""),
+                        "hold_time":    f"{stat.get('holding_time_seconds', 0):.0f}s",
+                        "mode":         pd.get("mode", ""),
+                        "outcome":      pd.get("outcome", ""),
+                        "direction":    pd.get("direction", ""),
+                        "category":     pd.get("category", ""),
+                        "quantity":     inst.get("quantity", 0),
+                        "entry_time":   ent.get("fill_time_ist", ""),
+                        "exit_time":    ext.get("fill_time_ist", ""),
+                    })
+                except Exception:
+                    continue
         return {"positions": positions}
 
     @app.get("/reports/{date}/trades")
     def report_trades(date: str):
         """Return trade/signal CSVs for a given date."""
         import csv as _csv
-        data_dir = ROOT / "data" / date
         trades = []
-        for csv_name in ("signals.csv", "trades.csv"):
-            csv_path = data_dir / csv_name
-            if csv_path.exists():
-                try:
-                    with open(csv_path, "r", encoding="utf-8") as f:
-                        trades.extend(list(_csv.DictReader(f)))
-                except Exception:
-                    continue
+        for strat_dir in _strategy_dirs(date):
+            for csv_name in ("orders/positions_summary.csv", "snapshots/signals_summary.csv"):
+                csv_path = strat_dir / csv_name
+                if csv_path.exists():
+                    try:
+                        with open(csv_path, "r", encoding="utf-8") as f:
+                            trades.extend(list(_csv.DictReader(f)))
+                    except Exception:
+                        continue
         return {"trades": trades}
 
     @app.get("/reports/{date}/signals")
     def report_signals(date: str):
         """Return signal log for a given date."""
         import csv as _csv
-        csv_path = ROOT / "data" / date / "signals.csv"
-        if not csv_path.exists():
-            return {"signals": []}
-        try:
-            with open(csv_path, "r", encoding="utf-8") as f:
-                signals = list(_csv.DictReader(f))
-            return {"signals": signals}
-        except Exception as e:
-            raise HTTPException(500, str(e))
+        signals = []
+        for strat_dir in _strategy_dirs(date):
+            csv_path = strat_dir / "snapshots" / "signals_summary.csv"
+            if not csv_path.exists():
+                continue
+            try:
+                with open(csv_path, "r", encoding="utf-8") as f:
+                    signals.extend(list(_csv.DictReader(f)))
+            except Exception:
+                continue
+        return {"signals": signals}
 
     @app.get("/reports/{date}/download")
     def report_download(date: str):
