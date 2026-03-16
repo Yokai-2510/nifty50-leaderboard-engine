@@ -148,18 +148,47 @@ def _check_upstox_api(state: Dict[str, Any]) -> Tuple[bool, str]:
 
 
 def _check_trial_websocket(state: Dict[str, Any]) -> Tuple[bool, str]:
+    """Quick WS connectivity test using upstox_client.MarketDataStreamerV3 (Nifty 50 only)."""
+    import threading
+    try:
+        import upstox_client
+    except ImportError:
+        return True, "upstox_client not installed (skipped)"
+
     try:
         headers = state.get("config", {}).get("headers", {})
         if not headers.get("Authorization"):
             return False, "No auth token"
         auth_token = headers["Authorization"].replace("Bearer ", "")
-        url = f"wss://api.upstox.com/v2/feed/market-data-feed/authorize?token={auth_token}"
-        import websocket
-        ws = websocket.create_connection(url, timeout=10)
-        ws.recv()
-        ws.close()
-        return True, "WS connected OK"
-    except ImportError:
-        return True, "websocket-client not installed (skipped)"
+
+        config              = upstox_client.Configuration()
+        config.access_token = auth_token
+        api_client          = upstox_client.ApiClient(config)
+
+        result  = {"connected": False, "error": None}
+        barrier = threading.Event()
+
+        streamer = upstox_client.MarketDataStreamerV3(api_client, instrumentKeys=[], mode="full")
+
+        def on_open():
+            streamer.subscribe(["NSE_INDEX|Nifty 50"], "full")
+            result["connected"] = True
+            barrier.set()
+
+        def on_error(err):
+            result["error"] = str(err)
+            barrier.set()
+
+        streamer.on("open",  on_open)
+        streamer.on("error", on_error)
+        streamer.connect()
+
+        barrier.wait(timeout=10)
+        streamer.disconnect()
+
+        if result["connected"]:
+            return True, "WS connected OK"
+        return False, f"WS error: {result['error'] or 'timeout'}"
+
     except Exception as e:
         return False, f"WS error: {e}"
