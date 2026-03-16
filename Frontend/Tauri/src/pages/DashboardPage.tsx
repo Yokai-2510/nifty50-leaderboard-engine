@@ -1,7 +1,6 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import type { BackendStatus, ControlResult, PositionRecord } from "../types";
 import { useRuntimeActions } from "../state/RuntimeContext";
-import { useAppConfig } from "../state/AppConfigContext";
 
 interface DashboardPageProps {
   status: BackendStatus | null;
@@ -45,10 +44,23 @@ function modeBadge(mode: string | undefined): string {
 
 export function DashboardPage({ status, activePositions, closedPositions, onControl, onKillSwitch }: DashboardPageProps) {
   const actions = useRuntimeActions();
-  const { config } = useAppConfig();
 
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [showKillConfirm, setShowKillConfirm] = useState(false);
+  const [disconnectWarning, setDisconnectWarning] = useState(false);
+  const wasConnectedRef = useRef(false);
+
+  // Backend disconnection warning
+  const isConnected = status !== null;
+  useEffect(() => {
+    if (isConnected) {
+      wasConnectedRef.current = true;
+      setDisconnectWarning(false);
+    } else if (wasConnectedRef.current) {
+      setDisconnectWarning(true);
+    }
+  }, [isConnected]);
 
   /* -- Derived -------------------------------------------------- */
   const isRunning = status?.trading_active ?? false;
@@ -74,20 +86,14 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
 
   // Capital: determine paper vs live mode
   const isLiveMode = status?.mode?.toLowerCase() === "live";
-  const stratCache = config.cache.strategyConfig as Record<string, unknown> | null;
-  const paperCache = (stratCache?.paper_trading ?? {}) as Record<string, unknown>;
-  const configuredCapital = (paperCache?.starting_capital as number | undefined) ?? 0;
-  const startingCapital = pc?.starting_capital ?? configuredCapital;
-  const currentCapital = pc?.current_capital ?? startingCapital;
+  const startingCapital = pc?.starting_capital ?? 0;
+  const currentCapital = pc?.current_capital ?? 0;
   const charges = pc?.total_charges ?? 0;
 
-  // Live mode capital from status.capital.equity
+  // Live mode capital from status.capital (flat keys from /status)
   const capitalData = status?.capital as Record<string, unknown> | undefined;
-  const equityData = (capitalData?.equity ?? {}) as Record<string, unknown>;
-  const availableMargin = (equityData?.available_margin as number) ?? 0;
-  const usedMargin = (equityData?.used_margin as number) ?? 0;
-  const spanMargin = (equityData?.span_margin as number) ?? 0;
-  const exposureMargin = (equityData?.exposure_margin as number) ?? 0;
+  const availableMargin = (capitalData?.available_margin as number) ?? 0;
+  const usedMargin = (capitalData?.used_margin as number) ?? 0;
 
   const signals = status?.metrics?.total_signals_generated ?? 0;
   const rejected = status?.metrics?.total_signals_rejected ?? 0;
@@ -130,6 +136,7 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
   }
 
   async function handleKillSwitch() {
+    setShowKillConfirm(false);
     setBusy("killSwitch");
     setToast(null);
     try {
@@ -214,7 +221,7 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
           className="btn sm"
           disabled={busy !== null}
           title="Halt all trading for the rest of the day"
-          onClick={() => void handleKillSwitch()}
+          onClick={() => setShowKillConfirm(true)}
           style={{
             backgroundColor: "var(--danger)",
             color: "#fff",
@@ -228,6 +235,48 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
           {busy === "killSwitch" ? "..." : "Kill Switch"}
         </button>
       </div>
+
+      {/* Kill Switch Confirmation Modal */}
+      {showKillConfirm && (
+        <div className="modal-backdrop" onClick={() => setShowKillConfirm(false)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 400, textAlign: "center" }}>
+            <div style={{ padding: "24px 20px" }}>
+              <div style={{ fontSize: 36, marginBottom: 12 }}>&#9888;</div>
+              <h3 style={{ marginBottom: 8 }}>Activate Kill Switch?</h3>
+              <p className="text-muted" style={{ fontSize: 13, marginBottom: 20 }}>
+                This will immediately exit all open positions and halt trading for the rest of the day. This action cannot be undone.
+              </p>
+              <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
+                <button type="button" className="btn ghost" onClick={() => setShowKillConfirm(false)}>Cancel</button>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => void handleKillSwitch()}
+                  style={{ backgroundColor: "var(--danger)", color: "#fff", fontWeight: 700, border: "2px solid var(--danger)" }}
+                >
+                  Confirm Kill Switch
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Backend Disconnected Warning */}
+      {disconnectWarning && (
+        <div style={{
+          position: "fixed", bottom: 20, left: "50%", transform: "translateX(-50%)",
+          background: "var(--danger)", color: "#fff", padding: "12px 24px", borderRadius: 8,
+          fontWeight: 600, fontSize: 13, zIndex: 9999, boxShadow: "0 4px 20px rgba(0,0,0,0.4)",
+          display: "flex", alignItems: "center", gap: 12,
+        }}>
+          Backend connection lost. Check server status.
+          <button type="button" className="btn ghost sm" onClick={() => setDisconnectWarning(false)}
+            style={{ color: "#fff", border: "1px solid rgba(255,255,255,0.4)", padding: "4px 10px", fontSize: 11 }}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* -- 4 Info Cards -------------------------------------------- */}
       <section style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12 }}>
@@ -263,15 +312,15 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
             <>
               <div className="info-row"><span className="info-label">Available Margin</span><span className="info-value">{fmt(availableMargin)}</span></div>
               <div className="info-row"><span className="info-label">Used Margin</span><span className="info-value">{fmt(usedMargin)}</span></div>
-              <div className="info-row"><span className="info-label">Span Margin</span><span className="info-value">{fmt(spanMargin)}</span></div>
-              <div className="info-row"><span className="info-label">Exposure Margin</span><span className="info-value">{fmt(exposureMargin)}</span></div>
+              <div className="info-row"><span className="info-label">Paper Starting</span><span className="info-value text-muted">{startingCapital > 0 ? fmt(startingCapital) : "\u2014"}</span></div>
+              <div className="info-row"><span className="info-label">Paper Current</span><span className="info-value text-muted">{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
             </>
           ) : (
             <>
               <div className="info-row"><span className="info-label">Starting</span><span className="info-value">{startingCapital > 0 ? fmt(startingCapital) : "\u2014"}</span></div>
-              <div className="info-row"><span className="info-label">Current</span><span className="info-value">{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
-              <div className="info-row"><span className="info-label">Available</span><span className="info-value">{currentCapital > 0 ? fmt(currentCapital - (usedMargin || 0)) : "\u2014"}</span></div>
+              <div className="info-row"><span className="info-label">Current</span><span className={`info-value ${pnlClass(currentCapital - startingCapital)}`}>{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
               <div className="info-row"><span className="info-label">Charges</span><span className="info-value text-warning">{charges > 0 ? fmt(charges) : "\u2014"}</span></div>
+              <div className="info-row"><span className="info-label">Broker Margin</span><span className="info-value text-muted">{availableMargin > 0 ? fmt(availableMargin) : "\u2014"}</span></div>
             </>
           )}
         </div>
@@ -295,32 +344,28 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
         </div>
       </section>
 
-      {/* -- Strategy Activity (full-width) -------------------------- */}
-      <div className="info-card">
-        <div className="info-card-header">Strategy Activity</div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 8 }}>
-          <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
-            <span className="info-value" style={{ fontSize: 20 }}>{signals + rejected}</span>
-            <span className="info-label">Total Signals</span>
-          </div>
-          <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
-            <span className={`info-value ${signals > 0 ? "text-success" : ""}`} style={{ fontSize: 20 }}>{signals}</span>
-            <span className="info-label">Accepted</span>
-          </div>
-          <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
-            <span className={`info-value ${rejected > 0 ? "text-warning" : ""}`} style={{ fontSize: 20 }}>{rejected}</span>
-            <span className="info-label">Rejected</span>
-          </div>
-          <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
-            <span className="info-value" style={{ fontSize: 20 }}>{executed}</span>
-            <span className="info-label">Trades Closed</span>
-          </div>
-          <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
-            <span className="info-value text-accent" style={{ fontSize: 20 }}>{activeCount}</span>
-            <span className="info-label">Active</span>
-          </div>
+      {/* -- Bottom: Account + Strategy Activity (2 horizontal cards) -- */}
+      <section style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+
+        {/* Account Info */}
+        <div className="info-card">
+          <div className="info-card-header">Account</div>
+          <div className="info-row"><span className="info-label">Broker</span><span className="info-value">Upstox</span></div>
+          <div className="info-row"><span className="info-label">Account</span><span className="info-value">{status?.broker_name || "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Email</span><span className="info-value text-muted" style={{ fontSize: 12 }}>{status?.broker_email || "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Mode</span><span className="info-value"><span className={`badge ${modeBadge(status?.mode)}`}>{(status?.mode ?? "paper").toUpperCase()}</span></span></div>
         </div>
-      </div>
+
+        {/* Strategy Activity */}
+        <div className="info-card">
+          <div className="info-card-header">Strategy Activity</div>
+          <div className="info-row"><span className="info-label">Total Signals</span><span className="info-value">{signals + rejected}</span></div>
+          <div className="info-row"><span className="info-label">Accepted</span><span className={`info-value ${signals > 0 ? "text-success" : ""}`}>{signals}</span></div>
+          <div className="info-row"><span className="info-label">Rejected</span><span className={`info-value ${rejected > 0 ? "text-warning" : ""}`}>{rejected}</span></div>
+          <div className="info-row"><span className="info-label">Trades Closed</span><span className="info-value">{executed}</span></div>
+        </div>
+
+      </section>
 
     </div>
   );

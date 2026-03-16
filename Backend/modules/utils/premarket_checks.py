@@ -89,9 +89,37 @@ def _check_auth(state: Dict[str, Any]) -> Tuple[bool, str]:
     try:
         from utils.upstox_auth import authenticate_upstox
         ok = authenticate_upstox(state)
+        if ok:
+            _fetch_broker_profile(state)
         return (True, "Authenticated") if ok else (False, "Authentication failed")
     except Exception as e:
         return False, f"Auth error: {e}"
+
+
+def _fetch_broker_profile(state: Dict[str, Any]) -> None:
+    """Fetch Upstox user profile and store in state for dashboard display."""
+    try:
+        import urllib.request as _ureq
+        import json
+        headers = state.get("config", {}).get("headers", {})
+        auth = headers.get("Authorization", "")
+        if not auth:
+            return
+        req = _ureq.Request(
+            "https://api.upstox.com/v2/user/profile",
+            headers={"Authorization": auth, "Accept": "application/json"},
+            method="GET",
+        )
+        with _ureq.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read()).get("data", {})
+            state["system"]["broker_profile"] = {
+                "user_name": data.get("user_name", ""),
+                "email": data.get("email", ""),
+                "broker": data.get("broker", "UPSTOX"),
+                "user_id": data.get("user_id", ""),
+            }
+    except Exception:
+        pass  # Non-critical
 
 
 def _check_market_day(state: Dict[str, Any]) -> Tuple[bool, str, bool]:

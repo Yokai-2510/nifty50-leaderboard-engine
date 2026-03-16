@@ -213,6 +213,8 @@ def _build_app():
             "preflight_result":     _summarize_preflight(system.get("preflight_result")),
             "auto_continue_daily":  state.get("config", {}).get("daily_scheduler", {}).get("auto_continue_daily", False),
             "positions_version":    state.get("positions", {}).get("version", 0),
+            "broker_name":          state.get("system", {}).get("broker_profile", {}).get("user_name", ""),
+            "broker_email":         state.get("system", {}).get("broker_profile", {}).get("email", ""),
             "last_updated":         datetime.now().isoformat(),
         }
 
@@ -419,13 +421,21 @@ def _build_app():
         except Exception:
             pass
 
-        # Upstox API
+        # Upstox API — use profile endpoint (works 24/7, unlike capital/margin)
         try:
             headers = _state_ref.get("config", {}).get("headers")
             if headers:
-                from brokers.upstox.capital import get_capital
-                cap = get_capital(headers, timeout=5)
-                results["upstox"] = cap is not None
+                import urllib.request as _ureq
+                auth_header = headers.get("Authorization", "")
+                req = _ureq.Request(
+                    "https://api.upstox.com/v2/user/profile",
+                    headers={"Authorization": auth_header, "Accept": "application/json"},
+                    method="GET",
+                )
+                with _ureq.urlopen(req, timeout=5) as resp:
+                    profile = json.loads(resp.read())
+                    results["upstox"] = bool(profile.get("data"))
+                    results["profile_name"] = profile.get("data", {}).get("user_name", "")
         except Exception:
             pass
 
