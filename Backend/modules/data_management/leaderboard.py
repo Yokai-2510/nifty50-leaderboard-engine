@@ -39,7 +39,9 @@ def rank_stocks(state: dict) -> None:
         try:
             state["system"]["heartbeats"]["leaderboard"] = time.time()
 
-            if not state["system"].get("trading_active", True) or not is_market_active(state):
+            # Leaderboard is a data service — runs whenever market is active,
+            # regardless of trading_active (pause only stops new entries).
+            if not is_market_active(state):
                 time.sleep(max(update_interval, 0.25))
                 continue
             update_leaderboard(state)

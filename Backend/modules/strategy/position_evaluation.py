@@ -62,7 +62,9 @@ def evaluate_position(state: dict, worker_id: int) -> None:
             if signal is None:
                 continue
 
+            # Reject new entries when paused or outside market hours
             if not state["system"].get("trading_active", True) or not is_market_active(state):
+                _log.debug(f"WORKER-{worker_id} Signal dropped (paused/market closed): {signal.get('symbol', '?')}")
                 continue
 
             if _is_position_active(state, signal["symbol"]):
@@ -262,6 +264,10 @@ def cleanup_position(state: dict, position: dict) -> None:
     position["position_details"]["status"]       = "CLOSED"
     position["position_details"]["closed_at_epoch"] = now
     position["position_details"]["closed_at_ist"]   = epoch_to_ist(now)
+
+    # Bump version counter so frontend knows to refetch
+    with state["locks"]["positions"]:
+        state["positions"]["version"] = state["positions"].get("version", 0) + 1
 
     # Update aggregates only after status transition so closed-position
     # rollups (paper capital, win/loss, counts) include this position.

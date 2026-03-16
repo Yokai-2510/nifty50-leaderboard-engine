@@ -18,7 +18,7 @@ A complete reference for setting up, deploying, and maintaining the Rank Momentu
 10. [IDE Setup](#10-ide-setup)
 11. [Common Dev Commands](#11-common-dev-commands)
 12. [Disk Management](#12-disk-management)
-13. [Testing WebSocket Connectivity](#13-testing-websocket-connectivity)
+13. [Periodic Maintenance](#13-periodic-maintenance)
 14. [Troubleshooting](#14-troubleshooting)
 
 ---
@@ -265,6 +265,7 @@ WorkingDirectory=/home/ubuntu/trade_backend
 ExecStart=/home/ubuntu/trade_backend/Backend/.venv/bin/python /home/ubuntu/trade_backend/Backend/trading_automation_service.py
 Restart=always
 RestartSec=5
+TimeoutStopSec=30
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=rankmomentum
@@ -425,20 +426,24 @@ sudo journalctl -u rankmomentum | grep -i "error\|fail\|exception"
 sudo journalctl -u rankmomentum | grep -i "instrument\|websocket\|auth"
 ```
 
-### Deploy an Update
+### Deploy an Update (One-Liner)
 
-On your **local machine**:
+On your **local machine** — push changes:
 
 ```bash
 git add -A && git commit -m "your message" && git push
 ```
 
-On **EC2**:
+On **EC2** — pull and restart (one-liner):
 
 ```bash
-cd ~/trade_backend
-git pull
-sudo systemctl restart rankmomentum
+cd ~/trade_backend && git pull && sudo systemctl restart rankmomentum
+```
+
+Or combine into a single SSH command from your local machine:
+
+```bash
+ssh rankmomentum 'cd ~/trade_backend && git pull && sudo systemctl restart rankmomentum'
 ```
 
 ### API Health Check
@@ -566,6 +571,44 @@ Expected output: `CONNECTED` followed by `Done`. Any error message indicates an 
 
 ---
 
+## 13. Periodic Maintenance
+
+A maintenance script is provided at `scripts/maintenance.sh` that cleans up old data, logs, and journal entries.
+
+### Manual Run
+
+```bash
+# Preview what would be deleted (safe — no changes)
+bash scripts/maintenance.sh --dry-run
+
+# Run cleanup (default: keep 7 days)
+bash scripts/maintenance.sh
+
+# Keep only 3 days of data
+bash scripts/maintenance.sh --keep 3
+```
+
+### Automated via Cron
+
+Set up a daily cron job on EC2 to run at 01:00 IST:
+
+```bash
+crontab -e
+# Add this line:
+0 1 * * * /home/ubuntu/trade_backend/scripts/maintenance.sh --keep 7 >> /tmp/maintenance.log 2>&1
+```
+
+### What It Cleans
+
+| Item | Location | Action |
+|------|----------|--------|
+| Date-based data dirs | `Backend/data/YYYY-MM-DD/` | Delete dirs older than N days |
+| Application logs | `Backend/logs/*.log` | Delete files older than N days |
+| System journal | journald | Vacuum entries older than N days |
+| Session state backups | `Backend/session_state.json.bak*` | Delete all backups |
+
+---
+
 ## 14. Troubleshooting
 
 ### Service Won't Start
@@ -684,10 +727,12 @@ If using the production entry point, it handles path injection automatically.
 | SSH to EC2 | `ssh rankmomentum` |
 | View live logs | `sudo journalctl -fu rankmomentum` |
 | Restart service | `sudo systemctl restart rankmomentum` |
+| Remote deploy (one-liner) | `ssh rankmomentum 'cd ~/trade_backend && git pull && sudo systemctl restart rankmomentum'` |
 | Check disk | `df -h /` |
+| Run maintenance | `bash scripts/maintenance.sh` |
+| Maintenance dry run | `bash scripts/maintenance.sh --dry-run` |
 | Emergency: clear syslog | `sudo truncate -s 0 /var/log/syslog` |
 | Emergency: compact journal | `sudo journalctl --vacuum-size=50M` |
-| Deploy update | `git pull && sudo systemctl restart rankmomentum` |
 | Fix corrupted master.json | `rm -f data/cache/master.json* && restart` |
 | Fix corrupted system_status | `echo '{}' > system_status.json && restart` |
 | Test backend health | `curl http://localhost:8080/health` |

@@ -93,6 +93,28 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
   const rejected = status?.metrics?.total_signals_rejected ?? 0;
   const executed = status?.metrics?.total_trades_executed ?? closedCount;
 
+  // Fix 7: Determine if market is in a tradeable state for pause/resume
+  const marketStatus = (status?.market_status ?? "").toLowerCase();
+  const isMarketLive = marketStatus === "open" || marketStatus === "market_open" || marketStatus.includes("pre");
+  const pauseDisabled = !isMarketLive || busy !== null;
+
+  // Fix 6: Auto-continue state
+  const autoContinue = status?.auto_continue_daily ?? true;
+
+  async function toggleAutoContinue() {
+    setBusy("autoContinue");
+    setToast(null);
+    try {
+      const response = await actions.setAutoContinue(!autoContinue);
+      const ok = response.ok ?? false;
+      setToast({ message: ok ? `Auto-trade ${!autoContinue ? "enabled" : "disabled"}` : "Failed to toggle", ok });
+    } catch {
+      setToast({ message: "Request failed", ok: false });
+    }
+    setBusy(null);
+    setTimeout(() => setToast(null), 4000);
+  }
+
   async function trigger(action: "start" | "stop" | "exitAll") {
     setBusy(action);
     setToast(null);
@@ -152,14 +174,27 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
           {status?.session_date && <span className="text-muted text-sm" style={{ marginLeft: 8 }}>{status.session_date}</span>}
         </div>
 
-        {/* Resume / Pause Toggle */}
+        {/* Resume / Pause Toggle — greyed out outside market hours */}
         <button
           type="button"
           className={`toggle-btn ${isRunning ? "active" : "paused"}`}
-          disabled={busy !== null}
+          disabled={pauseDisabled}
           onClick={() => void trigger(isRunning ? "stop" : "start")}
+          title={!isMarketLive ? "Only available during market hours" : ""}
         >
           {busy === "start" || busy === "stop" ? "..." : isRunning ? "Pause Trading" : "Resume Trading"}
+        </button>
+
+        {/* Auto-Trade Toggle (next day) */}
+        <button
+          type="button"
+          className={`btn sm ${autoContinue ? "primary" : "ghost"}`}
+          disabled={busy !== null}
+          onClick={() => void toggleAutoContinue()}
+          title={autoContinue ? "Auto-trade is ON — will trade next day" : "Auto-trade is OFF — will NOT trade next day"}
+          style={{ fontWeight: 600, fontSize: 11, letterSpacing: "0.3px" }}
+        >
+          {busy === "autoContinue" ? "..." : autoContinue ? "Auto-Trade: ON" : "Auto-Trade: OFF"}
         </button>
 
         {/* Exit All Positions */}

@@ -106,12 +106,23 @@ function getServiceState(
 
   // Trading Engine — special handling
   if (svc.group === "execution") {
-    if (!alive) return { status: "offline", label: "Offline", color: "var(--muted)" };
+    if (!alive) {
+      const ep = hb[svc.heartbeatKey];
+      if (ep === undefined || ep === null || ep === 0) {
+        return { status: "standby", label: "Idle", color: "var(--warning)" };
+      }
+      return { status: "offline", label: "Offline", color: "var(--muted)" };
+    }
     if (!tradingActive) return { status: "standby", label: "Standby", color: "var(--warning)" };
     return { status: "running", label: "Active", color: "var(--success)" };
   }
 
   if (alive) return { status: "running", label: "Running", color: "var(--success)" };
+
+  // Distinguish "never started" (heartbeat=0 or undefined) from "was running, now stopped"
+  if (epoch === undefined || epoch === null || epoch === 0) {
+    return { status: "standby", label: "Idle", color: "var(--warning)" };
+  }
   return { status: "offline", label: "Offline", color: "var(--muted)" };
 }
 

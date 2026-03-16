@@ -43,6 +43,7 @@ export interface RuntimeActions {
   getReportTrades: (date: string) => Promise<Record<string, unknown>[]>;
   getReportSignals: (date: string) => Promise<Record<string, unknown>[]>;
   getReportDownloadUrl: (date: string) => string;
+  setAutoContinue: (enabled: boolean) => Promise<ControlResult>;
 }
 
 /* ──────────────────────────────────────────────────────────────
@@ -117,6 +118,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   const statusFpRef = useRef("");
   const activeFpRef = useRef("");
   const closedFpRef = useRef("");
+  const positionsVersionRef = useRef<number>(-1);
   const client = useMemo(
     () => new ApiClient(() => config.backend.baseUrl, 7000),
     [config.backend.baseUrl],
@@ -150,8 +152,17 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     }
   }, [client]);
 
-  const refreshPositions = useCallback(async () => {
+  const refreshPositions = useCallback(async (force?: boolean) => {
     if (positionsInFlightRef.current) return;
+
+    // Skip fetch if backend version hasn't changed (version-based polling)
+    if (!force) {
+      const currentVersion = state.status?.positions_version;
+      if (currentVersion !== undefined && currentVersion === positionsVersionRef.current) {
+        return; // No position mutations since last fetch
+      }
+    }
+
     positionsInFlightRef.current = true;
     try {
       const [active, closed] = await Promise.all([
@@ -162,6 +173,10 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
       const nextClosed = closed?.positions ?? [];
       const activeFp = positionsFingerprint(nextActive);
       const closedFp = positionsFingerprint(nextClosed);
+
+      // Update the version ref from latest status
+      const ver = state.status?.positions_version;
+      if (ver !== undefined) positionsVersionRef.current = ver;
 
       setState((prev) => ({
         ...prev,
@@ -180,10 +195,10 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     } finally {
       positionsInFlightRef.current = false;
     }
-  }, [client]);
+  }, [client, state.status?.positions_version]);
 
   const refreshNow = useCallback(async () => {
-    await Promise.all([refreshStatus(), refreshPositions()]);
+    await Promise.all([refreshStatus(), refreshPositions(true)]);
   }, [refreshPositions, refreshStatus]);
 
   /* ── Status polling loop ────────────────────────────────────── */
@@ -413,6 +428,16 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     return client.getReportDownloadUrl(date);
   }, [client]);
 
+  const setAutoContinue = useCallback(async (enabled: boolean): Promise<ControlResult> => {
+    try {
+      const response = await client.setAutoContinue(enabled);
+      await refreshStatus();
+      return response ?? { ok: false, message: "No response" };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }, [client, refreshStatus]);
+
   /* ── Stable actions ref (never changes identity) ────────────── */
   const actionsRef = useRef<RuntimeActions>(null!);
   actionsRef.current = {
@@ -420,7 +445,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     exitPosition, loadConfigFile, saveConfigFile, patchConfigLive,
     loadLogFiles, loadLogContent, getMarketData,
     getSnapshotData, getOvertakeLogs, getReportDates,
-    getReportPositions, getReportTrades, getReportSignals, getReportDownloadUrl,
+    getReportPositions, getReportTrades, getReportSignals, getReportDownloadUrl, setAutoContinue,
   };
 
   const stableActions = useMemo<RuntimeActions>(() => ({
@@ -443,6 +468,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getReportTrades: (d) => actionsRef.current.getReportTrades(d),
     getReportSignals: (d) => actionsRef.current.getReportSignals(d),
     getReportDownloadUrl: (d) => actionsRef.current.getReportDownloadUrl(d),
+    setAutoContinue: (e) => actionsRef.current.setAutoContinue(e),
   }), []);
 
   return (

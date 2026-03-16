@@ -196,6 +196,10 @@ def initialize_state() -> Dict[str, Any]:
             # Filter by position_details.status: "ACTIVE" | "CLOSED" | "FAILED"
             "positions": [],
 
+            # Monotonic counter — incremented on every position mutation (add, status change, PnL update).
+            # Frontend compares this to skip unnecessary full-list fetches.
+            "version": 0,
+
             "pnl": {
                 "realized":   0.0,
                 "unrealized": 0.0,

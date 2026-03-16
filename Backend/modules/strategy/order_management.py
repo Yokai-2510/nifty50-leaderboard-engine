@@ -608,6 +608,7 @@ def _add_to_positions(state: dict, position: dict) -> None:
     # Appends position to unified list and updates entry attempt counter.
     with state["locks"]["positions"]:
         state["positions"]["positions"].append(position)
+        state["positions"]["version"] = state["positions"].get("version", 0) + 1
         state["positions"]["stats"]["total_entries_attempted"] += 1
         if position["position_details"]["status"] == "ACTIVE":
             state["positions"]["stats"]["total_entries_confirmed"] += 1

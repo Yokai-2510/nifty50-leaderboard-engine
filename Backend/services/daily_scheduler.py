@@ -59,6 +59,7 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
 
     _active = True          # scheduler-level loop flag (not session-level)
     _first_run = True       # run Phase 1 immediately on first startup (for testing)
+    _late_start = False     # True if fresh start after market open — skip Phase 2
     _last_idle_log = 0.0    # throttle IDLE status messages
 
     while _active:
@@ -76,8 +77,16 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
             now_t = now.time()
 
             if _first_run:
-                # First startup: run Phase 1 immediately regardless of time
+                # First startup: run Phase 1 immediately regardless of time.
+                # If market is already past 09:15, flag as late start — Phase 2 will be skipped.
                 _first_run = False
+                market_open_time = _parse_time(
+                    state.get("config", {}).get("timing", {}).get("market_open_time", "09:15:00")
+                )
+                if now_t > market_open_time:
+                    _late_start = True
+                    log.warning(f"Late fresh start ({now.strftime('%H:%M:%S')} > {market_open_time}) "
+                                "-- Phase 1 will run but trading skipped for today")
                 _set_phase(state, "PHASE_1")
                 log.info("First startup -- running Phase 1 checks immediately")
 
@@ -116,7 +125,18 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
 
         # ── PHASE 1 DONE ──────────────────────────────────────────────────
         elif phase == "PHASE_1_DONE":
-            if now.time() >= trading_start:
+            if _late_start:
+                # Fresh start after market open — skip trading, wait for next day
+                log.warning("Skipping Phase 2 — fresh start after market open. "
+                            "Pre-settlement data unavailable. Waiting for next trading day.")
+                _late_start = False
+                if not ds_cfg.get("auto_continue_daily", True):
+                    _set_phase(state, "STOPPED")
+                    _active = False
+                    break
+                _reset_for_next_day(state)
+                _wait_until_next_day(state, run_loop_state, log)
+            elif now.time() >= trading_start:
                 _set_phase(state, "PHASE_2")
                 log.info(f"Phase 2 triggered at {now.strftime('%H:%M:%S')}")
 

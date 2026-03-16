@@ -50,6 +50,7 @@ export interface BackendStatus {
     passed: boolean;
     checks: { name: string; ok: boolean; detail: string }[];
   } | null;
+  positions_version?: number;
   last_updated?: string;
 }
 

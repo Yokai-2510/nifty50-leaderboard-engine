@@ -212,6 +212,7 @@ def _build_app():
             "scheduler_phase":      system.get("scheduler_phase", "N/A"),
             "preflight_result":     _summarize_preflight(system.get("preflight_result")),
             "auto_continue_daily":  state.get("config", {}).get("daily_scheduler", {}).get("auto_continue_daily", False),
+            "positions_version":    state.get("positions", {}).get("version", 0),
             "last_updated":         datetime.now().isoformat(),
         }
 

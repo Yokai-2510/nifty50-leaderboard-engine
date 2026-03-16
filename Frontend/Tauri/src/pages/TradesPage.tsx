@@ -136,9 +136,22 @@ function formatEntryTime(fillTimeIst: string | undefined): string {
 export function TradesPage({ active, closed, onExit }: TradesPageProps) {
   const [tab, setTab] = useState<"active" | "closed">("active");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [exitingIds, setExitingIds] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const [detailPos, setDetailPos] = useState<PositionRecord | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  // Clear optimistic "Exiting..." state once a position disappears from active list
+  useEffect(() => {
+    const activeIds = new Set(active.map((p) => String(p.position_details?.id ?? "")));
+    setExitingIds((prev) => {
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (activeIds.has(id)) next.add(id); // still active, keep showing "Exiting..."
+      }
+      return next.size === prev.size ? prev : next;
+    });
+  }, [active]);
 
   async function triggerExit(positionId: string) {
     setBusyId(positionId);
@@ -146,6 +159,10 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
     try {
       const result = await onExit(positionId);
       const ok = result.ok ?? false;
+      if (ok) {
+        // Optimistic: immediately show "Exiting..." state
+        setExitingIds((prev) => new Set(prev).add(positionId));
+      }
       setToast({ message: result.message || (ok ? "Exit triggered" : "Exit failed"), ok });
     } catch {
       setToast({ message: "Exit request failed", ok: false });
@@ -222,11 +239,11 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                         <td style={{ textAlign: "center" }}>
                           <button
                             type="button"
-                            className="btn danger sm"
-                            disabled={busyId !== null}
+                            className={`btn ${exitingIds.has(id) ? "warning" : "danger"} sm`}
+                            disabled={busyId !== null || exitingIds.has(id)}
                             onClick={() => void triggerExit(id)}
                           >
-                            {busyId === id ? "..." : "Exit"}
+                            {busyId === id ? "..." : exitingIds.has(id) ? "Exiting..." : "Exit"}
                           </button>
                         </td>
                         <td>
