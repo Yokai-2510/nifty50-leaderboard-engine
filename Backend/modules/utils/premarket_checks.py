@@ -185,11 +185,9 @@ def _check_upstox_api(state: Dict[str, Any]) -> Tuple[bool, str]:
                      "Content-Type": "application/json"},
             timeout=5,
         )
-        # Any HTTP response (even 4xx) means the API is reachable.
-        # Only connection/timeout errors (caught below) mean unreachable.
         if resp.status_code == 200 and resp.json().get("data"):
             return True, "API responsive"
-        return True, f"API reachable (HTTP {resp.status_code})"
+        return False, f"API returned HTTP {resp.status_code}"
     except requests.ConnectionError:
         return False, "API unreachable (connection failed)"
     except requests.Timeout:

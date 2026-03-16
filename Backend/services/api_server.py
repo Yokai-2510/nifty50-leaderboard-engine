@@ -421,7 +421,7 @@ def _build_app():
         except Exception:
             pass
 
-        # Upstox API — any HTTP response means reachable (even 403)
+        # Upstox API — test with profile endpoint
         try:
             headers = _state_ref.get("config", {}).get("headers")
             if headers:
@@ -433,9 +433,8 @@ def _build_app():
                             "Content-Type": "application/json"},
                     timeout=5,
                 )
-                # Any HTTP response = API reachable
-                results["upstox"] = True
                 if resp.status_code == 200:
+                    results["upstox"] = True
                     profile = resp.json()
                     results["profile_name"] = profile.get("data", {}).get("user_name", "")
         except Exception:
