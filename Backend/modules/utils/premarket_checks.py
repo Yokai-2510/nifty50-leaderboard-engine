@@ -164,13 +164,24 @@ def _check_instruments(state: Dict[str, Any]) -> Tuple[bool, str]:
 
 
 def _check_upstox_api(state: Dict[str, Any]) -> Tuple[bool, str]:
+    """Test Upstox REST API using profile endpoint (works 24/7, unlike capital/margin)."""
     try:
+        import urllib.request as _ureq
+        import json
         headers = state.get("config", {}).get("headers", {})
-        if not headers:
+        auth = headers.get("Authorization", "")
+        if not auth:
             return False, "No auth headers"
-        from brokers.upstox.capital import get_capital
-        cap = get_capital(headers, timeout=5)
-        return (True, "API responsive") if cap is not None else (False, "API returned None")
+        req = _ureq.Request(
+            "https://api.upstox.com/v2/user/profile",
+            headers={"Authorization": auth, "Accept": "application/json"},
+            method="GET",
+        )
+        with _ureq.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read())
+            if data.get("data"):
+                return True, "API responsive"
+            return False, "API returned empty profile"
     except Exception as e:
         return False, f"API error: {e}"
 
