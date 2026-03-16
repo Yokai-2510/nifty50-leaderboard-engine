@@ -7,7 +7,7 @@
     "require_broker_confirmation": false
   },
   "leaderboard": {
-    "_doc": "Nifty 50 stock ranking by % change from prev_close. update_interval_ms: rank cycle speed (50ms = 20 Hz). top_count/bottom_count: leaderboard depth. min_stocks_for_ranking: skip cycle if fewer valid stocks. exclude_circuit_limits: filter stocks at or near \u00b1circuit_limit_threshold_pct. exclude_suspended_stocks: filter zero-volume (halted) stocks.",
+    "_doc": "Nifty 50 stock ranking by % change from prev_close. update_interval_ms: rank cycle speed (50ms = 20 Hz). All 50 stocks are ranked (no slicing). min_stocks_for_ranking: skip cycle if fewer valid stocks. exclude_circuit_limits: filter stocks at or near \u00b1circuit_limit_threshold_pct. exclude_suspended_stocks: filter zero-volume (halted) stocks.",
     "enabled": true,
     "exclude_circuit_limits": true,
     "circuit_limit_threshold_pct": 20.0,

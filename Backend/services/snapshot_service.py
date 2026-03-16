@@ -87,6 +87,8 @@ def monitor_snapshots(state: Dict[str, Any]) -> None:
 
     while state.get("system", {}).get("is_running", False):
         try:
+            state["system"]["heartbeats"]["snapshot_service"] = time.time()
+
             current_time = datetime.now(_IST)
             current_date = current_time.date()
 

@@ -104,7 +104,7 @@ export function LogsPage() {
           Tags
           <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="SYS,STRAT" />
         </label>
-        <button type="button" className="btn primary mini" onClick={() => void loadContent()}>
+        <button type="button" className="btn primary sm" onClick={() => void loadContent()} style={{ padding: "7px 18px", fontSize: 13, alignSelf: "flex-end" }}>
           Apply
         </button>
         {selectedMeta ? (

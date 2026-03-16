@@ -37,11 +37,11 @@ def rank_stocks(state: dict) -> None:
 
     while state["system"]["is_running"]:
         try:
+            state["system"]["heartbeats"]["leaderboard"] = time.time()
+
             if not state["system"].get("trading_active", True) or not is_market_active(state):
                 time.sleep(max(update_interval, 0.25))
                 continue
-
-            state["system"]["heartbeats"]["signal_generation"] = time.time()
             update_leaderboard(state)
             time.sleep(update_interval)
         except Exception as e:
@@ -73,11 +73,8 @@ def update_leaderboard(state: dict) -> None:
         prev_gainers = leaderboard.get("top_gainers", [])
         prev_losers  = leaderboard.get("top_losers", [])
 
-        top_n    = cfg.get("top_count", 3)
-        bottom_n = cfg.get("bottom_count", 3)
-
         gainers, losers, most_active = _sort_and_slice(
-            valid_stocks, top_n, bottom_n, current_time, ist_timestamp
+            valid_stocks, current_time, ist_timestamp
         )
 
         _write_leaderboard_state(
@@ -136,20 +133,16 @@ def _get_valid_stocks(stocks: dict, cfg: dict) -> list:
 
 def _sort_and_slice(
     valid_stocks:    list,
-    top_n:           int,
-    bottom_n:        int,
     timestamp_epoch: float,
     timestamp_ist:   str
 ) -> tuple:
-    # Pure sort. Returns (top_gainers, top_losers, most_active).
+    # Pure sort. Returns all stocks ranked (top_gainers, top_losers, most_active).
     sorted_by_change = sorted(valid_stocks, key=lambda x: x["change_pct"], reverse=True)
     sorted_by_volume = sorted(valid_stocks, key=lambda x: x["volume"],     reverse=True)
 
-    def _with_rank(stocks, reverse_order=False):
-        source = stocks[::-1] if reverse_order else stocks
-        result = []
-        for idx, s in enumerate(source[:top_n if not reverse_order else bottom_n], start=1):
-            result.append({
+    def _with_rank(stocks):
+        return [
+            {
                 "rank":            idx,
                 "symbol":          s["symbol"],
                 "ltp":             s["ltp"],
@@ -157,13 +150,14 @@ def _sort_and_slice(
                 "volume":          s["volume"],
                 "prev_close":      s["prev_close"],
                 "timestamp_epoch": timestamp_epoch,
-                "timestamp_ist":   timestamp_ist
-            })
-        return result
+                "timestamp_ist":   timestamp_ist,
+            }
+            for idx, s in enumerate(stocks, start=1)
+        ]
 
-    gainers     = _with_rank(sorted_by_change)
-    losers      = _with_rank(sorted_by_change, reverse_order=True)
-    most_active = sorted_by_volume[:top_n]
+    gainers     = _with_rank(sorted_by_change)                  # rank 1 = highest change%
+    losers      = _with_rank(sorted_by_change[::-1])            # rank 1 = lowest change%
+    most_active = _with_rank(sorted_by_volume)
 
     return gainers, losers, most_active
 

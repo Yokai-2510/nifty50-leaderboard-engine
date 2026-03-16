@@ -120,9 +120,10 @@ export function CredentialsPage() {
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <button
             type="button"
-            className="btn ghost sm"
+            className="btn primary"
             disabled={testing}
             onClick={() => void handleTest()}
+            style={{ padding: "7px 18px", fontSize: 13, fontWeight: 600 }}
           >
             {testing ? "Testing..." : "Test Upstox"}
           </button>
@@ -199,22 +200,6 @@ export function CredentialsPage() {
         />
       </FormSection>
 
-      {/* -- Test Connection Card ----------------------------------- */}
-      <div className="card" style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px" }}>
-        <button
-          type="button"
-          className="btn primary sm"
-          disabled={testing}
-          onClick={() => void handleTest()}
-        >
-          {testing ? "Testing..." : "Test Upstox Connection"}
-        </button>
-        {testResult ? (
-          <span className={testResult.ok ? "text-success text-sm" : "text-danger text-sm"}>
-            {testResult.ok ? "\u2713" : "\u2717"} {testResult.label}
-          </span>
-        ) : null}
-      </div>
     </div>
   );
 }

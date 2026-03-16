@@ -66,7 +66,9 @@ def initialize_state() -> Dict[str, Any]:
             "heartbeats": {
                 "websocket_io":        0.0,
                 "websocket_processor": 0.0,
-                "signal_generation":   0.0,
+                "leaderboard":         0.0,
+                "signal_generator":    0.0,
+                "position_workers":    0.0,
                 "snapshot_service":    0.0,
                 "broker_sync":         0.0,
                 "background":          0.0,

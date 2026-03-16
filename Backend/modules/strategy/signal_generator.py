@@ -49,6 +49,8 @@ def generate_signals(state: dict) -> None:
 
     while state["system"]["is_running"]:
         try:
+            state["system"]["heartbeats"]["signal_generator"] = time.time()
+
             if state["system"].get("trading_active", True) and _is_market_open(state):
                 update_direction_metrics(state)
                 _try_bootstrap(state)

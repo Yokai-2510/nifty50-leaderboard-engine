@@ -171,7 +171,13 @@ export function ReportsPage() {
           )}
         </label>
         {downloadUrl && (
-          <a href={downloadUrl} target="_blank" rel="noopener noreferrer" className="btn primary sm" style={{ textDecoration: "none" }}>
+          <a
+            href={downloadUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn primary"
+            style={{ textDecoration: "none", padding: "8px 20px", fontSize: 13, fontWeight: 600 }}
+          >
             Download Excel
           </a>
         )}

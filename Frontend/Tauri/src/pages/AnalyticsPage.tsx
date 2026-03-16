@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 
 type AnalyticsTab = "live_lb" | "pre_market" | "post_settlement" | "market_open" | "eod" | "overtakes";
+type LeaderboardSide = "gainers" | "losers";
 
 const TABS: { id: AnalyticsTab; label: string }[] = [
   { id: "live_lb", label: "Live Leaderboard" },
@@ -34,16 +35,30 @@ function formatPct(v: number | undefined): string {
   return `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
 }
 
+function formatVolume(v: number | undefined): string {
+  if (v === undefined || v === null || v === 0) return "-";
+  if (v >= 1_00_00_000) return `${(v / 1_00_00_000).toFixed(1)}Cr`;
+  if (v >= 1_00_000) return `${(v / 1_00_000).toFixed(1)}L`;
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
+  return String(v);
+}
+
 export function AnalyticsPage() {
   const actions = useRuntimeActions();
   const [tab, setTab] = useState<AnalyticsTab>("live_lb");
+  const [side, setSide] = useState<LeaderboardSide>("gainers");
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [overtakes, setOvertakes] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
+  // Use ref to hold data so auto-refresh doesn't cause full re-mount
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
   const loadLiveLeaderboard = useCallback(async () => {
-    setLoading(true);
+    // Only show loading spinner on first load, not on refresh
+    if (!dataRef.current) setLoading(true);
     try {
       const md = await actions.getMarketData();
       if (md) {
@@ -86,7 +101,7 @@ export function AnalyticsPage() {
     else void loadSnapshot(SNAPSHOT_MAP[tab] ?? tab);
   }, [tab, loadLiveLeaderboard, loadSnapshot, loadOvertakes]);
 
-  // Auto-refresh live leaderboard every 2s
+  // Auto-refresh live leaderboard every 2s — data-only update, no remount
   useEffect(() => {
     if (tab !== "live_lb") return;
     const interval = setInterval(() => void loadLiveLeaderboard(), 2000);
@@ -98,6 +113,9 @@ export function AnalyticsPage() {
                   (leaderboard?.top_gainers as Record<string, unknown>[]) ?? [];
   const losers = (leaderboard?.leaderboard as Record<string, unknown>)?.top_losers as Record<string, unknown>[] ??
                  (leaderboard?.top_losers as Record<string, unknown>[]) ?? [];
+
+  const activeList = side === "gainers" ? gainers : losers;
+  const activeCount = activeList.length;
 
   const isSnapshotTab = tab !== "live_lb" && tab !== "overtakes";
   const snapshotEmpty = isSnapshotTab && !loading && (!data || (gainers.length === 0 && losers.length === 0));
@@ -114,13 +132,6 @@ export function AnalyticsPage() {
 
       {loading && <p className="text-muted">Loading...</p>}
 
-      {/* Timestamp bar */}
-      {lastUpdated && !loading && tab !== "overtakes" && (
-        <div style={{ display: "flex", justifyContent: "flex-end", padding: "0 4px" }}>
-          <span className="text-muted text-xs">Last updated: {lastUpdated}</span>
-        </div>
-      )}
-
       {/* Snapshot not captured message */}
       {snapshotEmpty && (
         <section className="panel" style={{ padding: 40, textAlign: "center" }}>
@@ -130,79 +141,86 @@ export function AnalyticsPage() {
 
       {/* Leaderboard views (Live, Pre Market, Post Settlement, Market Open, EOD) */}
       {tab !== "overtakes" && !loading && !snapshotEmpty && (
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-          {/* Gainers */}
-          <section className="panel">
-            <div className="panel-head">
-              <h3 className="text-success">Top Gainers</h3>
-              <span className="text-muted text-xs">{gainers.length} stocks</span>
+        <section className="panel">
+          {/* Header: Toggle + count + timestamp */}
+          <div className="panel-head" style={{ justifyContent: "space-between" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              {/* Segmented toggle */}
+              <div style={{
+                display: "inline-flex",
+                borderRadius: 8,
+                padding: 3,
+                background: "var(--surface-1)",
+                gap: 2,
+              }}>
+                {(["gainers", "losers"] as LeaderboardSide[]).map((s) => {
+                  const isActive = side === s;
+                  const accentColor = s === "gainers" ? "var(--green)" : "var(--red)";
+                  return (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => setSide(s)}
+                      style={{
+                        padding: "7px 22px",
+                        fontSize: 13,
+                        fontWeight: 700,
+                        border: "none",
+                        borderRadius: 6,
+                        cursor: "pointer",
+                        letterSpacing: 0.3,
+                        background: isActive ? accentColor : "transparent",
+                        color: isActive ? "#fff" : "var(--text-muted)",
+                        boxShadow: isActive ? `0 2px 8px ${accentColor}40` : "none",
+                        transition: "all 0.2s ease",
+                      }}
+                    >
+                      {s === "gainers" ? "▲ Gainers" : "▼ Losers"}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="text-muted text-sm" style={{ fontWeight: 500 }}>{activeCount} stocks</span>
             </div>
-            <div className="table-wrap" style={{ maxHeight: 500 }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Symbol</th>
-                    <th>LTP</th>
-                    <th>Change %</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {gainers.length === 0 ? (
-                    <tr><td colSpan={4} style={{ textAlign: "center", padding: 24 }}><span className="text-muted">No data available</span></td></tr>
-                  ) : (
-                    gainers.slice(0, 50).map((item, i) => (
-                      <tr key={String(item.symbol ?? i)}>
-                        <td className="text-muted">{(item.rank as number) ?? i + 1}</td>
-                        <td style={{ fontWeight: 600 }}>{String(item.symbol ?? "-")}</td>
-                        <td>{formatNum(item.ltp as number)}</td>
-                        <td className={pctClass(item.change_pct as number)}>
-                          {formatPct(item.change_pct as number)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+            {lastUpdated && (
+              <span className="text-muted text-xs">Last updated: {lastUpdated}</span>
+            )}
+          </div>
 
-          {/* Losers */}
-          <section className="panel">
-            <div className="panel-head">
-              <h3 className="text-danger">Top Losers</h3>
-              <span className="text-muted text-xs">{losers.length} stocks</span>
-            </div>
-            <div className="table-wrap" style={{ maxHeight: 500 }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Symbol</th>
-                    <th>LTP</th>
-                    <th>Change %</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {losers.length === 0 ? (
-                    <tr><td colSpan={4} style={{ textAlign: "center", padding: 24 }}><span className="text-muted">No data available</span></td></tr>
-                  ) : (
-                    losers.slice(0, 50).map((item, i) => (
-                      <tr key={String(item.symbol ?? i)}>
-                        <td className="text-muted">{(item.rank as number) ?? i + 1}</td>
-                        <td style={{ fontWeight: 600 }}>{String(item.symbol ?? "-")}</td>
-                        <td>{formatNum(item.ltp as number)}</td>
-                        <td className={pctClass(item.change_pct as number)}>
-                          {formatPct(item.change_pct as number)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
+          {/* Single table */}
+          <div className="table-wrap" style={{ maxHeight: 600 }}>
+            <table>
+              <thead>
+                <tr>
+                  <th style={{ width: 40 }}>#</th>
+                  <th>Symbol</th>
+                  <th>LTP</th>
+                  <th>Prev Close</th>
+                  <th>Volume</th>
+                  <th>Change %</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeList.length === 0 ? (
+                  <tr><td colSpan={6} style={{ textAlign: "center", padding: 32 }}><span className="text-muted">No data available</span></td></tr>
+                ) : (
+                  activeList.slice(0, 50).map((item, i) => (
+                    <tr key={String(item.symbol ?? i)}>
+                      <td className="text-muted">{(item.rank as number) ?? i + 1}</td>
+                      <td style={{ fontWeight: 600 }}>{String(item.symbol ?? "-")}</td>
+                      <td style={{ fontFamily: "var(--font-mono)" }}>{formatNum(item.ltp as number)}</td>
+                      <td style={{ fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>{formatNum(item.prev_close as number)}</td>
+                      <td style={{ fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>{formatVolume(item.volume as number)}</td>
+                      <td className={pctClass(item.change_pct as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                        {formatPct(item.change_pct as number)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
       )}
 
       {/* Overtake Logs */}

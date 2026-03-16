@@ -56,6 +56,8 @@ def evaluate_position(state: dict, worker_id: int) -> None:
     # Thread entry point — one per max_positions slot. Owns the full position lifecycle.
     while state["system"]["is_running"]:
         try:
+            state["system"]["heartbeats"]["position_workers"] = time.time()
+
             signal = _wait_for_signal(state)
             if signal is None:
                 continue

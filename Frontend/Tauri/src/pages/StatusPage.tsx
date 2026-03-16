@@ -13,18 +13,28 @@ interface ServiceDef {
   name: string;
   kind: "Thread" | "Service" | "FastAPI";
   heartbeatKey: string;
+  group: "infra" | "market" | "execution";
 }
 
 const SERVICES: ServiceDef[] = [
-  { key: "ws_io", name: "WebSocket I/O", kind: "Thread", heartbeatKey: "websocket_io" },
-  { key: "ws_proc", name: "WebSocket Processor", kind: "Thread", heartbeatKey: "websocket_processor" },
-  { key: "leaderboard", name: "Leaderboard Engine", kind: "Thread", heartbeatKey: "leaderboard" },
-  { key: "signal", name: "Signal Generator", kind: "Thread", heartbeatKey: "signal_generator" },
-  { key: "pos_workers", name: "Position Workers", kind: "Thread", heartbeatKey: "position_workers" },
-  { key: "background", name: "Background Service", kind: "Service", heartbeatKey: "background" },
-  { key: "snapshot", name: "Snapshot Service", kind: "Service", heartbeatKey: "snapshot" },
-  { key: "api", name: "API Server", kind: "FastAPI", heartbeatKey: "api_server" },
+  // Infrastructure — always running while system is up
+  { key: "api", name: "API Server", kind: "FastAPI", heartbeatKey: "api_server", group: "infra" },
+  { key: "ws_io", name: "WebSocket I/O", kind: "Thread", heartbeatKey: "websocket_io", group: "infra" },
+  { key: "ws_proc", name: "WebSocket Processor", kind: "Thread", heartbeatKey: "websocket_processor", group: "infra" },
+  { key: "background", name: "Background Service", kind: "Service", heartbeatKey: "background", group: "infra" },
+  // Market services — active during market hours
+  { key: "leaderboard", name: "Leaderboard Engine", kind: "Thread", heartbeatKey: "leaderboard", group: "market" },
+  { key: "signal", name: "Signal Generator", kind: "Thread", heartbeatKey: "signal_generator", group: "market" },
+  { key: "snapshot", name: "Snapshot Service", kind: "Service", heartbeatKey: "snapshot_service", group: "market" },
+  // Execution — reflects trading_active state
+  { key: "trading", name: "Trading Engine", kind: "Thread", heartbeatKey: "position_workers", group: "execution" },
 ];
+
+const GROUP_LABELS: Record<string, string> = {
+  infra: "INFRASTRUCTURE",
+  market: "MARKET SERVICES",
+  execution: "EXECUTION",
+};
 
 function isRunning(heartbeatEpoch: number | undefined, isApiServer: boolean): boolean {
   if (heartbeatEpoch === undefined || heartbeatEpoch === null) return false;
@@ -70,10 +80,48 @@ function kindBadgeColor(kind: string): string {
   return "yellow";
 }
 
+type ServiceStatus = "running" | "standby" | "offline";
+
+function getServiceState(
+  svc: ServiceDef,
+  hb: Record<string, number>,
+  backendLive: boolean,
+  tradingActive: boolean,
+): { status: ServiceStatus; label: string; color: string } {
+  const isApi = svc.heartbeatKey === "api_server";
+
+  // API server — alive if backend is connected
+  if (isApi) {
+    if (backendLive) return { status: "running", label: "Running", color: "var(--success)" };
+    return { status: "offline", label: "Offline", color: "var(--muted)" };
+  }
+
+  let epoch = hb[svc.heartbeatKey];
+  // Backward compat: if api_server heartbeat not found, check schedule
+  if (epoch === undefined && svc.heartbeatKey === "api_server") {
+    epoch = hb["schedule"];
+  }
+
+  const alive = isRunning(epoch, false);
+
+  // Trading Engine — special handling
+  if (svc.group === "execution") {
+    if (!alive) return { status: "offline", label: "Offline", color: "var(--muted)" };
+    if (!tradingActive) return { status: "standby", label: "Standby", color: "var(--warning)" };
+    return { status: "running", label: "Active", color: "var(--success)" };
+  }
+
+  if (alive) return { status: "running", label: "Running", color: "var(--success)" };
+  return { status: "offline", label: "Offline", color: "var(--muted)" };
+}
+
 export function StatusPage({ status, connected, lastStatusAt, lastPositionsAt }: StatusPageProps) {
   const [tab, setTab] = useState<"services" | "runtime">("services");
   const hb = status?.heartbeats ?? {};
   const backendLive = connected && status !== null;
+  const tradingActive = status?.trading_active === true;
+
+  const groups = ["infra", "market", "execution"] as const;
 
   return (
     <div className="page-stack">
@@ -84,42 +132,63 @@ export function StatusPage({ status, connected, lastStatusAt, lastPositionsAt }:
 
       {/* -- Services Tab --------------------------------------- */}
       {tab === "services" ? (
-        <section className="page-stack" style={{ gap: 6 }}>
-          {SERVICES.map((svc) => {
-            let epoch = hb[svc.heartbeatKey];
-            if (epoch === undefined && svc.heartbeatKey === "api_server") {
-              epoch = hb["schedule"];
-            }
-            const isApi = svc.heartbeatKey === "api_server";
-            const alive = isApi && backendLive ? true : isRunning(epoch, isApi);
-
+        <section className="page-stack" style={{ gap: 20 }}>
+          {groups.map((group) => {
+            const svcs = SERVICES.filter((s) => s.group === group);
             return (
-              <div
-                key={svc.key}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 12,
-                  padding: "10px 16px",
-                  background: "var(--surface-2)",
-                  borderRadius: 6,
-                  borderLeft: `3px solid ${alive ? "var(--green)" : "var(--text-muted)"}`,
-                }}
-              >
-                <span className={`service-dot ${alive ? "running" : "offline"}`} />
-                <strong style={{ minWidth: 160 }}>{svc.name}</strong>
-                <span
-                  className={alive ? "text-success" : "text-muted"}
-                  style={{ minWidth: 80, fontSize: 13, fontWeight: 600 }}
-                >
-                  {alive ? "Running" : "Offline"}
-                </span>
-                <span className="text-muted text-xs" style={{ minWidth: 100 }}>
-                  {epoch && epoch > 0 ? heartbeatAge(epoch) : "No heartbeat"}
-                </span>
-                <span className={`badge ${kindBadgeColor(svc.kind)}`} style={{ marginLeft: "auto", fontSize: 10 }}>
-                  {svc.kind}
-                </span>
+              <div key={group}>
+                <SectionLabel>{GROUP_LABELS[group]}</SectionLabel>
+                <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 8 }}>
+                  {svcs.map((svc) => {
+                    const epoch = svc.heartbeatKey === "api_server" ? undefined : hb[svc.heartbeatKey];
+                    const svcState = getServiceState(svc, hb, backendLive, tradingActive);
+
+                    return (
+                      <div
+                        key={svc.key}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 12,
+                          padding: "10px 16px",
+                          background: "var(--surface-2)",
+                          borderRadius: 6,
+                          borderLeft: `3px solid ${svcState.color}`,
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 8,
+                            height: 8,
+                            borderRadius: "50%",
+                            background: svcState.color,
+                            boxShadow: svcState.status !== "offline" ? `0 0 6px ${svcState.color}` : "none",
+                            flexShrink: 0,
+                          }}
+                        />
+                        <strong style={{ minWidth: 180 }}>{svc.name}</strong>
+                        <span
+                          style={{
+                            minWidth: 80,
+                            fontSize: 13,
+                            fontWeight: 600,
+                            color: svcState.color,
+                          }}
+                        >
+                          {svcState.label}
+                        </span>
+                        <span className="text-muted text-xs" style={{ minWidth: 100 }}>
+                          {svc.heartbeatKey === "api_server"
+                            ? (backendLive ? "Connected" : "Disconnected")
+                            : (epoch && epoch > 0 ? heartbeatAge(epoch) : "No heartbeat")}
+                        </span>
+                        <span className={`badge ${kindBadgeColor(svc.kind)}`} style={{ marginLeft: "auto", fontSize: 10 }}>
+                          {svc.kind}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}
@@ -128,70 +197,62 @@ export function StatusPage({ status, connected, lastStatusAt, lastPositionsAt }:
 
       {/* -- Runtime Tab ---------------------------------------- */}
       {tab === "runtime" ? (
-        <section className="card" style={{ padding: "20px 24px" }}>
+        <section className="page-stack" style={{ gap: 16 }}>
           {/* SYSTEM */}
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-            <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 11, letterSpacing: 2, textTransform: "uppercase" }}>System</span>
-            <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 32px", marginBottom: 24 }}>
-            <RuntimeChip label="Is Running" value={status?.is_running ? "\u2713" : "\u2717"} ok={status?.is_running} />
-            <RuntimeChip label="Trading Active" value={status?.trading_active ? "\u2713" : "\u2717"} ok={status?.trading_active} />
-            <RuntimeChip label="Mode" value={status?.mode ?? "-"} />
-            <RuntimeChip label="Market Status" value={status?.market_status ?? "-"} />
-            <RuntimeChip label="Session Date" value={status?.session_date ?? "-"} />
+          <div className="panel" style={{ padding: "16px 20px" }}>
+            <SectionLabel>System</SectionLabel>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 16, marginTop: 12 }}>
+              <StatusIndicator label="Is Running" active={status?.is_running} />
+              <StatusIndicator label="Trading Active" active={status?.trading_active} />
+              <RuntimeCard label="Mode" value={status?.mode ?? "-"} />
+              <RuntimeCard label="Market Status" value={status?.market_status ?? "-"} />
+              <RuntimeCard label="Session Date" value={status?.session_date ?? "-"} />
+            </div>
           </div>
 
           {/* PERFORMANCE */}
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-            <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 11, letterSpacing: 2, textTransform: "uppercase" }}>Performance</span>
-            <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 32px", marginBottom: 24 }}>
-            <RuntimeChip
-              label="Positions"
-              value={`${status?.active_positions ?? 0} active / ${status?.closed_positions ?? 0} closed`}
-            />
-            <RuntimeChip
-              label="Total PnL"
-              value={formatRupee(status?.pnl?.total ?? 0)}
-              className={pnlClass(status?.pnl?.total ?? 0)}
-            />
-            <RuntimeChip
-              label="Realized"
-              value={formatRupee(status?.pnl?.realized ?? 0)}
-              className={pnlClass(status?.pnl?.realized ?? 0)}
-            />
-            <RuntimeChip
-              label="Unrealized"
-              value={formatRupee(status?.pnl?.unrealized ?? 0)}
-              className={pnlClass(status?.pnl?.unrealized ?? 0)}
-            />
+          <div className="panel" style={{ padding: "16px 20px" }}>
+            <SectionLabel>Performance</SectionLabel>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 16, marginTop: 12 }}>
+              <RuntimeCard
+                label="Positions"
+                value={`${status?.active_positions ?? 0} active / ${status?.closed_positions ?? 0} closed`}
+              />
+              <RuntimeCard
+                label="Total PnL"
+                value={formatRupee(status?.pnl?.total ?? 0)}
+                className={pnlClass(status?.pnl?.total ?? 0)}
+              />
+              <RuntimeCard
+                label="Realized"
+                value={formatRupee(status?.pnl?.realized ?? 0)}
+                className={pnlClass(status?.pnl?.realized ?? 0)}
+              />
+              <RuntimeCard
+                label="Unrealized"
+                value={formatRupee(status?.pnl?.unrealized ?? 0)}
+                className={pnlClass(status?.pnl?.unrealized ?? 0)}
+              />
+            </div>
           </div>
 
           {/* SCHEDULER */}
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-            <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 11, letterSpacing: 2, textTransform: "uppercase" }}>Scheduler</span>
-            <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 32px", marginBottom: 24 }}>
-            <RuntimeChip label="Phase" value={status?.scheduler_phase ?? "IDLE"} />
-            <RuntimeChip
-              label="Auto Continue"
-              value={status?.auto_continue_daily === undefined ? "-" : status.auto_continue_daily ? "\u2713" : "\u2717"}
-              ok={status?.auto_continue_daily}
-            />
+          <div className="panel" style={{ padding: "16px 20px" }}>
+            <SectionLabel>Scheduler</SectionLabel>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 16, marginTop: 12 }}>
+              <RuntimeCard label="Phase" value={status?.scheduler_phase ?? "IDLE"} />
+              <StatusIndicator label="Auto Continue" active={status?.auto_continue_daily} />
+            </div>
           </div>
 
           {/* CONNECTIVITY */}
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-            <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 11, letterSpacing: 2, textTransform: "uppercase" }}>Connectivity</span>
-            <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 32px" }}>
-            <RuntimeChip label="Backend" value={connected ? "Connected" : "Disconnected"} ok={connected} />
-            <RuntimeChip label="Status Poll" value={pollAge(lastStatusAt)} />
-            <RuntimeChip label="Positions Poll" value={pollAge(lastPositionsAt)} />
+          <div className="panel" style={{ padding: "16px 20px" }}>
+            <SectionLabel>Connectivity</SectionLabel>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 16, marginTop: 12 }}>
+              <StatusIndicator label="Backend" active={connected} activeLabel="Connected" inactiveLabel="Disconnected" />
+              <RuntimeCard label="Status Poll" value={pollAge(lastStatusAt)} />
+              <RuntimeCard label="Positions Poll" value={pollAge(lastPositionsAt)} />
+            </div>
           </div>
         </section>
       ) : null}
@@ -199,22 +260,74 @@ export function StatusPage({ status, connected, lastStatusAt, lastPositionsAt }:
   );
 }
 
-interface RuntimeChipProps {
+function SectionLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 12, letterSpacing: 1.5, textTransform: "uppercase" }}>
+      {children}
+    </span>
+  );
+}
+
+interface RuntimeCardProps {
   label: string;
   value: string;
-  ok?: boolean;
   className?: string;
 }
 
-function RuntimeChip({ label, value, ok, className }: RuntimeChipProps) {
-  let valueClass = className ?? "";
-  if (ok === true && !className) valueClass = "text-success";
-  if (ok === false && !className) valueClass = "text-danger";
-
+function RuntimeCard({ label, value, className }: RuntimeCardProps) {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      <span className="text-muted" style={{ fontSize: 10, fontWeight: 600, textTransform: "uppercase", letterSpacing: 1 }}>{label}</span>
-      <span className={`text-sm font-bold ${valueClass}`} style={{ fontFamily: "var(--font-mono)" }}>{value}</span>
+    <div style={{
+      display: "flex",
+      flexDirection: "column",
+      gap: 4,
+      padding: "10px 14px",
+      background: "var(--surface-2)",
+      borderRadius: 8,
+    }}>
+      <span style={{ fontSize: 11, fontWeight: 500, color: "var(--muted)", textTransform: "uppercase", letterSpacing: 0.5 }}>
+        {label}
+      </span>
+      <span className={className ?? ""} style={{ fontSize: 14, fontWeight: 700 }}>
+        {value}
+      </span>
+    </div>
+  );
+}
+
+interface StatusIndicatorProps {
+  label: string;
+  active?: boolean;
+  activeLabel?: string;
+  inactiveLabel?: string;
+}
+
+function StatusIndicator({ label, active, activeLabel = "Active", inactiveLabel = "Inactive" }: StatusIndicatorProps) {
+  const isOn = active === true;
+  return (
+    <div style={{
+      display: "flex",
+      flexDirection: "column",
+      gap: 4,
+      padding: "10px 14px",
+      background: "var(--surface-2)",
+      borderRadius: 8,
+    }}>
+      <span style={{ fontSize: 11, fontWeight: 500, color: "var(--muted)", textTransform: "uppercase", letterSpacing: 0.5 }}>
+        {label}
+      </span>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span style={{
+          width: 8,
+          height: 8,
+          borderRadius: "50%",
+          background: isOn ? "var(--success)" : "var(--muted)",
+          boxShadow: isOn ? "0 0 6px var(--success)" : "none",
+          flexShrink: 0,
+        }} />
+        <span style={{ fontSize: 14, fontWeight: 700, color: isOn ? "var(--success)" : "var(--muted)" }}>
+          {isOn ? activeLabel : inactiveLabel}
+        </span>
+      </div>
     </div>
   );
 }
