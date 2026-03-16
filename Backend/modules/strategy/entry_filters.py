@@ -3,27 +3,24 @@ entry_filters — all evaluation that happens before a signal is created.
 
 Pipeline (in order, each step can reject and return early):
   1. check_signal_validity     — overtake new_rank must be 1.
-  2. check_signal_filters      — stock volume + overtake churn / pair-flip guard.
+  2. check_signal_filters      — overtake churn / pair-flip guard.
   3. check_change_pct_threshold — minimum % move from prev_close (custom or auto from 9:10 snapshot).
   4. direction_prediction      — determines CE vs PE from config mode.
   5. check_direction_conflict  — GAINER+BEARISH or LOSER+BULLISH rejects (if reject_on_conflict).
   6. instrument_selection      — picks the option strike (custom or dynamic mode).
-  7. check_option_filters      — spread, premium range, and option volume checks.
+  7. check_option_filters      — premium range check.
 
 Functions:
   evaluate_entry              — full filter pipeline for overtake-based signals.
   evaluate_bootstrap_entry    — pipeline for market-open bootstrap (skips steps 1–3).
   check_signal_validity       — overtake new_rank must be 1.
-  check_signal_filters        — volume + overtake churn.
+  check_signal_filters        — overtake churn.
   check_change_pct_threshold  — min % change from prev_close; supports auto-premarket mode.
   check_direction_conflict    — rejects direction mismatch with category.
-  check_option_filters        — spread, premium, option volume.
-  _filter_stock_volume        — stock volume check sub-filter.
+  check_option_filters        — premium range.
   _filter_overtake_churn      — pair-flip and same-symbol cooldown sub-filter.
   _build_pair_key             — canonical sorted pair key for churn tracking.
-  _filter_spread              — bid-ask spread sub-filter.
   _filter_premium_range       — option LTP min/max sub-filter.
-  _filter_option_volume       — option volume sub-filter.
 
 Notes:
   - Direction logic lives in strategy.direction_prediction (3 modes).
@@ -56,7 +53,6 @@ class EntryDecision:
 
 def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict) -> EntryDecision:
     # Full filter pipeline for overtake-based signals. Returns on first failure.
-    from data_management.websocket_data import get_option_ring_buffers_ref
     from strategy.direction_prediction  import predict_direction
     from strategy.instrument_selection  import select_instrument
 
@@ -75,7 +71,7 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict) -> E
     if not valid:
         return EntryDecision(False, "", 0, {}, reason)
 
-    # 2. Signal filters (volume + overtake churn / pair-flip)
+    # 2. Signal filters (overtake churn / pair-flip)
     with state["locks"]["market_data"]:
         stocks_snap = state["market_data"]["stocks"]
     passed, reason = check_signal_filters(state, overtake, stocks_snap, filters_cfg)
@@ -88,9 +84,8 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict) -> E
     if not passed:
         return EntryDecision(False, "", 0, {}, reason)
 
-    # 4. Direction prediction → CE or PE
-    option_ring_buffers        = get_option_ring_buffers_ref() or {}
-    option_type, direction     = predict_direction(state, symbol, category, option_ring_buffers)
+    # 4. Direction prediction -> CE or PE
+    option_type, direction     = predict_direction(state, symbol, category)
 
     # 5. Direction conflict check
     passed, reason = check_direction_conflict(direction, category, dir_cfg)
@@ -98,7 +93,7 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict) -> E
         return EntryDecision(False, option_type, 0, {}, reason, direction)
 
     # 6. Instrument selection (picks the strike)
-    option, strike, reason = select_instrument(state, symbol, option_type, ltp, option_ring_buffers)
+    option, strike, reason = select_instrument(state, symbol, option_type, ltp)
     if option is None:
         return EntryDecision(False, option_type, 0, {}, reason, direction)
 
@@ -112,7 +107,6 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict) -> E
 
 def evaluate_bootstrap_entry(state: dict, symbol: str, category: str) -> EntryDecision:
     # Bootstrap pipeline: skips signal validity and signal filters (no overtake event).
-    from data_management.websocket_data import get_option_ring_buffers_ref
     from strategy.direction_prediction  import predict_direction
     from strategy.instrument_selection  import select_instrument
 
@@ -126,14 +120,13 @@ def evaluate_bootstrap_entry(state: dict, symbol: str, category: str) -> EntryDe
     if ltp <= 0:
         return EntryDecision(False, "", 0, {}, "NO_LTP")
 
-    option_ring_buffers    = get_option_ring_buffers_ref() or {}
-    option_type, direction = predict_direction(state, symbol, category, option_ring_buffers)
+    option_type, direction = predict_direction(state, symbol, category)
 
     passed, reason = check_direction_conflict(direction, category, dir_cfg)
     if not passed:
         return EntryDecision(False, option_type, 0, {}, reason, direction)
 
-    option, strike, reason = select_instrument(state, symbol, option_type, ltp, option_ring_buffers)
+    option, strike, reason = select_instrument(state, symbol, option_type, ltp)
     if option is None:
         return EntryDecision(False, option_type, 0, {}, reason, direction)
 
@@ -162,11 +155,7 @@ def check_signal_validity(overtake: dict, strategy_cfg: dict) -> tuple:
 # ---------------------------------------------------------------------------
 
 def check_signal_filters(state: dict, overtake: dict, stocks: dict, filters_cfg: dict) -> tuple:
-    # Applies stock-level and overtake-level filters.
-    passed, reason = _filter_stock_volume(overtake, stocks, filters_cfg.get("volume", {}))
-    if not passed:
-        return False, reason
-
+    # Applies overtake-level filters.
     passed, reason = _filter_overtake_churn(
         state,
         overtake,
@@ -175,19 +164,6 @@ def check_signal_filters(state: dict, overtake: dict, stocks: dict, filters_cfg:
     if not passed:
         return False, reason
 
-    return True, ""
-
-
-def _filter_stock_volume(overtake: dict, stocks: dict, vol_cfg: dict) -> tuple:
-    if not vol_cfg.get("enabled", False):
-        return True, ""
-
-    symbol  = overtake.get("symbol", "")
-    volume  = stocks.get(symbol, {}).get("volume", 0)
-    min_vol = vol_cfg.get("min_stock_volume", 10000)
-
-    if volume < min_vol:
-        return False, f"LOW_STOCK_VOLUME:{volume}"
     return True, ""
 
 
@@ -337,39 +313,9 @@ def check_direction_conflict(direction: str, category: str, dir_cfg: dict) -> tu
 
 def check_option_filters(option: dict, filters_cfg: dict) -> tuple:
     # Runs all option-level filters. Returns (passed, reject_reason).
-    passed, reason = _filter_spread(option, filters_cfg.get("spread", {}))
-    if not passed:
-        return False, reason
-
     passed, reason = _filter_premium_range(option, filters_cfg.get("premium", {}))
     if not passed:
         return False, reason
-
-    passed, reason = _filter_option_volume(option, filters_cfg.get("volume", {}))
-    if not passed:
-        return False, reason
-
-    return True, ""
-
-
-def _filter_spread(option: dict, spread_cfg: dict) -> tuple:
-    # Rejects options with excessive bid-ask spread (low liquidity).
-    if not spread_cfg.get("enabled", True):
-        return True, ""
-
-    best_bid = option.get("best_bid", {}).get("price", 0.0)
-    best_ask = option.get("best_ask", {}).get("price", 0.0)
-
-    if spread_cfg.get("reject_zero_bid", True) and best_bid <= 0:
-        return False, "ZERO_BID"
-    if spread_cfg.get("reject_zero_ask", True) and best_ask <= 0:
-        return False, "ZERO_ASK"
-
-    if best_ask > 0:
-        spread_pct = (best_ask - best_bid) / best_ask * 100
-        max_spread = spread_cfg.get("max_spread_pct", 3.0)
-        if spread_pct > max_spread:
-            return False, f"SPREAD_TOO_WIDE:{spread_pct:.2f}%"
 
     return True, ""
 
@@ -387,15 +333,4 @@ def _filter_premium_range(option: dict, premium_cfg: dict) -> tuple:
         return False, f"PREMIUM_TOO_LOW:{ltp:.2f}<{min_ltp}"
     if ltp > max_ltp:
         return False, f"PREMIUM_TOO_HIGH:{ltp:.2f}>{max_ltp}"
-    return True, ""
-
-
-def _filter_option_volume(option: dict, vol_cfg: dict) -> tuple:
-    if not vol_cfg.get("enabled", False):
-        return True, ""
-
-    volume  = option.get("volume", 0)
-    min_vol = vol_cfg.get("min_option_volume", 100)
-    if volume < min_vol:
-        return False, f"LOW_OPTION_VOLUME:{volume}"
     return True, ""

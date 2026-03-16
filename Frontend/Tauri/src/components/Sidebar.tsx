@@ -21,7 +21,7 @@ export function Sidebar({ current, connected, items, onSelect, onLogout }: Sideb
         <div className="brand-mark">RM</div>
         <div className="brand-text">
           <h1>Rank Momentum</h1>
-          <p>HFT Momentum v2</p>
+          <p>HFT Momentum v3</p>
         </div>
       </div>
 

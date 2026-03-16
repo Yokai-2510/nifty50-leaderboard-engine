@@ -1,13 +1,14 @@
 export type NavPage =
   | "dashboard"
   | "trades"
+  | "analytics"
+  | "reports"
   | "status"
   | "strategy"
   | "system"
   | "credentials"
   | "logs"
-  | "connections"
-  | "settings";
+  | "connections";
 
 export type ConfigName = "strategy" | "system" | "credentials";
 
@@ -108,7 +109,6 @@ export interface LogFileMeta {
 export interface ConnectivityResult {
   backend?: boolean;
   upstox?: boolean;
-  google_sheets?: boolean;
 }
 
 export interface ControlResult {
@@ -129,9 +129,10 @@ export interface AppConfig {
     statusMs: number;
     positionsMs: number;
     logsMs: number;
+    leaderboardMs: number;
   };
   preferences: {
-    theme: "deep_ocean" | "snow_graphite" | "terminal_green";
+    theme: "obsidian" | "arctic" | "midnight" | "ember";
     accentHex: string;
     autoRefresh: boolean;
   };
@@ -156,6 +157,7 @@ export interface RuntimeState {
   lastStatusAt: string | null;
   lastPositionsAt: string | null;
   lastError: string | null;
+  initialLoadComplete: boolean;
 }
 
 export interface AuthResult {

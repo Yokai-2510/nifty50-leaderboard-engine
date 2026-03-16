@@ -408,8 +408,8 @@ def _build_app():
 
     @app.get("/test/connectivity")
     def test_connectivity():
-        """Test Upstox API, Google Sheets, and backend state in one call."""
-        results = {"backend": False, "upstox": False, "google_sheets": False}
+        """Test Upstox API and backend state in one call."""
+        results = {"backend": False, "upstox": False}
 
         # Backend state
         try:
@@ -425,19 +425,6 @@ def _build_app():
                 from brokers.upstox.capital import get_capital
                 cap = get_capital(headers, timeout=5)
                 results["upstox"] = cap is not None
-        except Exception:
-            pass
-
-        # Google Sheets
-        try:
-            gs_cfg   = _state_ref.get("config", {}).get("google_sheets", {})
-            gs_creds = _state_ref.get("config", {}).get("credentials", {}).get("gsheets", {})
-            if gs_cfg.get("enabled") and gs_creds:
-                from google.oauth2.service_account import Credentials
-                Credentials.from_service_account_info(
-                    gs_creds,
-                    scopes=["https://www.googleapis.com/auth/spreadsheets"])
-                results["google_sheets"] = True
         except Exception:
             pass
 
@@ -618,6 +605,184 @@ def _build_app():
         except Exception as e:
             raise HTTPException(500, str(e))
 
+    # ── Kill Switch ─────────────────────────────────────────────────────
+
+    @app.post("/control/kill_switch")
+    def control_kill_switch():
+        """Emergency kill: pause trading, exit all active positions, prevent re-entry."""
+        system = _state_ref.get("system", {})
+        system["manual_pause"] = True
+        system["trading_active"] = False
+        system["kill_switch_active"] = True
+
+        # Exit all active positions
+        marked = 0
+        try:
+            with _state_ref["locks"]["positions"]:
+                for p in _state_ref["positions"]["positions"]:
+                    if p.get("position_details", {}).get("status") == "ACTIVE":
+                        p["exit_details"]["trigger"] = "KILL_SWITCH"
+                        p["exit_details"]["manual_source"] = "gui_kill_switch"
+                        p["exit_details"]["manual_already_closed"] = False
+                        marked += 1
+        except (KeyError, TypeError):
+            pass
+
+        return {"ok": True, "message": f"Kill switch activated. Exiting {marked} position(s)."}
+
+    # ── Snapshots ────────────────────────────────────────────────────────
+
+    @app.get("/snapshots/{name}")
+    def get_snapshot(name: str):
+        """Read a snapshot CSV and return as JSON array.
+        Names: pre_market_09_08, post_settlement, market_open, eod, live_leaderboard
+        """
+        import csv as _csv
+
+        name_map = {
+            "pre_market":       "pre_market_09_08.csv",
+            "post_settlement":  "pre_market_settlement.csv",
+            "market_open":      "market_open.csv",
+            "eod":              "eod.csv",
+            "live_leaderboard": "live_leaderboard.csv",
+        }
+        filename = name_map.get(name)
+        if not filename:
+            raise HTTPException(404, f"Unknown snapshot: {name}")
+
+        snapshots_dir = Path(
+            _state_ref.get("config", {}).get("paths", {}).get("snapshots", "data/snapshots")
+        )
+        filepath = snapshots_dir / filename
+        if not filepath.exists():
+            return {"rows": [], "file": filename, "exists": False}
+
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                reader = _csv.DictReader(f)
+                rows = list(reader)
+            # Convert numeric fields
+            for row in rows:
+                for key in ("ltp", "prev_close", "open", "high", "low", "change_pct", "volume"):
+                    if key in row:
+                        try:
+                            row[key] = float(row[key])
+                        except (ValueError, TypeError):
+                            pass
+            return {"rows": rows, "file": filename, "exists": True}
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    # ── Analytics ────────────────────────────────────────────────────────
+
+    @app.get("/analytics/overtakes")
+    def get_overtakes():
+        """Return the overtake events from the evaluation queue."""
+        overtakes = []
+        try:
+            with _state_ref["locks"]["strategy"]:
+                queue = _state_ref.get("strategy", {}).get("evaluation_queue", [])
+                for item in queue:
+                    ot = item.get("overtake", {})
+                    overtakes.append({
+                        "queue_id":       item.get("queue_id"),
+                        "timestamp_ist":  ot.get("timestamp_ist", ""),
+                        "category":       ot.get("category", ""),
+                        "symbol":         ot.get("symbol", ""),
+                        "old_rank":       ot.get("old_rank"),
+                        "change_pct":     ot.get("change_pct"),
+                        "ltp":            ot.get("ltp"),
+                        "previous_rank_1": ot.get("previous_rank_1", ""),
+                        "status":         item.get("status", ""),
+                        "reject_reason":  item.get("reject_reason"),
+                    })
+        except (KeyError, TypeError):
+            pass
+        return {"overtakes": overtakes}
+
+    # ── Reports ──────────────────────────────────────────────────────────
+
+    @app.get("/reports/dates")
+    def report_dates():
+        """List available report dates (subdirs in data/)."""
+        data_dir = ROOT / "data"
+        if not data_dir.exists():
+            return {"dates": []}
+        dates = sorted(
+            [d.name for d in data_dir.iterdir()
+             if d.is_dir() and len(d.name) == 10 and d.name[4] == "-"],
+            reverse=True,
+        )
+        return {"dates": dates}
+
+    @app.get("/reports/{date}/positions")
+    def report_positions(date: str):
+        """Return closed position snapshots for a given date."""
+        positions_dir = ROOT / "data" / date / "positions"
+        if not positions_dir.exists():
+            return {"positions": []}
+        positions = []
+        for fp in sorted(positions_dir.glob("*.json")):
+            try:
+                positions.append(json.loads(fp.read_text(encoding="utf-8")))
+            except Exception:
+                continue
+        return {"positions": positions}
+
+    @app.get("/reports/{date}/trades")
+    def report_trades(date: str):
+        """Return trade/signal CSVs for a given date."""
+        import csv as _csv
+        data_dir = ROOT / "data" / date
+        trades = []
+        for csv_name in ("signals.csv", "trades.csv"):
+            csv_path = data_dir / csv_name
+            if csv_path.exists():
+                try:
+                    with open(csv_path, "r", encoding="utf-8") as f:
+                        trades.extend(list(_csv.DictReader(f)))
+                except Exception:
+                    continue
+        return {"trades": trades}
+
+    @app.get("/reports/{date}/signals")
+    def report_signals(date: str):
+        """Return signal log for a given date."""
+        import csv as _csv
+        csv_path = ROOT / "data" / date / "signals.csv"
+        if not csv_path.exists():
+            return {"signals": []}
+        try:
+            with open(csv_path, "r", encoding="utf-8") as f:
+                signals = list(_csv.DictReader(f))
+            return {"signals": signals}
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.get("/reports/{date}/download")
+    def report_download(date: str):
+        """Download all report data for a date as a ZIP or Excel file."""
+        import io
+        import zipfile
+
+        data_dir = ROOT / "data" / date
+        if not data_dir.exists():
+            raise HTTPException(404, f"No data for {date}")
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for fp in sorted(data_dir.rglob("*")):
+                if fp.is_file() and fp.suffix in (".csv", ".json", ".log"):
+                    zf.write(fp, fp.relative_to(data_dir))
+
+        buf.seek(0)
+        from fastapi.responses import StreamingResponse
+        return StreamingResponse(
+            buf,
+            media_type="application/zip",
+            headers={"Content-Disposition": f"attachment; filename=report_{date}.zip"},
+        )
+
     # ── Logs ──────────────────────────────────────────────────────────────
 
     @app.get("/logs/files")
@@ -703,7 +868,7 @@ def _apply_system_to_ssot(state: dict, sys_cfg: dict) -> None:
     try:
         with state["locks"]["config"]:
             cfg = state["config"]
-            for key in ("display", "google_sheets", "api_server", "gui_auth"):
+            for key in ("api_server", "gui_auth"):
                 if key in sys_cfg:
                     cfg[key] = sys_cfg[key]
             mkt = sys_cfg.get("market", {})

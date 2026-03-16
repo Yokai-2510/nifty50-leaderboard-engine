@@ -2,9 +2,9 @@ import { useState } from "react";
 import { useRuntime } from "../state/RuntimeContext";
 import type { ConnectivityResult } from "../types";
 
-/* ──────────────────────────────────────────────────────────────
-   Connections Page — System controls first, then service health.
-   ────────────────────────────────────────────────────────────── */
+/* ------------------------------------------------------------------
+   Connections Page — Backend info, system controls, service health.
+   ------------------------------------------------------------------ */
 
 interface ConnService {
   key: keyof ConnectivityResult;
@@ -16,7 +16,6 @@ interface ConnService {
 const SERVICES: ConnService[] = [
   { key: "backend", label: "Backend", desc: "FastAPI control plane on port 8080", icon: "\u2302" },
   { key: "upstox", label: "Upstox API", desc: "Broker REST + WebSocket connectivity", icon: "\u21C4" },
-  { key: "google_sheets", label: "Google Sheets", desc: "Trade log sync via service account", icon: "\u2630" },
 ];
 
 interface ControlAction {
@@ -43,6 +42,14 @@ function schedulerBadge(phase: string | undefined): string {
   if (p === "PHASE_1_FAIL") return "red";
   if (p === "STOPPED") return "red";
   return "neutral";
+}
+
+function pollAge(isoStr: string | null): string {
+  if (!isoStr) return "-";
+  const ageSec = Math.round((Date.now() - new Date(isoStr).getTime()) / 1000);
+  if (ageSec < 0) return "just now";
+  if (ageSec < 60) return `${ageSec}s ago`;
+  return `${Math.floor(ageSec / 60)}m ${ageSec % 60}s ago`;
 }
 
 export function ConnectionsPage() {
@@ -102,7 +109,30 @@ export function ConnectionsPage() {
         <div className={`toast ${toast.ok ? "success" : "danger"}`}>{toast.message}</div>
       ) : null}
 
-      {/* ── System Controls (first) ───────────────────────────────── */}
+      {/* -- Backend Connection Info ------------------------------ */}
+      <section className="card">
+        <div className="card-header">
+          <h4>Backend Connection</h4>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "12px 32px", alignItems: "center", padding: "8px 0" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span className={`service-dot ${state.connected ? "running" : "offline"}`} />
+            <span className={state.connected ? "text-success" : "text-danger"} style={{ fontWeight: 700 }}>
+              {state.connected ? "Connected" : "Disconnected"}
+            </span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            <span className="text-muted" style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: 1 }}>Base URL</span>
+            <span className="text-xs text-mono">{state.status ? "Configured" : "-"}</span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            <span className="text-muted" style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: 1 }}>Last Poll</span>
+            <span className="text-xs text-mono">{pollAge(state.lastStatusAt)}</span>
+          </div>
+        </div>
+      </section>
+
+      {/* -- System Controls ------------------------------------- */}
       <section className="card">
         <div className="card-header">
           <h4>System Controls</h4>
@@ -124,7 +154,7 @@ export function ConnectionsPage() {
         </div>
       </section>
 
-      {/* ── External Services ────────────────────────────────────── */}
+      {/* -- External Services ----------------------------------- */}
       <section className="card">
         <div className="card-header">
           <h4>External Services</h4>
@@ -153,7 +183,7 @@ export function ConnectionsPage() {
         </div>
       </section>
 
-      {/* ── Scheduler ────────────────────────────────────────────── */}
+      {/* -- Scheduler ------------------------------------------- */}
       <section className="card">
         <div className="card-header">
           <h4>Scheduler</h4>

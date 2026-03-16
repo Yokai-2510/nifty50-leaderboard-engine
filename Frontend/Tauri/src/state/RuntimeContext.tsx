@@ -28,7 +28,7 @@ export interface RuntimeActions {
   logout: () => void;
   refreshNow: () => Promise<void>;
   runConnectivityTest: () => Promise<ConnectivityResult | null>;
-  runControl: (action: "start" | "stop" | "exitAll" | "shutdown" | "restart") => Promise<ControlResult>;
+  runControl: (action: "start" | "stop" | "exitAll" | "shutdown" | "restart" | "killSwitch") => Promise<ControlResult>;
   exitPosition: (positionId: string) => Promise<ControlResult>;
   loadConfigFile: (name: ConfigName) => Promise<Record<string, unknown> | null>;
   saveConfigFile: (name: ConfigName, payload: Record<string, unknown>) => Promise<ControlResult>;
@@ -36,6 +36,13 @@ export interface RuntimeActions {
   loadLogFiles: () => Promise<LogFileMeta[]>;
   loadLogContent: (filepath: string, level: string, search: string, tags: string) => Promise<string[]>;
   getMarketData: () => Promise<Record<string, unknown> | null>;
+  getSnapshotData: (name: string) => Promise<Record<string, unknown> | null>;
+  getOvertakeLogs: () => Promise<Record<string, unknown>[] | null>;
+  getReportDates: () => Promise<string[]>;
+  getReportPositions: (date: string) => Promise<Record<string, unknown>[]>;
+  getReportTrades: (date: string) => Promise<Record<string, unknown>[]>;
+  getReportSignals: (date: string) => Promise<Record<string, unknown>[]>;
+  getReportDownloadUrl: (date: string) => string;
 }
 
 /* ──────────────────────────────────────────────────────────────
@@ -56,6 +63,7 @@ const RuntimeStateContext = createContext<RuntimeState>({
   lastStatusAt: null,
   lastPositionsAt: null,
   lastError: null,
+  initialLoadComplete: false,
 });
 
 const RuntimeActionsContext = createContext<RuntimeActions>(null!);
@@ -101,6 +109,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     lastStatusAt: null,
     lastPositionsAt: null,
     lastError: null,
+    initialLoadComplete: false,
   });
 
   const statusInFlightRef = useRef(false);
@@ -243,6 +252,10 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
             backend: { ...prev.backend, baseUrl: baseUrl.trim(), username, password },
           }));
           setState((prev) => ({ ...prev, authenticated: true, authBusy: false, authError: null, connected: true }));
+          try {
+            await refreshNow();
+            setState((prev) => ({ ...prev, initialLoadComplete: true }));
+          } catch { /* polling will retry */ }
           return true;
         }
         setState((prev) => ({ ...prev, authenticated: false, authBusy: false, authError: result?.message || "Invalid credentials", connected: false }));
@@ -253,7 +266,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
         return false;
       }
     },
-    [updateConfig],
+    [updateConfig, refreshNow],
   );
 
   const logout = useCallback(() => {
@@ -273,14 +286,15 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   }, [client]);
 
   const runControl = useCallback(
-    async (action: "start" | "stop" | "exitAll" | "shutdown" | "restart") => {
+    async (action: "start" | "stop" | "exitAll" | "shutdown" | "restart" | "killSwitch") => {
       try {
         const response =
           action === "start" ? await client.startTrading()
             : action === "stop" ? await client.stopTrading()
               : action === "exitAll" ? await client.exitAllPositions()
                 : action === "shutdown" ? await client.shutdown()
-                  : await client.restart();
+                  : action === "killSwitch" ? await client.killSwitch()
+                    : await client.restart();
         await refreshNow();
         return response ?? { ok: false, message: "No response" };
       } catch (error) {
@@ -368,12 +382,57 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     try { return await client.getMarketData() as Record<string, unknown>; } catch { return null; }
   }, [client]);
 
+  const getSnapshotData = useCallback(async (name: string): Promise<Record<string, unknown> | null> => {
+    try { return await client.getSnapshotData(name); } catch { return null; }
+  }, [client]);
+
+  const getOvertakeLogs = useCallback(async (): Promise<Record<string, unknown>[] | null> => {
+    try {
+      const result = await client.getOvertakeLogs();
+      return result?.overtakes ?? null;
+    } catch { return null; }
+  }, [client]);
+
+  const getReportDates = useCallback(async (): Promise<string[]> => {
+    try {
+      const result = await client.getReportDates();
+      return result?.dates ?? [];
+    } catch { return []; }
+  }, [client]);
+
+  const getReportPositions = useCallback(async (date: string): Promise<Record<string, unknown>[]> => {
+    try {
+      const result = await client.getReportPositions(date);
+      return result?.positions ?? [];
+    } catch { return []; }
+  }, [client]);
+
+  const getReportTrades = useCallback(async (date: string): Promise<Record<string, unknown>[]> => {
+    try {
+      const result = await client.getReportTrades(date);
+      return result?.trades ?? [];
+    } catch { return []; }
+  }, [client]);
+
+  const getReportSignals = useCallback(async (date: string): Promise<Record<string, unknown>[]> => {
+    try {
+      const result = await client.getReportSignals(date);
+      return result?.signals ?? [];
+    } catch { return []; }
+  }, [client]);
+
+  const getReportDownloadUrl = useCallback((date: string): string => {
+    return client.getReportDownloadUrl(date);
+  }, [client]);
+
   /* ── Stable actions ref (never changes identity) ────────────── */
   const actionsRef = useRef<RuntimeActions>(null!);
   actionsRef.current = {
     login, logout, refreshNow, runConnectivityTest, runControl,
     exitPosition, loadConfigFile, saveConfigFile, patchConfigLive,
     loadLogFiles, loadLogContent, getMarketData,
+    getSnapshotData, getOvertakeLogs, getReportDates,
+    getReportPositions, getReportTrades, getReportSignals, getReportDownloadUrl,
   };
 
   const stableActions = useMemo<RuntimeActions>(() => ({
@@ -389,6 +448,13 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     loadLogFiles: () => actionsRef.current.loadLogFiles(),
     loadLogContent: (...a) => actionsRef.current.loadLogContent(...a),
     getMarketData: () => actionsRef.current.getMarketData(),
+    getSnapshotData: (n) => actionsRef.current.getSnapshotData(n),
+    getOvertakeLogs: () => actionsRef.current.getOvertakeLogs(),
+    getReportDates: () => actionsRef.current.getReportDates(),
+    getReportPositions: (d) => actionsRef.current.getReportPositions(d),
+    getReportTrades: (d) => actionsRef.current.getReportTrades(d),
+    getReportSignals: (d) => actionsRef.current.getReportSignals(d),
+    getReportDownloadUrl: (d) => actionsRef.current.getReportDownloadUrl(d),
   }), []);
 
   return (

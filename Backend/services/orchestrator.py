@@ -15,7 +15,7 @@ Flow:
   9.  Start WebSocket service (IO + data-processor threads).
   10. Wait 3s for initial market data to flow.
   11. Run system checkup (data, WS, config health checks + optional position close).
-  12. Start strategy, snapshot, background, and display services.
+  12. Start strategy, snapshot, and background services.
   13. Block in keep-alive loop until is_running=False.
   14. Graceful shutdown (wait for threads to drain, print runtime).
 """
@@ -39,7 +39,7 @@ logger.add(
 # -----------------------------------------------------------------------------
 
 _BACKEND = Path(__file__).resolve().parent.parent   # -> Backend/
-sys.path.insert(0, str(_BACKEND / "modules"))       # utils, data_management, strategy, google_sheets, snapshots
+sys.path.insert(0, str(_BACKEND / "modules"))       # utils, data_management, strategy, snapshots
 sys.path.insert(0, str(_BACKEND))                   # services, brokers
 
 from utils.initialize_state               import initialize_state, start_session
@@ -51,17 +51,14 @@ from utils.upstox_auth                    import authenticate_upstox
 from utils.session_restore                import restore_session
 from utils.system_checkup                 import run_system_checkup
 from utils.preflight                      import run_preflight_checks
-from utils.system_utils                   import run_startup_diagnostics
 from data_management.nifty_50_fetcher     import fetch_nifty_50
 from data_management.instruments_manager  import fetch_master_contract, build_instrument_maps
 from services.websocket_service           import start_websocket_service
 from services.strategy_service            import start_strategy_service
 from services.snapshot_service            import start_snapshot_service
 from services.background_service          import start_background_service
-from services.google_sheets_service       import start_google_sheets_service
 from services.schedule_service            import start_schedule_service
 from services.api_server                  import start_api_server
-from utils.terminal_display               import start_display_service
 from utils.data_cleanup                   import cleanup_old_data
 from utils.market_calendar                import fetch_market_day_info
 
@@ -132,13 +129,10 @@ def main() -> None:
 
     run_preflight_checks(state)        # Startup readiness checks before strategy starts
     run_system_checkup(state)          # Health checks + optional close_positions_on_startup
-    run_startup_diagnostics(state)     # One-shot prints (capital, positions, etc.) if enabled
 
     start_strategy_service(state)      # Launch signal generator + position-worker threads
     start_snapshot_service(state)      # Launch timed snapshot thread (leaderboard, EOD, etc.)
     start_background_service(state)    # Launch capital-sync + hot-reload + status writer
-    start_google_sheets_service(state) # Launch Google Sheets sync (SSOT -> 9 tabs)
-    start_display_service(state)       # Launch live terminal dashboard (daemon thread)
 
     log.success("READY — all services running  |  Ctrl+C to exit")
 
@@ -175,13 +169,10 @@ def start_trading_session(state: dict) -> None:
 
     run_preflight_checks(state)
     run_system_checkup(state)
-    run_startup_diagnostics(state)
 
     start_strategy_service(state)
     start_snapshot_service(state)
     start_background_service(state)
-    start_google_sheets_service(state)
-    start_display_service(state)
 
     log.success("READY -- all services running  |  Ctrl+C to exit")
 

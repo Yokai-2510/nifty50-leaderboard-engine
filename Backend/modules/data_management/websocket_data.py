@@ -1,46 +1,22 @@
 """
-websocket_data — data processor thread: _raw_feeds → stocks, options, smart snapshots.
+websocket_data — data processor thread: _raw_feeds -> stocks, options, nifty_index SSOT.
 
 Flow:
-  1. Build stock_map (instrument_key → symbol) and option_map (instrument_key → (symbol, type, strike)).
-  2. Create smart snapshot dicts for stocks, options, nifty, and volume.
-  3. Register all snapshot dicts as module-level references for external access.
-  4. Each 1ms cycle: update stocks/options SSOT → update current in snapshots → if
-     capture_interval has elapsed, save to history, update lookback, recompute metrics.
-
-Smart Snapshot structure per instrument:
-  current    — latest tick data (updated every 1ms cycle).
-  lookback   — data from ~lookback_seconds ago (updated each capture).
-  _history   — small periodic deque (maxlen = lookback_seconds / capture_interval + 1).
-  _last_cap  — epoch of the last history capture.
-  metrics    — pre-computed indicators updated each capture interval:
-               velocity_pct, iv_delta, depth_pressure, composite_score, valid.
+  1. Build stock_map (instrument_key -> symbol) and option_map (instrument_key -> (symbol, type, strike)).
+  2. Each 1ms cycle: update stocks/options/nifty SSOT from _raw_feeds.
 
 Functions:
   start_data_processor          — starts WS_DataProcessor daemon thread; returns True.
-  get_ring_buffers_ref          — returns the module-level _STOCK_SNAPSHOTS dict.
-  get_option_ring_buffers_ref   — returns the module-level _OPTION_SNAPSHOTS dict.
-  get_nifty_ring_buffer_ref     — returns the module-level _NIFTY_SNAPSHOT dict.
-  get_stock_volume_buffers_ref  — returns the module-level _STOCK_VOLUME_SNAPSHOTS dict.
 
 Notes:
-  - Memory: ~31 small dicts per option instrument vs ~10 000 raw tuples previously.
-  - No linear scan at signal time — velocity and other metrics are always pre-computed.
-  - All option_snapshot lookups use instrument_key (not symbol) as key.
-  - Consumers check snapshot["metrics"]["valid"] before reading metrics.
+  - All option lookups use instrument_key (not symbol) as key.
   - prev_close is read from ltpc.cp (previous-day close), not from OHLC.
 """
 
 import time
 import threading
-from collections import deque
 
 _NIFTY_INSTRUMENT_KEY = "NSE_INDEX|Nifty 50"
-
-_STOCK_SNAPSHOTS       = None   # {symbol: SmartSnapshot}
-_OPTION_SNAPSHOTS      = None   # {instrument_key: SmartSnapshot}
-_NIFTY_SNAPSHOT        = None   # single SmartSnapshot dict
-_STOCK_VOLUME_SNAPSHOTS = None  # {symbol: SmartSnapshot}
 
 
 def start_data_processor(state):
@@ -56,82 +32,25 @@ def start_data_processor(state):
     return True
 
 
-def get_ring_buffers_ref():
-    """Get reference to stock smart snapshots {symbol: SmartSnapshot}."""
-    return _STOCK_SNAPSHOTS
-
-
-def get_option_ring_buffers_ref():
-    """Get reference to option smart snapshots {instrument_key: SmartSnapshot}."""
-    return _OPTION_SNAPSHOTS
-
-
-def get_nifty_ring_buffer_ref():
-    """Get reference to Nifty 50 smart snapshot dict."""
-    return _NIFTY_SNAPSHOT
-
-
-def get_stock_volume_buffers_ref():
-    """Get reference to stock volume smart snapshots {symbol: SmartSnapshot}."""
-    return _STOCK_VOLUME_SNAPSHOTS
-
-
 # ---------------------------------------------------------------------------
 # Main processing loop
 # ---------------------------------------------------------------------------
 
 def _process_loop(state):
     """Data processor loop."""
-    global _STOCK_SNAPSHOTS, _OPTION_SNAPSHOTS, _NIFTY_SNAPSHOT, _STOCK_VOLUME_SNAPSHOTS
-
     from data_management.websocket_utils import build_stock_token_map, build_option_token_map
     stock_map  = build_stock_token_map(state)
     option_map = build_option_token_map(state)
 
-    # Smart buffer config
-    sb_cfg           = state["config"]["websocket"].get("smart_buffer", {})
-    lookback_sec     = sb_cfg.get("lookback_seconds", 30)
-    capture_interval = sb_cfg.get("capture_interval_seconds", 1)
-    weights          = sb_cfg.get("composite_weights", {
-        "velocity": 0.5, "iv_delta": 0.25, "depth_pressure": 0.25
-    })
-    history_maxlen   = int(lookback_sec / max(capture_interval, 0.1)) + 1
-
-    # Initialise smart snapshot dicts
-    stock_snapshots = {
-        symbol: _make_stock_snapshot(history_maxlen)
-        for symbol in state["market_data"]["stocks"].keys()
-    }
-    _STOCK_SNAPSHOTS = stock_snapshots
-
-    option_snapshots = {
-        ikey: _make_option_snapshot(history_maxlen)
-        for ikey in option_map.keys()
-    }
-    _OPTION_SNAPSHOTS = option_snapshots
-
-    nifty_snapshot = _make_stock_snapshot(history_maxlen)
-    _NIFTY_SNAPSHOT = nifty_snapshot
-
-    volume_snapshots = {
-        symbol: _make_volume_snapshot(history_maxlen)
-        for symbol in state["market_data"]["stocks"].keys()
-    }
-    _STOCK_VOLUME_SNAPSHOTS = volume_snapshots
-
     print(
-        f"[WS] Data processor ready — {len(stock_map)} stocks | {len(option_map)} options | "
-        f"smart buffer: {lookback_sec}s lookback / {capture_interval}s capture"
+        f"[WS] Data processor ready — {len(stock_map)} stocks | {len(option_map)} options"
     )
 
     while state["system"]["is_running"]:
         try:
             _update_stocks(state, stock_map)
             _update_options(state, option_map)
-            _update_stock_snapshots(state, stock_snapshots, capture_interval, weights)
-            _update_nifty_snapshot(state, nifty_snapshot, capture_interval, weights)
-            _update_option_snapshots(state, option_map, option_snapshots, capture_interval, weights)
-            _update_volume_snapshots(state, volume_snapshots, capture_interval, weights)
+            _update_nifty(state)
             state["system"]["heartbeats"]["websocket_processor"] = time.time()
             time.sleep(0.001)
 
@@ -141,57 +60,7 @@ def _process_loop(state):
 
 
 # ---------------------------------------------------------------------------
-# Smart snapshot factories
-# ---------------------------------------------------------------------------
-
-def _make_option_snapshot(history_maxlen: int) -> dict:
-    return {
-        "current":   {"ts": 0.0, "ltp": 0.0, "iv": 0.0, "depth_imbalance": 0.0},
-        "lookback":  {"ts": 0.0, "ltp": 0.0, "iv": 0.0, "depth_imbalance": 0.0},
-        "_history":  deque(maxlen=history_maxlen),
-        "_last_cap": 0.0,
-        "metrics": {
-            "velocity_pct":    0.0,
-            "iv_delta":        0.0,
-            "depth_pressure":  0.0,
-            "composite_score": 0.0,
-            "valid":           False,
-            "last_updated":    0.0,
-        },
-    }
-
-
-def _make_stock_snapshot(history_maxlen: int) -> dict:
-    return {
-        "current":   {"ts": 0.0, "ltp": 0.0},
-        "lookback":  {"ts": 0.0, "ltp": 0.0},
-        "_history":  deque(maxlen=history_maxlen),
-        "_last_cap": 0.0,
-        "metrics": {
-            "velocity_pct": 0.0,
-            "valid":        False,
-            "last_updated": 0.0,
-        },
-    }
-
-
-def _make_volume_snapshot(history_maxlen: int) -> dict:
-    return {
-        "current":   {"ts": 0.0, "volume": 0},
-        "lookback":  {"ts": 0.0, "volume": 0},
-        "_history":  deque(maxlen=history_maxlen),
-        "_last_cap": 0.0,
-        "metrics": {
-            "volume_delta": 0,
-            "valid":        False,
-            "last_updated": 0.0,
-        },
-    }
-
-
-# ---------------------------------------------------------------------------
-# SSOT update functions (stocks + options → state["market_data"])
-# These are unchanged from the original implementation.
+# SSOT update functions (stocks + options + nifty -> state["market_data"])
 # ---------------------------------------------------------------------------
 
 def _update_stocks(state, stock_map):
@@ -308,36 +177,8 @@ def _update_options(state, option_map):
                 continue
 
 
-# ---------------------------------------------------------------------------
-# Smart snapshot update functions
-# ---------------------------------------------------------------------------
-
-def _update_stock_snapshots(state, stock_snapshots, capture_interval, weights):
-    """Update stock smart snapshots from SSOT stocks dict."""
-    current_time = time.time()
-
-    with state["locks"]["market_data"]:
-        stocks = state["market_data"]["stocks"]
-
-        for symbol, snap in stock_snapshots.items():
-            stock = stocks.get(symbol)
-            if not stock:
-                continue
-            ltp = stock.get("ltp", 0.0)
-            if ltp <= 0:
-                continue
-
-            snap["current"]["ts"]  = current_time
-            snap["current"]["ltp"] = ltp
-
-            if current_time - snap["_last_cap"] >= capture_interval:
-                _capture_and_compute_stock(snap, current_time, weights)
-
-
-def _update_nifty_snapshot(state, nifty_snapshot, capture_interval, weights):
-    """Read Nifty 50 index feed → nifty_index SSOT and nifty_snapshot."""
-    current_time = time.time()
-
+def _update_nifty(state):
+    """Read Nifty 50 index feed -> nifty_index SSOT."""
     with state["locks"]["market_data"]:
         feed = state["market_data"]["_raw_feeds"].get(_NIFTY_INSTRUMENT_KEY)
         if not feed:
@@ -366,149 +207,5 @@ def _update_nifty_snapshot(state, nifty_snapshot, capture_interval, weights):
                     nifty["high"] = float(daily.get("high", 0))
                     nifty["low"]  = float(daily.get("low", 0))
 
-                nifty_snapshot["current"]["ts"]  = current_time
-                nifty_snapshot["current"]["ltp"] = ltp
-
-                if current_time - nifty_snapshot["_last_cap"] >= capture_interval:
-                    _capture_and_compute_stock(nifty_snapshot, current_time, weights)
-
         except Exception:
             pass
-
-
-def _update_option_snapshots(state, option_map, option_snapshots, capture_interval, weights):
-    """Update option smart snapshots from SSOT options dict."""
-    current_time = time.time()
-
-    with state["locks"]["market_data"]:
-        options = state["market_data"]["options"]
-
-        for instrument_key, (symbol, opt_type, strike) in option_map.items():
-            opt = options.get(symbol, {}).get(opt_type, {}).get(strike)
-            if not opt:
-                continue
-
-            ltp = opt["ltpc"]["ltp"]
-            if ltp <= 0:
-                continue
-
-            iv  = opt.get("iv", 0.0)
-            tbq = opt.get("tbq", 0)
-            tsq = opt.get("tsq", 0)
-            depth_imbalance = (tbq - tsq) / (tbq + tsq) if (tbq + tsq) > 0 else 0.0
-
-            snap = option_snapshots.get(instrument_key)
-            if snap is None:
-                continue
-
-            snap["current"]["ts"]              = current_time
-            snap["current"]["ltp"]             = ltp
-            snap["current"]["iv"]              = iv
-            snap["current"]["depth_imbalance"] = depth_imbalance
-
-            if current_time - snap["_last_cap"] >= capture_interval:
-                _capture_and_compute_option(snap, current_time, weights)
-
-
-def _update_volume_snapshots(state, volume_snapshots, capture_interval, weights):
-    """Update stock volume smart snapshots from SSOT stocks dict."""
-    current_time = time.time()
-
-    with state["locks"]["market_data"]:
-        stocks = state["market_data"]["stocks"]
-
-        for symbol, snap in volume_snapshots.items():
-            stock = stocks.get(symbol)
-            if not stock:
-                continue
-            volume = stock.get("volume", 0)
-            if volume <= 0:
-                continue
-
-            snap["current"]["ts"]     = current_time
-            snap["current"]["volume"] = volume
-
-            if current_time - snap["_last_cap"] >= capture_interval:
-                _capture_and_compute_volume(snap, current_time, weights)
-
-
-# ---------------------------------------------------------------------------
-# Capture + metric computation helpers
-# ---------------------------------------------------------------------------
-
-def _capture_and_compute_stock(snap: dict, current_time: float, weights: dict) -> None:
-    """Save current data to history; update lookback; recompute stock velocity."""
-    snap["_history"].append(dict(snap["current"]))
-    snap["_last_cap"] = current_time
-
-    hist = snap["_history"]
-    if len(hist) < 2:
-        return
-
-    lookback = hist[0]
-    snap["lookback"] = dict(lookback)
-
-    ref_ltp = lookback.get("ltp", 0.0)
-    cur_ltp = snap["current"]["ltp"]
-    if ref_ltp <= 0 or cur_ltp <= 0:
-        snap["metrics"]["valid"] = False
-        return
-
-    snap["metrics"]["velocity_pct"] = round(((cur_ltp - ref_ltp) / ref_ltp) * 100, 4)
-    snap["metrics"]["valid"]        = True
-    snap["metrics"]["last_updated"] = current_time
-
-
-def _capture_and_compute_option(snap: dict, current_time: float, weights: dict) -> None:
-    """Save current data to history; update lookback; recompute option metrics."""
-    snap["_history"].append(dict(snap["current"]))
-    snap["_last_cap"] = current_time
-
-    hist = snap["_history"]
-    if len(hist) < 2:
-        return
-
-    lookback = hist[0]
-    snap["lookback"] = dict(lookback)
-
-    ref_ltp = lookback.get("ltp", 0.0)
-    cur_ltp = snap["current"]["ltp"]
-    if ref_ltp <= 0 or cur_ltp <= 0:
-        snap["metrics"]["valid"] = False
-        return
-
-    velocity_pct   = round(((cur_ltp - ref_ltp) / ref_ltp) * 100, 4)
-    iv_delta       = round(snap["current"]["iv"] - lookback.get("iv", 0.0), 4)
-    depth_pressure = round(snap["current"]["depth_imbalance"], 4)
-
-    vel_w   = weights.get("velocity",      0.5)
-    iv_w    = weights.get("iv_delta",      0.25)
-    depth_w = weights.get("depth_pressure", 0.25)
-
-    composite = round(
-        velocity_pct * vel_w + iv_delta * iv_w + depth_pressure * depth_w, 4
-    )
-
-    snap["metrics"]["velocity_pct"]    = velocity_pct
-    snap["metrics"]["iv_delta"]        = iv_delta
-    snap["metrics"]["depth_pressure"]  = depth_pressure
-    snap["metrics"]["composite_score"] = composite
-    snap["metrics"]["valid"]           = True
-    snap["metrics"]["last_updated"]    = current_time
-
-
-def _capture_and_compute_volume(snap: dict, current_time: float, weights: dict) -> None:
-    """Save current volume to history; compute volume delta."""
-    snap["_history"].append(dict(snap["current"]))
-    snap["_last_cap"] = current_time
-
-    hist = snap["_history"]
-    if len(hist) < 2:
-        return
-
-    lookback = hist[0]
-    snap["lookback"] = dict(lookback)
-
-    snap["metrics"]["volume_delta"] = snap["current"]["volume"] - lookback.get("volume", 0)
-    snap["metrics"]["valid"]        = True
-    snap["metrics"]["last_updated"] = current_time

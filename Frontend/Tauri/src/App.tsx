@@ -2,40 +2,44 @@ import { useMemo, useState, type CSSProperties } from "react";
 import { AppConfigProvider, useAppConfig } from "./state/AppConfigContext";
 import { RuntimeProvider, useRuntime } from "./state/RuntimeContext";
 import { Sidebar } from "./components/Sidebar";
+import { LoadingScreen } from "./components/LoadingScreen";
 import { LoginPage } from "./pages/LoginPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { TradesPage } from "./pages/TradesPage";
+import { AnalyticsPage } from "./pages/AnalyticsPage";
+import { ReportsPage } from "./pages/ReportsPage";
 import { StatusPage } from "./pages/StatusPage";
 import { StrategyPage } from "./pages/StrategyPage";
 import { SystemPage } from "./pages/SystemPage";
 import { CredentialsPage } from "./pages/CredentialsPage";
 import { LogsPage } from "./pages/LogsPage";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
-import { SettingsPage } from "./pages/SettingsPage";
 import type { NavPage } from "./types";
 
 const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: string }> = [
   { id: "dashboard", label: "Dashboard", icon: "\u25A3" },
   { id: "trades", label: "Trades", icon: "\u21C4" },
+  { id: "analytics", label: "Analytics", icon: "\u25C8" },
+  { id: "reports", label: "Reports", icon: "\u25A4" },
   { id: "status", label: "Status", icon: "\u25CE" },
   { id: "strategy", label: "Strategy", icon: "\u27E1" },
   { id: "system", label: "System", icon: "\u2630" },
   { id: "credentials", label: "Credentials", icon: "\u26BF" },
   { id: "logs", label: "Logs", icon: "\u2261" },
   { id: "connections", label: "Connections", icon: "\u2295" },
-  { id: "settings", label: "Settings", icon: "\u2699" },
 ];
 
 const PAGE_META: Record<NavPage, { title: string; sub: string }> = {
   dashboard: { title: "Dashboard", sub: "System overview and live controls" },
   trades: { title: "Trades", sub: "Active and closed positions" },
+  analytics: { title: "Analytics", sub: "Overtake logs and leaderboard snapshots" },
+  reports: { title: "Reports", sub: "Historical session reports" },
   status: { title: "Status", sub: "Service health and runtime info" },
   strategy: { title: "Strategy", sub: "Strategy configuration" },
   system: { title: "System", sub: "System configuration" },
   credentials: { title: "Credentials", sub: "API keys and service accounts" },
   logs: { title: "Logs", sub: "Structured log viewer" },
   connections: { title: "Connections", sub: "Connectivity tests and system controls" },
-  settings: { title: "Settings", sub: "Desktop app preferences" },
 };
 
 function RootContent() {
@@ -68,6 +72,14 @@ function RootContent() {
         error={state.authError}
         onLogin={handleLogin}
       />
+    );
+  }
+
+  if (!state.initialLoadComplete) {
+    return (
+      <div className={`${themeClass}`} style={shellStyle}>
+        <LoadingScreen progress={65} statusText="Loading market data..." />
+      </div>
     );
   }
 
@@ -108,10 +120,15 @@ function renderPage(
           activePositions={state.activePositions}
           closedPositions={state.closedPositions}
           onControl={(action) => actions.runControl(action)}
+          onKillSwitch={() => actions.runControl("killSwitch")}
         />
       );
     case "trades":
       return <TradesPage active={state.activePositions} closed={state.closedPositions} onExit={actions.exitPosition} />;
+    case "analytics":
+      return <AnalyticsPage />;
+    case "reports":
+      return <ReportsPage />;
     case "status":
       return (
         <StatusPage
@@ -131,8 +148,6 @@ function renderPage(
       return <LogsPage />;
     case "connections":
       return <ConnectionsPage />;
-    case "settings":
-      return <SettingsPage />;
     default:
       return null;
   }

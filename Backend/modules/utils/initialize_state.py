@@ -70,7 +70,6 @@ def initialize_state() -> Dict[str, Any]:
                 "snapshot_service":    0.0,
                 "broker_sync":         0.0,
                 "background":          0.0,
-                "google_sheets":       0.0,
                 "schedule":            0.0
             },
 

@@ -32,7 +32,6 @@ def run_preflight_checks(state: Dict[str, Any]) -> None:
     results.append(("Strategy config", _check_strategy_config(state)))
     results.append(("Internet",       _check_internet()))
     results.append(("Upstox API",     _check_upstox_api(state)))
-    results.append(("Google Sheets",  _check_google_sheets(state)))
 
     passed = sum(1 for _, ok in results if ok)
     total  = len(results)
@@ -114,25 +113,3 @@ def _check_upstox_api(state: Dict[str, Any]) -> bool:
         return False
 
 
-def _check_google_sheets(state: Dict[str, Any]) -> bool:
-    try:
-        gs_cfg = state.get("config", {}).get("google_sheets", {})
-        if not gs_cfg.get("enabled", False):
-            return True  # Not enabled => not a blocker.
-
-        creds = (
-            state.get("config", {})
-            .get("credentials", {})
-            .get("gsheets", {})
-        )
-        if not creds:
-            return False
-
-        from google.oauth2.service_account import Credentials
-        Credentials.from_service_account_info(
-            creds,
-            scopes=["https://www.googleapis.com/auth/spreadsheets"],
-        )
-        return True
-    except Exception:
-        return False

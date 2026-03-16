@@ -7,13 +7,12 @@ Order of operations:
                       If today is a holiday/weekend, stop here (no trading, but auth+fetch done)
   3. Nifty 50      -- fetch symbol list
   4. Instruments   -- fetch master contract and build maps
-  5. Google Sheets -- connectivity check
-  6. Upstox API    -- responsiveness check
-  7. Trial WS      -- quick WebSocket connect/disconnect
+  5. Upstox API    -- responsiveness check
+  6. Trial WS      -- quick WebSocket connect/disconnect
 
-Items 1-2 always run. Items 3-7 only run on trading days.
+Items 1-2 always run. Items 3-6 only run on trading days.
 If any of items 1-4 fail, passed=False and no trading occurs.
-Items 5-7 are non-critical (failure → warning only, still trade).
+Items 5-6 are non-critical (failure → warning only, still trade).
 
 Public:
   run_premarket_checks(state) -> dict   -- {"passed": bool, "results": [...]}
@@ -55,10 +54,7 @@ def run_premarket_checks(state: Dict[str, Any]) -> dict:
     ok, detail = _check_instruments(state)
     results.append(("Instruments", ok, detail))
 
-    # 5-7: Non-critical checks (warn only, do not block trading)
-    ok, detail = _check_google_sheets(state)
-    results.append(("Google Sheets", ok, detail))
-
+    # 5-6: Non-critical checks (warn only, do not block trading)
     ok, detail = _check_upstox_api(state)
     results.append(("Upstox API", ok, detail))
 
@@ -137,22 +133,6 @@ def _check_instruments(state: Dict[str, Any]) -> Tuple[bool, str]:
         return True, f"Ready ({opts} option chains)"
     except Exception as e:
         return False, f"Instruments error: {e}"
-
-
-def _check_google_sheets(state: Dict[str, Any]) -> Tuple[bool, str]:
-    try:
-        gs_cfg = state.get("config", {}).get("google_sheets", {})
-        if not gs_cfg.get("enabled", False):
-            return True, "Disabled (skipped)"
-        creds = state.get("config", {}).get("credentials", {}).get("gsheets", {})
-        if not creds:
-            return False, "No credentials found"
-        from google.oauth2.service_account import Credentials
-        Credentials.from_service_account_info(
-            creds, scopes=["https://www.googleapis.com/auth/spreadsheets"])
-        return True, "Credentials valid"
-    except Exception as e:
-        return False, f"GSheets error: {e}"
 
 
 def _check_upstox_api(state: Dict[str, Any]) -> Tuple[bool, str]:

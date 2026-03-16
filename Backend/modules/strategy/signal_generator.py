@@ -50,10 +50,7 @@ def generate_signals(state: dict) -> None:
     while state["system"]["is_running"]:
         try:
             if state["system"].get("trading_active", True) and _is_market_open(state):
-                from data_management.websocket_data import get_option_ring_buffers_ref
-                option_ring_buffers = get_option_ring_buffers_ref() or {}
-
-                update_direction_metrics(state, option_ring_buffers)
+                update_direction_metrics(state)
                 _try_bootstrap(state)
                 _process_overtake_queue(state)
 
@@ -319,10 +316,8 @@ def _write_rejected_csv(
 
 
 def _append_signal_summary_row(state: dict, row: dict) -> None:
-    # Keeps in-memory signal summary rows for live Google Sheets sync.
-    retention = (state.get("config", {})
-                 .get("google_sheets", {})
-                 .get("signal_summary_retention", 5000))
+    # Keeps in-memory signal summary rows for live sync.
+    retention = 5000
 
     with state["locks"]["signals"]:
         rows = state["signals"].setdefault("summary_rows", [])

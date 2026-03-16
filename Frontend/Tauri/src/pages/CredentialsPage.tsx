@@ -3,12 +3,10 @@ import { useRuntimeActions } from "../state/RuntimeContext";
 import { FormSection, PasswordField } from "../components/FormField";
 
 /* ──────────────────────────────────────────────────────────────
-   Credentials Page — Upstox + Google Sheets credential editor.
+   Credentials Page — Upstox credential editor only.
    Edits are LOCAL-only until Save is pressed.
    Uses useRuntimeActions() so polls never cause re-renders.
    ────────────────────────────────────────────────────────────── */
-
-type Tab = "upstox" | "google_sheets";
 
 function setNested(obj: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
   const clone = structuredClone(obj);
@@ -27,7 +25,6 @@ function setNested(obj: Record<string, unknown>, path: string, value: unknown): 
 export function CredentialsPage() {
   const actions = useRuntimeActions();
 
-  const [tab, setTab] = useState<Tab>("upstox");
   const [configData, setConfigData] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -38,7 +35,7 @@ export function CredentialsPage() {
 
   const loadedRef = useRef(false);
 
-  /* ── Load credentials from backend ─────────────────────────── */
+  /* -- Load credentials from backend ---------------------------- */
   const loadCredentials = useCallback(async () => {
     setLoading(true);
     const data = await actions.loadConfigFile("credentials");
@@ -56,7 +53,7 @@ export function CredentialsPage() {
     }
   }, [loadCredentials]);
 
-  /* ── Local-only patch (no network call) ────────────────────── */
+  /* -- Local-only patch (no network call) ----------------------- */
   const localPatch = useCallback(
     async (_keyPath: string, value: unknown): Promise<{ ok?: boolean }> => {
       setConfigData((prev) => {
@@ -69,7 +66,7 @@ export function CredentialsPage() {
     [],
   );
 
-  /* ── Save full config to backend ───────────────────────────── */
+  /* -- Save full config to backend ------------------------------ */
   async function handleSave() {
     if (!configData) return;
     setSaving(true);
@@ -85,30 +82,23 @@ export function CredentialsPage() {
     setTimeout(() => setToast(null), 4000);
   }
 
-  /* ── Test connectivity for current tab's service ─────────────── */
+  /* -- Test Upstox connectivity --------------------------------- */
   async function handleTest() {
     setTesting(true);
     setTestResult(null);
     const result = await actions.runConnectivityTest();
     if (result) {
-      if (tab === "upstox") {
-        setTestResult({
-          ok: result.upstox ?? false,
-          label: result.upstox ? "Upstox connected" : "Upstox unreachable",
-        });
-      } else {
-        setTestResult({
-          ok: result.google_sheets ?? false,
-          label: result.google_sheets ? "Google Sheets connected" : "Google Sheets unreachable",
-        });
-      }
+      setTestResult({
+        ok: result.upstox ?? false,
+        label: result.upstox ? "Upstox connected" : "Upstox unreachable",
+      });
     } else {
       setTestResult({ ok: false, label: "Connectivity test failed" });
     }
     setTesting(false);
   }
 
-  /* ── Render ─────────────────────────────────────────────────── */
+  /* -- Render --------------------------------------------------- */
   if (loading || !configData) {
     return (
       <div className="page-stack">
@@ -125,7 +115,7 @@ export function CredentialsPage() {
         <div className={`toast ${toast.ok ? "success" : "danger"}`}>{toast.message}</div>
       ) : null}
 
-      {/* ── Save / Test Bar ────────────────────────────────────────── */}
+      {/* -- Save / Test Bar --------------------------------------- */}
       <div className="save-bar">
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <button
@@ -134,7 +124,7 @@ export function CredentialsPage() {
             disabled={testing}
             onClick={() => void handleTest()}
           >
-            {testing ? "Testing..." : `Test ${tab === "upstox" ? "Upstox" : "Google Sheets"}`}
+            {testing ? "Testing..." : "Test Upstox"}
           </button>
           {testResult ? (
             <span className={testResult.ok ? "text-success text-sm" : "text-danger text-sm"}>
@@ -157,130 +147,59 @@ export function CredentialsPage() {
         </div>
       </div>
 
-      {/* ── Tab Bar ──────────────────────────────────────────────── */}
-      <div className="tab-bar">
-        <button
-          type="button"
-          className={`tab-btn ${tab === "upstox" ? "active" : ""}`}
-          onClick={() => { setTab("upstox"); setTestResult(null); }}
-        >
-          Upstox
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${tab === "google_sheets" ? "active" : ""}`}
-          onClick={() => { setTab("google_sheets"); setTestResult(null); }}
-        >
-          Google Sheets
-        </button>
-      </div>
+      {/* -- Upstox API Credentials -------------------------------- */}
+      <FormSection title="UPSTOX API">
+        <PasswordField
+          label="API Key"
+          desc="Your Upstox API key"
+          keyPath="upstox.api_key"
+          config={configData}
+          onPatch={localPatch}
+          width="lg"
+        />
+        <PasswordField
+          label="API Secret"
+          desc="Your Upstox API secret"
+          keyPath="upstox.api_secret"
+          config={configData}
+          onPatch={localPatch}
+          width="lg"
+        />
+        <PasswordField
+          label="Redirect URI"
+          desc="OAuth redirect URI registered with Upstox"
+          keyPath="upstox.redirect_uri"
+          config={configData}
+          onPatch={localPatch}
+          width="lg"
+        />
+        <PasswordField
+          label="TOTP Key"
+          desc="TOTP seed for automated login"
+          keyPath="upstox.totp_key"
+          config={configData}
+          onPatch={localPatch}
+          width="lg"
+        />
+        <PasswordField
+          label="Mobile Number"
+          desc="Registered mobile number"
+          keyPath="upstox.mobile_no"
+          config={configData}
+          onPatch={localPatch}
+          width="lg"
+        />
+        <PasswordField
+          label="PIN"
+          desc="Upstox login PIN"
+          keyPath="upstox.pin"
+          config={configData}
+          onPatch={localPatch}
+          width="lg"
+        />
+      </FormSection>
 
-      {/* ── Upstox Tab ───────────────────────────────────────────── */}
-      {tab === "upstox" ? (
-        <FormSection title="UPSTOX API">
-          <PasswordField
-            label="API Key"
-            desc="Your Upstox API key"
-            keyPath="upstox.api_key"
-            config={configData}
-            onPatch={localPatch}
-            width="lg"
-          />
-          <PasswordField
-            label="API Secret"
-            desc="Your Upstox API secret"
-            keyPath="upstox.api_secret"
-            config={configData}
-            onPatch={localPatch}
-            width="lg"
-          />
-          <PasswordField
-            label="Redirect URI"
-            desc="OAuth redirect URI registered with Upstox"
-            keyPath="upstox.redirect_uri"
-            config={configData}
-            onPatch={localPatch}
-            width="lg"
-          />
-          <PasswordField
-            label="TOTP Key"
-            desc="TOTP seed for automated login"
-            keyPath="upstox.totp_key"
-            config={configData}
-            onPatch={localPatch}
-            width="lg"
-          />
-          <PasswordField
-            label="Mobile Number"
-            desc="Registered mobile number"
-            keyPath="upstox.mobile_no"
-            config={configData}
-            onPatch={localPatch}
-            width="lg"
-          />
-          <PasswordField
-            label="PIN"
-            desc="Upstox login PIN"
-            keyPath="upstox.pin"
-            config={configData}
-            onPatch={localPatch}
-            width="lg"
-          />
-        </FormSection>
-      ) : null}
-
-      {/* ── Google Sheets Tab ────────────────────────────────────── */}
-      {tab === "google_sheets" ? (
-        <>
-          <FormSection title="GOOGLE SHEETS">
-            <PasswordField
-              label="Spreadsheet Name"
-              desc="Name of the target spreadsheet"
-              keyPath="google_sheets.spreadsheet_name"
-              config={configData}
-              onPatch={localPatch}
-              width="lg"
-            />
-            <PasswordField
-              label="Spreadsheet ID"
-              desc="Google Sheets spreadsheet ID from the URL"
-              keyPath="google_sheets.spreadsheet_id"
-              config={configData}
-              onPatch={localPatch}
-              width="lg"
-            />
-          </FormSection>
-
-          <FormSection title="SERVICE ACCOUNT">
-            <PasswordField
-              label="Client Email"
-              desc="Service account email address"
-              keyPath="google_sheets.client_email"
-              config={configData}
-              onPatch={localPatch}
-              width="lg"
-            />
-            <PasswordField
-              label="Project ID"
-              desc="Google Cloud project ID"
-              keyPath="google_sheets.project_id"
-              config={configData}
-              onPatch={localPatch}
-              width="lg"
-            />
-            <PasswordField
-              label="Private Key ID"
-              desc="Service account private key identifier"
-              keyPath="google_sheets.private_key_id"
-              config={configData}
-              onPatch={localPatch}
-              width="lg"
-            />
-          </FormSection>
-        </>
-      ) : null}
-
-      {/* ── Test Connection ────────────────────────────────────────── */}
+      {/* -- Test Connection Card ----------------------------------- */}
       <div className="card" style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px" }}>
         <button
           type="button"
@@ -288,7 +207,7 @@ export function CredentialsPage() {
           disabled={testing}
           onClick={() => void handleTest()}
         >
-          {testing ? "Testing..." : `Test ${tab === "upstox" ? "Upstox" : "Google Sheets"}`}
+          {testing ? "Testing..." : "Test Upstox Connection"}
         </button>
         {testResult ? (
           <span className={testResult.ok ? "text-success text-sm" : "text-danger text-sm"}>

@@ -3,7 +3,6 @@ background_service — periodic background tasks in daemon threads.
 
 Threads:
   Background     — capital sync + system status.
-  SSOTDump       — periodically writes SSOT config back to disk JSON files.
   LivePositions  — positions API poll every 1s (live mode only, market hours only).
 """
 
@@ -31,18 +30,6 @@ def start_background_service(state: Dict[str, Any]) -> None:
         args=(state,),
         daemon=True
     ).start()
-
-    # SSOT dump thread — periodically writes in-memory config back to disk JSON files.
-    dump_cfg = state["config"].get("ssot_dump", {})
-    if dump_cfg.get("enabled", True):
-        threading.Thread(
-            target=_ssot_dump_loop,
-            name="SSOTDump",
-            args=(state,),
-            daemon=True
-        ).start()
-        print(f"[BG] SSOT dump thread started "
-              f"(interval={dump_cfg.get('interval_seconds', 60)}s)")
 
     # LivePositions thread — only in live mode; provides 1s broker PnL + manual close detection.
     mode = state["config"]["strategy"]["trading_mode"].get("mode", "paper")
@@ -259,72 +246,6 @@ def _detect_manual_close(position: dict, broker_p: dict) -> None:
         f" | broker qty=0 | last_price={broker_p.get('last_price', 'N/A')}"
         f" | pnl={broker_p.get('pnl', 'N/A')}"
     )
-
-
-# ---------------------------------------------------------------------------
-# SSOT → JSON periodic dump
-# ---------------------------------------------------------------------------
-
-def _ssot_dump_loop(state: Dict[str, Any]) -> None:
-    """
-    Dumps in-memory SSOT config to JSON files on disk every interval_seconds.
-    Writes:
-      source/strategy_configs.json  — full strategy config from state["config"]["strategy"]
-      source/system_configs.json    — categorical system config reconstructed from flat SSOT
-    Note: data.paths is NOT overwritten (those are runtime absolute paths;
-    the template strings live only in the source JSON).
-    """
-    import copy
-    from utils.config_loader import build_system_config_from_ssot
-
-    dump_cfg   = state["config"].get("ssot_dump", {})
-    interval   = dump_cfg.get("interval_seconds", 60)
-    source_dir = Path(state["config"]["paths"].get("source", "source"))
-
-    # First dump after one full interval
-    time.sleep(interval)
-
-    while state["system"]["is_running"]:
-        try:
-            # 1. Strategy config dump
-            strategy_path = source_dir / "strategy_configs.json"
-            with state["locks"]["config"]:
-                strategy_cfg = copy.deepcopy(state["config"]["strategy"])
-            strategy_path.write_text(
-                json.dumps(strategy_cfg, indent=2), encoding="utf-8"
-            )
-
-            # 2. System config dump — read existing, update all sections except data.paths
-            system_path = source_dir / "system_configs.json"
-            if system_path.exists():
-                try:
-                    existing = json.loads(system_path.read_text(encoding="utf-8"))
-                except Exception:
-                    existing = {}
-            else:
-                existing = {}
-
-            with state["locks"]["config"]:
-                sys_sections = build_system_config_from_ssot(state)
-
-            # Overwrite all sections except data.paths
-            for key, val in sys_sections.items():
-                if key == "data":
-                    # Preserve data.paths from existing file
-                    existing.setdefault("data", {})
-                    for sub_key, sub_val in val.items():
-                        existing["data"][sub_key] = sub_val
-                else:
-                    existing[key] = val
-
-            system_path.write_text(
-                json.dumps(existing, indent=2), encoding="utf-8"
-            )
-
-        except Exception as e:
-            print(f"[BG] SSOT dump error: {e}")
-
-        time.sleep(interval)
 
 
 # ---------------------------------------------------------------------------

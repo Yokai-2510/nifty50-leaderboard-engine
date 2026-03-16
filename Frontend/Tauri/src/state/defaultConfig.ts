@@ -12,10 +12,11 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     statusMs: 700,
     positionsMs: 900,
     logsMs: 3000,
+    leaderboardMs: 2000,
   },
   preferences: {
-    theme: "deep_ocean",
-    accentHex: "#0ea5e9",
+    theme: "obsidian",
+    accentHex: "#3b82f6",
     autoRefresh: true,
   },
   cache: {
@@ -48,6 +49,7 @@ export function sanitizeAppConfig(input: unknown): AppConfig {
         DEFAULT_APP_CONFIG.polling.positionsMs,
       ),
       logsMs: clampNumber(src.polling?.logsMs, 1000, 30000, DEFAULT_APP_CONFIG.polling.logsMs),
+      leaderboardMs: clampNumber(src.polling?.leaderboardMs, 500, 10000, DEFAULT_APP_CONFIG.polling.leaderboardMs),
     },
     preferences: {
       theme: normalizeTheme(src.preferences?.theme),
@@ -71,8 +73,11 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
 }
 
 function normalizeTheme(value: unknown): AppConfig["preferences"]["theme"] {
-  if (value === "snow_graphite" || value === "terminal_green" || value === "deep_ocean") {
+  if (value === "obsidian" || value === "arctic" || value === "midnight" || value === "ember") {
     return value;
   }
-  return "deep_ocean";
+  // Migrate old themes
+  if (value === "deep_ocean" || value === "terminal_green") return "obsidian";
+  if (value === "snow_graphite") return "arctic";
+  return "obsidian";
 }

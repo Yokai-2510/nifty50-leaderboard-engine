@@ -224,5 +224,38 @@ export class ApiClient {
       timeoutMs: 12000,
     });
   }
+
+  killSwitch() {
+    return this.request<ControlResult>("POST", "/control/kill_switch");
+  }
+
+  getSnapshotData(name: string) {
+    return this.request<Record<string, unknown>>("GET", `/snapshots/${name}`);
+  }
+
+  getOvertakeLogs() {
+    return this.request<{ overtakes: Record<string, unknown>[] }>("GET", "/analytics/overtakes");
+  }
+
+  getReportDates() {
+    return this.request<{ dates: string[] }>("GET", "/reports/dates");
+  }
+
+  getReportPositions(date: string) {
+    return this.request<{ positions: Record<string, unknown>[] }>("GET", `/reports/${date}/positions`);
+  }
+
+  getReportTrades(date: string) {
+    return this.request<{ trades: Record<string, unknown>[] }>("GET", `/reports/${date}/trades`);
+  }
+
+  getReportSignals(date: string) {
+    return this.request<{ signals: Record<string, unknown>[] }>("GET", `/reports/${date}/signals`);
+  }
+
+  getReportDownloadUrl(date: string) {
+    const root = this.getBaseUrl().trim().replace(/\/+$/, "");
+    return `${root}/reports/${date}/download`;
+  }
 }
 

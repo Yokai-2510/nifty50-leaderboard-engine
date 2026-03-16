@@ -9,11 +9,6 @@
       "nifty_fetch_timeout": 10,
       "master_contract_timeout": 60,
       "browser_auth_timeout_ms": 60000
-    },
-    "force_fetch": {
-      "login": true,
-      "nifty50": true,
-      "instruments": true
     }
   },
   "auth": {
@@ -69,15 +64,6 @@
     },
     "websocket": {
       "subscription_mode": "full",
-      "smart_buffer": {
-        "lookback_seconds": 30,
-        "capture_interval_seconds": 1,
-        "composite_weights": {
-          "velocity": 0.5,
-          "iv_delta": 0.25,
-          "depth_pressure": 0.25
-        }
-      },
       "heartbeat_interval_seconds": 15,
       "log_interval_seconds": 60
     }
@@ -139,46 +125,6 @@
       "filename": "live_leaderboard.csv"
     }
   },
-  "display": {
-    "interval_seconds": 3,
-    "clear_screen": true,
-    "sections": {
-      "system": false,
-      "capital": false,
-      "leaderboard": true,
-      "signals": false,
-      "positions": true,
-      "pnl": true,
-      "heartbeats": false
-    }
-  },
-  "google_sheets": {
-    "enabled": true,
-    "update_interval_seconds": 2,
-    "reconnect_retry_seconds": 5,
-    "clear_sheet_on_startup": false,
-    "format_on_start": false,
-    "reuse_existing_by_title": true,
-    "spreadsheet_id": "1iJSXJkM2cWoyPD1DMdyFmH2WxWbgyZYzn0HXVQl_0yg",
-    "spreadsheet_name": "Rank Momentum Paper Trade",
-    "max_position_rows": 2000,
-    "clear_time_window": {
-      "enabled": true,
-      "earliest": "08:30:00",
-      "latest": "08:45:00"
-    },
-    "sheet_names": {
-      "summary_dashboard": "Dashboard",
-      "active_positions": "Active_Positions",
-      "closed_positions": "Closed_Positions",
-      "live_leaderboard": "Live_Leaderboard",
-      "pre_settlement": "Pre_Settlement",
-      "post_settlement": "Post_Settlement",
-      "market_open": "Market_Open",
-      "eod": "EOD",
-      "overtake_logs": "Overtake_Logs"
-    }
-  },
   "services": {
     "background_service": {
       "capital_sync_interval_seconds": 1
@@ -186,16 +132,6 @@
     "resume": {
       "resume_on_restart": true,
       "close_positions_on_startup": false
-    },
-    "startup_diagnostics": {
-      "print_capital": false,
-      "print_broker_positions": false,
-      "print_session_stats": false,
-      "print_leaderboard": false
-    },
-    "ssot_dump": {
-      "enabled": false,
-      "interval_seconds": 60
     },
     "system_status": {
       "enabled": true,
@@ -228,7 +164,6 @@
   },
   "quick_links": {
     "upstox_url": "https://upstox.com",
-    "google_sheets_url": "https://docs.google.com/spreadsheets/d/1iJSXJkM2cWoyPD1DMdyFmH2WxWbgyZYzn0HXVQl_0yg",
     "user_guide_path": "Docs/User_Guide.md",
     "cloud_server_url": ""
   }

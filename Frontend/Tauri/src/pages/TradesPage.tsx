@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import type { ControlResult, PositionRecord } from "../types";
 
-/* ── Position Detail Modal ─────────────────────────────────────── */
+/* ── Position Detail Modal (active trades only) ──────────────── */
 function PositionDetailModal({ pos, onClose }: { pos: PositionRecord; onClose: () => void }) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -24,6 +24,81 @@ function PositionDetailModal({ pos, onClose }: { pos: PositionRecord; onClose: (
   );
 }
 
+/* ── Closed Position Detail Panel ────────────────────────────── */
+type DetailCategory = "position" | "entry" | "exit" | "stats" | "advanced";
+
+const DETAIL_TABS: { id: DetailCategory; label: string }[] = [
+  { id: "position", label: "Position Details" },
+  { id: "entry", label: "Entry Details" },
+  { id: "exit", label: "Exit Details" },
+  { id: "stats", label: "Stats" },
+  { id: "advanced", label: "Advanced" },
+];
+
+function DetailPanel({ pos }: { pos: PositionRecord }) {
+  const [cat, setCat] = useState<DetailCategory>("position");
+
+  function getFields(): Record<string, unknown> {
+    switch (cat) {
+      case "position":
+        return pos.position_details ?? {};
+      case "entry":
+        return pos.entry_details ?? {};
+      case "exit":
+        return pos.exit_details ?? {};
+      case "stats":
+        return pos.position_stats ?? {};
+      case "advanced": {
+        const known = new Set(["position_details", "instrument_details", "entry_details", "exit_details", "position_stats"]);
+        const extra: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(pos)) {
+          if (!known.has(k)) extra[k] = v;
+        }
+        // Also include instrument_details in advanced
+        if (pos.instrument_details) extra["instrument_details"] = pos.instrument_details;
+        return extra;
+      }
+      default:
+        return {};
+    }
+  }
+
+  const fields = getFields();
+  const entries = Object.entries(fields);
+
+  return (
+    <div style={{ padding: "12px 16px", background: "var(--surface-2)", borderRadius: 6 }}>
+      <div style={{ display: "flex", gap: 4, marginBottom: 12, flexWrap: "wrap" }}>
+        {DETAIL_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={`btn sm ${cat === t.id ? "primary" : "ghost"}`}
+            onClick={() => setCat(t.id)}
+            style={{ fontSize: 11, padding: "4px 10px" }}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {entries.length === 0 ? (
+        <span className="text-muted text-sm">No data available</span>
+      ) : (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "6px 24px" }}>
+          {entries.map(([key, value]) => (
+            <div key={key} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", borderBottom: "1px solid var(--border)" }}>
+              <span className="text-muted text-xs" style={{ marginRight: 12 }}>{key.replace(/_/g, " ")}</span>
+              <span className="text-xs" style={{ fontFamily: "var(--font-mono)", fontWeight: 600, textAlign: "right", wordBreak: "break-all" }}>
+                {value === null || value === undefined ? "-" : typeof value === "object" ? JSON.stringify(value) : String(value)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface TradesPageProps {
   active: PositionRecord[];
   closed: PositionRecord[];
@@ -41,26 +116,18 @@ function formatPnlPct(value: number): string {
   return `${sign}${v.toFixed(2)}%`;
 }
 
-function formatHoldTime(seconds: number | undefined): string {
-  if (seconds === undefined || seconds === null || !Number.isFinite(seconds)) return "-";
-  const totalSeconds = Math.round(Math.abs(seconds));
-  const minutes = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  if (minutes === 0) return `${secs}s`;
-  return `${minutes}m ${secs}s`;
-}
-
-function computeHoldSeconds(pos: PositionRecord): number | undefined {
-  const entryTime = pos.entry_details?.fill_time_ist;
-  const exitTime = pos.exit_details?.fill_time_ist;
-  if (!entryTime || !exitTime) return undefined;
+function formatEntryTime(fillTimeIst: string | undefined): string {
+  if (!fillTimeIst) return "-";
   try {
-    const entryMs = new Date(entryTime).getTime();
-    const exitMs = new Date(exitTime).getTime();
-    if (Number.isNaN(entryMs) || Number.isNaN(exitMs)) return undefined;
-    return (exitMs - entryMs) / 1000;
+    const date = new Date(fillTimeIst);
+    if (Number.isNaN(date.getTime())) {
+      // Try to extract HH:MM:SS from the string directly
+      const match = fillTimeIst.match(/(\d{2}:\d{2}:\d{2})/);
+      return match ? match[1] : fillTimeIst;
+    }
+    return date.toLocaleTimeString("en-IN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
   } catch {
-    return undefined;
+    return fillTimeIst;
   }
 }
 
@@ -69,6 +136,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const [detailPos, setDetailPos] = useState<PositionRecord | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   async function triggerExit(positionId: string) {
     setBusyId(positionId);
@@ -84,6 +152,8 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
     setTimeout(() => setToast(null), 4000);
   }
 
+  const CLOSED_COL_COUNT = 10;
+
   return (
     <div className="page-stack">
       <div className="tab-bar">
@@ -98,7 +168,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
       {detailPos ? <PositionDetailModal pos={detailPos} onClose={() => setDetailPos(null)} /> : null}
       {toast ? <div className={`toast ${toast.ok ? "success" : "danger"}`}>{toast.message}</div> : null}
 
-      {/* ── Active Tab (table style with column headers) ─────── */}
+      {/* -- Active Tab (table style with column headers) ------- */}
       {tab === "active" ? (
         <section className="panel">
           <div className="table-wrap">
@@ -170,7 +240,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
         </section>
       ) : null}
 
-      {/* ── Closed Tab ─────────────────────────────────────────── */}
+      {/* -- Closed Tab ----------------------------------------- */}
       {tab === "closed" ? (
         <section className="panel">
           <div className="table-wrap">
@@ -185,14 +255,14 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                   <th>Exit</th>
                   <th>PnL %</th>
                   <th>Trigger</th>
-                  <th>Hold Time</th>
+                  <th>Entry Time</th>
                   <th style={{ width: 32 }}></th>
                 </tr>
               </thead>
               <tbody>
                 {closed.length === 0 ? (
                   <tr>
-                    <td colSpan={9} style={{ textAlign: "center", padding: "32px 16px" }}>
+                    <td colSpan={CLOSED_COL_COUNT} style={{ textAlign: "center", padding: "32px 16px" }}>
                       <span className="text-muted">No closed positions</span>
                     </td>
                   </tr>
@@ -205,10 +275,10 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                     const stats = pos.position_stats ?? {};
                     const id = String(meta.id ?? `closed-${idx}`);
                     const pnlPct = stats.final_pnl_pct ?? stats.pnl_pct ?? 0;
-                    const holdSecs = computeHoldSeconds(pos);
+                    const isExpanded = expandedId === id;
 
-                    return (
-                      <tr key={id}>
+                    return [
+                      <tr key={id} style={{ cursor: "pointer" }}>
                         <td><span className="badge yellow">{(meta.mode ?? "paper").toUpperCase()}</span></td>
                         <td>{instrument.symbol ?? instrument.trading_symbol ?? "-"}</td>
                         <td><span className={`badge ${instrument.option_type === "CE" ? "green" : "red"}`}>{instrument.option_type ?? "-"}</span></td>
@@ -217,12 +287,26 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                         <td>{formatRupee(exit.filled_price ?? 0)}</td>
                         <td className={pnlPct >= 0 ? "text-success" : "text-danger"}>{formatPnlPct(pnlPct)}</td>
                         <td>{exit.trigger ?? "-"}</td>
-                        <td>{formatHoldTime(holdSecs)}</td>
+                        <td className="text-mono text-xs">{formatEntryTime(entry.fill_time_ist)}</td>
                         <td>
-                          <button type="button" className="btn ghost mini" title="View details" onClick={() => setDetailPos(pos)}>▶</button>
+                          <button
+                            type="button"
+                            className="btn ghost mini"
+                            title={isExpanded ? "Collapse" : "Expand details"}
+                            onClick={() => setExpandedId(isExpanded ? null : id)}
+                          >
+                            {isExpanded ? "▼" : "▶"}
+                          </button>
                         </td>
-                      </tr>
-                    );
+                      </tr>,
+                      isExpanded ? (
+                        <tr key={`${id}-detail`}>
+                          <td colSpan={CLOSED_COL_COUNT} style={{ padding: 0 }}>
+                            <DetailPanel pos={pos} />
+                          </td>
+                        </tr>
+                      ) : null,
+                    ];
                   })
                 )}
               </tbody>

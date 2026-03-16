@@ -8,8 +8,8 @@ Flow:
   4. _set_config_defaults: fills any missing config keys with sane fallback values.
 
 Notes:
-  - system_configs.json uses 9 categorical sections (broker, auth, market, data,
-    snapshots, display, google_sheets, services, api_server).
+  - system_configs.json uses categorical sections (broker, auth, market, data,
+    snapshots, google_sheets, services, api_server).
   - config_loader maps these to flat state["config"] keys for downstream compatibility.
   - All broker-specific URLs are constants in brokers/upstox/*.py — not loaded here.
 """
@@ -129,11 +129,6 @@ def _load_categorical_system_config(state: Dict[str, Any], sc: Dict[str, Any]) -
     state["config"]["broker"] = broker_section.get("name", "upstox")
     state["config"]["api"]    = broker_section.get("api", {})
 
-    force_fetch = broker_section.get("force_fetch", {})
-    state["config"]["force_fetch_login"]       = force_fetch.get("login",       False)
-    state["config"]["force_fetch_nifty50"]     = force_fetch.get("nifty50",     False)
-    state["config"]["force_fetch_instruments"] = force_fetch.get("instruments", False)
-
     # --- auth ---
     state["config"]["auth"] = sc.get("auth", {})
 
@@ -160,18 +155,10 @@ def _load_categorical_system_config(state: Dict[str, Any], sc: Dict[str, Any]) -
     # --- snapshots ---
     state["config"]["snapshots"] = sc.get("snapshots", {})
 
-    # --- display ---
-    state["config"]["display"] = sc.get("display", {})
-
-    # --- google_sheets ---
-    state["config"]["google_sheets"] = sc.get("google_sheets", {})
-
     # --- services ---
     services = sc.get("services", {})
     state["config"]["background_service"]  = services.get("background_service",  {})
     state["config"]["resume"]              = services.get("resume",              {})
-    state["config"]["startup_diagnostics"] = services.get("startup_diagnostics", {})
-    state["config"]["ssot_dump"]           = services.get("ssot_dump",           {})
     state["config"]["system_status"]       = services.get("system_status",       {})
 
     # --- api_server ---
@@ -200,11 +187,6 @@ def _load_legacy_system_config(state: Dict[str, Any], sc: Dict[str, Any]) -> Non
         state["config"]["timing"] = {}
     state["config"]["timing"].update(sc.get("timing", {}))
 
-    force_fetch = sc.get("force_fetch", {})
-    state["config"]["force_fetch_login"]       = force_fetch.get("force_fetch_login",       False)
-    state["config"]["force_fetch_nifty50"]     = force_fetch.get("force_fetch_nifty50",     False)
-    state["config"]["force_fetch_instruments"] = force_fetch.get("force_fetch_instruments", False)
-
     state["config"]["auth"]               = sc.get("auth",               {})
     state["config"]["api"]                = sc.get("api",                {})
     state["config"]["nifty_fetcher"]      = sc.get("nifty_fetcher",      {})
@@ -213,12 +195,9 @@ def _load_legacy_system_config(state: Dict[str, Any], sc: Dict[str, Any]) -> Non
     state["config"]["execution"]          = sc.get("execution",          {})
     state["config"]["risk"]               = sc.get("risk",               {})
     state["config"]["logging"]            = sc.get("logging",            {})
-    state["config"]["display"]            = sc.get("display",            {})
     state["config"]["background_service"] = sc.get("background_service", {})
-    state["config"]["google_sheets"]      = sc.get("google_sheets",      {})
     state["config"]["resume"]             = sc.get("resume",             {})
     state["config"]["clear_on_startup"]   = sc.get("clear_on_startup",   {})
-    state["config"]["startup_diagnostics"]= sc.get("startup_diagnostics",{})
     state["config"]["snapshots"]          = sc.get("snapshots",          {})
 
     state["_raw_paths"] = sc.get("paths", {})
@@ -373,19 +352,6 @@ def _set_config_defaults(state: Dict[str, Any]) -> None:
     bg = state["config"].setdefault("background_service", {})
     bg.setdefault("capital_sync_interval_seconds",   300)
 
-    # --- Google Sheets ---
-    gs = state["config"].setdefault("google_sheets", {})
-    gs.setdefault("enabled",                 False)
-    gs.setdefault("update_interval_seconds", 2)
-    gs.setdefault("reconnect_retry_seconds", 5)
-    gs.setdefault("clear_sheet_on_startup",  False)
-    gs.setdefault("format_on_start",         True)
-    gs.setdefault("reuse_existing_by_title", True)
-    gs.setdefault("max_position_rows",       2000)
-    gs.setdefault("spreadsheet_id",          "")
-    gs.setdefault("spreadsheet_name",        "")
-    gs.setdefault("sheet_names",             {})
-
     # --- Resume ---
     resume = state["config"].setdefault("resume", {})
     resume.setdefault("resume_on_restart",          False)
@@ -535,7 +501,6 @@ def build_system_config_from_ssot(state: Dict[str, Any]) -> dict:
         },
         "snapshots":     cfg.get("snapshots",     {}),
         "display":       cfg.get("display",       {}),
-        "google_sheets": cfg.get("google_sheets", {}),
         "services": {
             "background_service":  cfg.get("background_service",  {}),
             "resume":              cfg.get("resume",              {}),

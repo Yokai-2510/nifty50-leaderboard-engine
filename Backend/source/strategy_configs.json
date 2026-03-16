@@ -8,15 +8,10 @@
   },
   "leaderboard": {
     "_doc": "Nifty 50 stock ranking by % change from prev_close. update_interval_ms: rank cycle speed (50ms = 20 Hz). top_count/bottom_count: leaderboard depth. min_stocks_for_ranking: skip cycle if fewer valid stocks. exclude_circuit_limits: filter stocks at or near \u00b1circuit_limit_threshold_pct. exclude_suspended_stocks: filter zero-volume (halted) stocks.",
-    "update_interval_ms": 50,
     "enabled": true,
-    "top_count": 50,
-    "bottom_count": 50,
-    "min_stocks_for_ranking": 30,
     "exclude_circuit_limits": true,
     "circuit_limit_threshold_pct": 20.0,
-    "exclude_suspended_stocks": true,
-    "max_history_snapshots": 100
+    "exclude_suspended_stocks": true
   },
   "entry_filters": {
     "_doc": "Sequential pre-signal gate. Each sub-filter is independently toggled. Order applied: bootstrap_orders \u2192 change_pct_threshold \u2192 discard_overtakes \u2192 spread \u2192 premium \u2192 volume.",
@@ -43,19 +38,6 @@
       "pair_cooldown_seconds": 0.0,
       "symbol_cooldown_seconds": 0.0
     },
-    "spread": {
-      "_doc": "Rejects illiquid options. max_spread_pct: (ask-bid)/ask % ceiling. reject_zero_bid/reject_zero_ask: hard reject if no market on either side.",
-      "enabled": false,
-      "max_spread_pct": 4.0,
-      "reject_zero_bid": true,
-      "reject_zero_ask": true
-    },
-    "volume": {
-      "_doc": "Optional minimum volume floors. min_stock_volume: underlying daily volume floor. min_option_volume: option contract daily volume floor. Usually disabled \u2014 volume is noisy at signal time.",
-      "enabled": false,
-      "min_stock_volume": 10000,
-      "min_option_volume": 100
-    },
     "premium": {
       "_doc": "Rejects options outside a workable LTP range. min_ltp: too cheap means gamma noise and thin book. max_ltp: too expensive means wide spread and high risk per lot.",
       "enabled": false,
@@ -64,7 +46,7 @@
     }
   },
   "direction_prediction": {
-    "_doc": "Determines CE (bullish) vs PE (bearish). mode='basic': GAINER\u2192CE, LOSER\u2192PE always. mode='post_settlement_bias': compare current CE/PE ATM premiums vs 09:10 snapshot (requires pre_settlement_option_premiums in state). mode='ring_buffer_bias': compare current vs N-seconds-ago option premiums via live ring buffer. reject_on_conflict: reject if GAINER gets BEARISH or LOSER gets BULLISH. allow_neutral: NEUTRAL falls back to basic category direction. smoothing: majority-vote over last N bias readings.",
+    "_doc": "Determines CE (bullish) vs PE (bearish). mode='basic': GAINER->CE, LOSER->PE always. mode='post_settlement_bias': compare current CE/PE ATM premiums vs 09:10 snapshot (requires pre_settlement_option_premiums in state). reject_on_conflict: reject if GAINER gets BEARISH or LOSER gets BULLISH. allow_neutral: NEUTRAL falls back to basic category direction. smoothing: majority-vote over last N bias readings.",
     "mode": "post_settlement_bias",
     "reject_on_conflict": false,
     "allow_neutral": true,
@@ -75,27 +57,12 @@
       "threshold_pct": 0.5,
       "strike_count": 3
     },
-    "ring_buffer_bias": {
-      "_doc": "Sums velocity_pct across strike_count CE and PE strikes in the chosen bucket. bucket: ATM (single strike only), OTM/ITM (strike_count strikes outward/inward). strike_count: number of strikes to sum for OTM/ITM buckets. threshold_pct: min total velocity differential to declare bias.",
-      "bucket": "ITM",
-      "strike_offset": 0,
-      "threshold_pct": 0.5,
-      "strike_count": 3
-    },
     "smoothing_enabled": false,
     "smoothing_periods": 3
   },
   "instrument_selection": {
-    "_doc": "Selects which option strike to trade after direction is decided. mode='custom': ATM/OTM/ITM at strike_offset strikes out. mode='dynamic': scores ATM+-candidate_range strikes by momentum score (velocity*vel_weight + imbalance*imbal_weight + oi_signal*vol_weight), falls back to ATM if ring buffer too thin. order_placement: entry at ask+slippage for near-instant fill; exit at bid-slippage for competitive sell.",
-    "mode": "custom",
+    "_doc": "Selects which option strike to trade after direction is decided. ATM/OTM/ITM at strike_offset strikes out. order_placement: entry at ask+slippage for near-instant fill; exit at bid-slippage for competitive sell.",
     "strike_offset": 2,
-    "dynamic": {
-      "_doc": "candidate_range: strikes each side of ATM to score using pre-computed smart snapshot metrics. Weights should sum to 1.0. Velocity lookback is set by system config websocket.smart_buffer.lookback_seconds.",
-      "candidate_range": 5,
-      "velocity_weight": 0.5,
-      "imbalance_weight": 0.3,
-      "volume_weight": 0.2
-    },
     "order_placement": {
       "_doc": "entry_price_source='ask': use best_ask + slippage_buffer_pct \u2192 fills nearly as fast as a market order. exit_price_source='bid': use best_bid - slippage_buffer_pct \u2192 competitive sell fills quickly.",
       "entry_price_source": "ask",

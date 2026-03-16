@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 import type { LogFileMeta } from "../types";
 
-/* ──────────────────────────────────────────────────────────────
-   Logs Page — Horizontal file selector, full-width log viewer.
-   Uses useRuntimeActions() so polls never cause re-renders.
-   ────────────────────────────────────────────────────────────── */
+/* ------------------------------------------------------------------
+   Logs Page — Single-row controls with dropdown file selector,
+   full-width log viewer below.
+   ------------------------------------------------------------------ */
 
 const LEVELS = ["ALL", "INFO", "WARN", "ERROR", "DEBUG"];
 
@@ -66,27 +66,23 @@ export function LogsPage() {
   return (
     <div className="page-stack">
 
-      {/* ── File Selector Bar ───────────────────────────────────── */}
-      <div className="log-files-bar">
-        {loadingFiles ? (
-          <span className="text-muted text-xs" style={{ padding: "6px 12px" }}>Loading files...</span>
-        ) : (
-          files.map((file) => (
-            <button
-              key={file.path}
-              type="button"
-              className={`log-file-btn ${file.path === selectedPath ? "selected" : ""}`}
-              onClick={() => setSelectedPath(file.path)}
-            >
-              {file.name}
-              <span className="text-xs text-muted" style={{ marginLeft: 6, fontWeight: 400 }}>{file.size_str}</span>
-            </button>
-          ))
-        )}
-      </div>
-
-      {/* ── Filters ─────────────────────────────────────────────── */}
+      {/* -- Single-row filters with dropdown file selector ------ */}
       <div className="filters">
+        <label>
+          Log
+          {loadingFiles ? (
+            <span className="text-muted text-xs" style={{ padding: "6px 8px" }}>Loading...</span>
+          ) : (
+            <select value={selectedPath} onChange={(e) => setSelectedPath(e.target.value)} style={{ minWidth: 180 }}>
+              {files.length === 0 ? <option value="">No log files</option> : null}
+              {files.map((file) => (
+                <option key={file.path} value={file.path}>
+                  {file.name} ({file.size_str})
+                </option>
+              ))}
+            </select>
+          )}
+        </label>
         <label>
           Level
           <select value={level} onChange={(e) => setLevel(e.target.value)}>
@@ -118,7 +114,7 @@ export function LogsPage() {
         ) : null}
       </div>
 
-      {/* ── Log Viewer (full width) ──────────────────────────────── */}
+      {/* -- Log Viewer (full width) ----------------------------- */}
       <pre className="log-viewer" style={{ flex: 1, minHeight: 400 }}>
         {loadingContent
           ? "Loading..."

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { BackendStatus, ControlResult, PositionRecord } from "../types";
 import { useRuntimeActions } from "../state/RuntimeContext";
 import { useAppConfig } from "../state/AppConfigContext";
@@ -8,14 +8,7 @@ interface DashboardPageProps {
   activePositions: PositionRecord[];
   closedPositions: PositionRecord[];
   onControl: (action: "start" | "stop" | "exitAll") => Promise<ControlResult>;
-}
-
-interface NiftyIndex {
-  ltp?: number;
-  open?: number;
-  high?: number;
-  low?: number;
-  change_pct?: number;
+  onKillSwitch: () => Promise<ControlResult>;
 }
 
 function fmt(value: number): string {
@@ -23,17 +16,8 @@ function fmt(value: number): string {
   return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(v);
 }
 
-function fmtNum(value: number): string {
-  return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(value);
-}
-
 function pnlClass(value: number): string {
   return value > 0 ? "text-success" : value < 0 ? "text-danger" : "";
-}
-
-function modeBadge(mode: string | undefined): string {
-  if (!mode) return "neutral";
-  return mode.toLowerCase() === "live" ? "red" : mode.toLowerCase() === "paper" ? "yellow" : "blue";
 }
 
 function marketBadge(s: string | undefined): string {
@@ -54,25 +38,21 @@ function schedulerBadge(phase: string | undefined): string {
   return "neutral";
 }
 
-export function DashboardPage({ status, activePositions, closedPositions, onControl }: DashboardPageProps) {
+function modeBadge(mode: string | undefined): string {
+  if (!mode) return "neutral";
+  return mode.toLowerCase() === "live" ? "red" : mode.toLowerCase() === "paper" ? "yellow" : "blue";
+}
+
+export function DashboardPage({ status, activePositions, closedPositions, onControl, onKillSwitch }: DashboardPageProps) {
   const actions = useRuntimeActions();
   const { config } = useAppConfig();
 
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [nifty, setNifty] = useState<NiftyIndex | null>(null);
 
-  useEffect(() => {
-    actions.getMarketData().then((data) => {
-      if (data) {
-        const ni = (data as Record<string, unknown>).nifty_index;
-        if (ni && typeof ni === "object") setNifty(ni as NiftyIndex);
-      }
-    });
-  }, [actions]);
-
-  /* ── Derived ────────────────────────────────────────────────── */
+  /* -- Derived -------------------------------------------------- */
   const isRunning = status?.trading_active ?? false;
+  const isPaused = status?.manual_pause ?? false;
   const activeCount = status?.active_positions ?? activePositions.length;
   const closedCount = status?.closed_positions ?? closedPositions.length;
 
@@ -92,14 +72,22 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
     return pnl < 0 ? sum + Math.abs(pnl) : sum;
   }, 0);
 
-  // Capital: live data or fallback to cached strategy config
+  // Capital: determine paper vs live mode
+  const isLiveMode = status?.mode?.toLowerCase() === "live";
   const stratCache = config.cache.strategyConfig as Record<string, unknown> | null;
   const paperCache = (stratCache?.paper_trading ?? {}) as Record<string, unknown>;
   const configuredCapital = (paperCache?.starting_capital as number | undefined) ?? 0;
   const startingCapital = pc?.starting_capital ?? configuredCapital;
   const currentCapital = pc?.current_capital ?? startingCapital;
-  const netPnl = pc?.total_pnl_net ?? totalPnl;
   const charges = pc?.total_charges ?? 0;
+
+  // Live mode capital from status.capital.equity
+  const capitalData = status?.capital as Record<string, unknown> | undefined;
+  const equityData = (capitalData?.equity ?? {}) as Record<string, unknown>;
+  const availableMargin = (equityData?.available_margin as number) ?? 0;
+  const usedMargin = (equityData?.used_margin as number) ?? 0;
+  const spanMargin = (equityData?.span_margin as number) ?? 0;
+  const exposureMargin = (equityData?.exposure_margin as number) ?? 0;
 
   const signals = status?.metrics?.total_signals_generated ?? 0;
   const rejected = status?.metrics?.total_signals_rejected ?? 0;
@@ -119,57 +107,62 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
     setTimeout(() => setToast(null), 4000);
   }
 
+  async function handleKillSwitch() {
+    setBusy("killSwitch");
+    setToast(null);
+    try {
+      const res = await onKillSwitch();
+      const ok = res.ok ?? false;
+      setToast({ message: res.message || (ok ? "Kill switch activated" : "Kill switch failed"), ok });
+    } catch {
+      setToast({ message: "Kill switch request failed", ok: false });
+    }
+    setBusy(null);
+    setTimeout(() => setToast(null), 4000);
+  }
+
+  /* -- Trading status indicator --------------------------------- */
+  const tradingStatus = isRunning
+    ? { label: "ONLINE", color: "green", pulse: true }
+    : isPaused
+      ? { label: "PAUSED", color: "yellow", pulse: false }
+      : { label: "OFFLINE", color: "red", pulse: false };
+
   return (
     <div className="page-stack">
 
-      {/* ── Market Overview Bar ─────────────────────────────────── */}
-      <div className="dashboard-bar">
-        <div className="dashboard-bar-item">
-          <span className="bar-label">Nifty 50</span>
-          <span className="bar-value">{nifty?.ltp ? `\u20B9${fmtNum(nifty.ltp)}` : "\u2014"}</span>
-        </div>
-        <div className="dashboard-bar-item">
-          <span className="bar-label">Change</span>
-          <span className={`bar-value ${nifty?.change_pct !== undefined ? (nifty.change_pct >= 0 ? "text-success" : "text-danger") : ""}`}>
-            {nifty?.change_pct !== undefined ? `${nifty.change_pct >= 0 ? "+" : ""}${nifty.change_pct.toFixed(2)}%` : "\u2014"}
-          </span>
-        </div>
-        <div className="dashboard-bar-item">
-          <span className="bar-label">Market</span>
-          <span className="bar-value">
-            <span className={`badge ${marketBadge(status?.market_status)}`}>{status?.market_status ?? "Unknown"}</span>
-          </span>
-        </div>
-        <div className="dashboard-bar-item">
-          <span className="bar-label">Mode</span>
-          <span className="bar-value">
-            <span className={`badge ${modeBadge(status?.mode)}`}>{status?.mode?.toUpperCase() ?? "N/A"}</span>
-          </span>
-        </div>
-        <div className="dashboard-bar-item">
-          <span className="bar-label">Trading</span>
-          <span className={`bar-value ${isRunning ? "text-success" : "text-warning"}`}>
-            {isRunning ? "\u25CF Active" : "\u25CF Paused"}
-          </span>
-        </div>
-        <div className="dashboard-bar-item">
-          <span className="bar-label">Session Date</span>
-          <span className="bar-value" style={{ fontSize: 12 }}>{status?.session_date ?? "\u2014"}</span>
-        </div>
-      </div>
-
       {toast ? <div className={`toast ${toast.ok ? "success" : "danger"}`}>{toast.message}</div> : null}
 
-      {/* ── Controls ────────────────────────────────────────────── */}
-      <div className="control-box">
+      {/* -- CTA Bar ------------------------------------------------- */}
+      <div className="card" style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+        {/* Trading Status Indicator */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginRight: "auto" }}>
+          <span
+            style={{
+              width: 10,
+              height: 10,
+              borderRadius: "50%",
+              backgroundColor: tradingStatus.color === "green" ? "var(--success)" : tradingStatus.color === "yellow" ? "var(--warning)" : "var(--danger)",
+              display: "inline-block",
+              animation: tradingStatus.pulse ? "pulse 1.5s ease-in-out infinite" : "none",
+            }}
+          />
+          <span style={{ fontWeight: 600, fontSize: 13, letterSpacing: "0.5px" }}>{tradingStatus.label}</span>
+          {status?.mode && <span className={`badge ${modeBadge(status.mode)}`} style={{ marginLeft: 4 }}>{status.mode.toUpperCase()}</span>}
+          {status?.session_date && <span className="text-muted text-sm" style={{ marginLeft: 8 }}>{status.session_date}</span>}
+        </div>
+
+        {/* Resume / Pause Toggle */}
         <button
           type="button"
           className={`toggle-btn ${isRunning ? "active" : "paused"}`}
           disabled={busy !== null}
           onClick={() => void trigger(isRunning ? "stop" : "start")}
         >
-          {busy === "start" || busy === "stop" ? "..." : isRunning ? "\u23F8 Pause Trading" : "\u25B6 Resume Trading"}
+          {busy === "start" || busy === "stop" ? "..." : isRunning ? "Pause Trading" : "Resume Trading"}
         </button>
+
+        {/* Exit All Positions */}
         <button
           type="button"
           className="btn danger sm"
@@ -177,13 +170,34 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
           title={activeCount === 0 ? "No active positions" : "Exit all open positions"}
           onClick={() => void trigger("exitAll")}
         >
-          {busy === "exitAll" ? "Exiting..." : "\u2715 Exit All Positions"}
+          {busy === "exitAll" ? "Exiting..." : "Exit All Positions"}
+        </button>
+
+        {/* Kill Switch */}
+        <button
+          type="button"
+          className="btn sm"
+          disabled={busy !== null}
+          title="Halt all trading for the rest of the day"
+          onClick={() => void handleKillSwitch()}
+          style={{
+            backgroundColor: "var(--danger)",
+            color: "#fff",
+            fontWeight: 700,
+            border: "2px solid var(--danger)",
+            textTransform: "uppercase",
+            letterSpacing: "1px",
+            fontSize: 11,
+          }}
+        >
+          {busy === "killSwitch" ? "..." : "Kill Switch"}
         </button>
       </div>
 
-      {/* ── 4 Info Cards ────────────────────────────────────────── */}
+      {/* -- 4 Info Cards -------------------------------------------- */}
       <section style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12 }}>
 
+        {/* Positions Card */}
         <div className="info-card">
           <div className="info-card-header">Positions</div>
           <div className="info-row"><span className="info-label">Active</span><span className="info-value text-accent">{activeCount}</span></div>
@@ -192,6 +206,7 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
           <div className="info-row"><span className="info-label">Losses</span><span className={`info-value ${losses > 0 ? "text-danger" : ""}`}>{losses}</span></div>
         </div>
 
+        {/* P&L Card */}
         <div className="info-card">
           <div className="info-card-header">P&amp;L</div>
           <div className="info-row"><span className="info-label">Total</span><span className={`info-value ${pnlClass(totalPnl)}`}>{fmt(totalPnl)}</span></div>
@@ -203,17 +218,30 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
           </div>
         </div>
 
+        {/* Capital Card */}
         <div className="info-card">
           <div className="info-card-header">
             Capital
             {status?.mode && <span className={`badge ${modeBadge(status.mode)}`}>{status.mode.toUpperCase()}</span>}
           </div>
-          <div className="info-row"><span className="info-label">Starting</span><span className="info-value">{startingCapital > 0 ? fmt(startingCapital) : "\u2014"}</span></div>
-          <div className="info-row"><span className="info-label">Current</span><span className="info-value">{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
-          <div className="info-row"><span className="info-label">Net P&amp;L</span><span className={`info-value ${pnlClass(netPnl)}`}>{fmt(netPnl)}</span></div>
-          <div className="info-row"><span className="info-label">Charges</span><span className="info-value text-warning">{charges > 0 ? fmt(charges) : "\u2014"}</span></div>
+          {isLiveMode ? (
+            <>
+              <div className="info-row"><span className="info-label">Available Margin</span><span className="info-value">{fmt(availableMargin)}</span></div>
+              <div className="info-row"><span className="info-label">Used Margin</span><span className="info-value">{fmt(usedMargin)}</span></div>
+              <div className="info-row"><span className="info-label">Span Margin</span><span className="info-value">{fmt(spanMargin)}</span></div>
+              <div className="info-row"><span className="info-label">Exposure Margin</span><span className="info-value">{fmt(exposureMargin)}</span></div>
+            </>
+          ) : (
+            <>
+              <div className="info-row"><span className="info-label">Starting</span><span className="info-value">{startingCapital > 0 ? fmt(startingCapital) : "\u2014"}</span></div>
+              <div className="info-row"><span className="info-label">Current</span><span className="info-value">{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
+              <div className="info-row"><span className="info-label">Available</span><span className="info-value">{currentCapital > 0 ? fmt(currentCapital - (usedMargin || 0)) : "\u2014"}</span></div>
+              <div className="info-row"><span className="info-label">Charges</span><span className="info-value text-warning">{charges > 0 ? fmt(charges) : "\u2014"}</span></div>
+            </>
+          )}
         </div>
 
+        {/* Session Card */}
         <div className="info-card">
           <div className="info-card-header">Session</div>
           <div className="info-row">
@@ -228,29 +256,32 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
             <span className="info-label">Auto-Continue</span>
             <span className={`info-value ${status?.auto_continue_daily ? "text-success" : "text-muted"}`}>{status?.auto_continue_daily ? "ON" : "OFF"}</span>
           </div>
-          <div className="info-row"><span className="info-label">Signals</span><span className="info-value">{signals}</span></div>
+          <div className="info-row"><span className="info-label">Total Signals</span><span className="info-value">{signals}</span></div>
         </div>
       </section>
 
-      {/* ── Bottom Row ───────────────────────────────────────────── */}
-      <section style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-
-        <div className="info-card">
-          <div className="info-card-header">Strategy Activity</div>
-          <div className="info-row"><span className="info-label">Signals Generated</span><span className="info-value">{signals}</span></div>
-          <div className="info-row"><span className="info-label">Signals Rejected</span><span className={`info-value ${rejected > 0 ? "text-warning" : ""}`}>{rejected}</span></div>
-          <div className="info-row"><span className="info-label">Trades Executed</span><span className="info-value">{executed}</span></div>
-          <div className="info-row"><span className="info-label">Active Positions</span><span className="info-value text-accent">{activeCount}</span></div>
+      {/* -- Strategy Activity (full-width) -------------------------- */}
+      <div className="info-card">
+        <div className="info-card-header">Strategy Activity</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8 }}>
+          <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
+            <span className="info-value" style={{ fontSize: 20 }}>{signals}</span>
+            <span className="info-label">Signals Generated</span>
+          </div>
+          <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
+            <span className={`info-value ${rejected > 0 ? "text-warning" : ""}`} style={{ fontSize: 20 }}>{rejected}</span>
+            <span className="info-label">Rejected</span>
+          </div>
+          <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
+            <span className="info-value" style={{ fontSize: 20 }}>{executed}</span>
+            <span className="info-label">Executed</span>
+          </div>
+          <div className="info-row" style={{ flexDirection: "column", alignItems: "center", textAlign: "center" }}>
+            <span className="info-value text-accent" style={{ fontSize: 20 }}>{activeCount}</span>
+            <span className="info-label">Active Positions</span>
+          </div>
         </div>
-
-        <div className="info-card">
-          <div className="info-card-header">Nifty 50 Index</div>
-          <div className="info-row"><span className="info-label">LTP</span><span className="info-value">{nifty?.ltp ? `\u20B9${fmtNum(nifty.ltp)}` : "\u2014"}</span></div>
-          <div className="info-row"><span className="info-label">Open</span><span className="info-value">{nifty?.open ? `\u20B9${fmtNum(nifty.open)}` : "\u2014"}</span></div>
-          <div className="info-row"><span className="info-label">High</span><span className="info-value text-success">{nifty?.high ? `\u20B9${fmtNum(nifty.high)}` : "\u2014"}</span></div>
-          <div className="info-row"><span className="info-label">Low</span><span className="info-value text-danger">{nifty?.low ? `\u20B9${fmtNum(nifty.low)}` : "\u2014"}</span></div>
-        </div>
-      </section>
+      </div>
 
     </div>
   );
