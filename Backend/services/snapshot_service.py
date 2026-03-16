@@ -85,7 +85,7 @@ def monitor_snapshots(state: Dict[str, Any]) -> None:
     live_enabled  = live_config.get("enabled", True)
     live_interval = live_config.get("update_interval_seconds", 1)
 
-    while state.get("system", {}).get("is_running", False):
+    while state["system"]["is_running"]:
         try:
             state["system"]["heartbeats"]["snapshot_service"] = time.time()
 

@@ -16,11 +16,11 @@
 
 /* ── Theme: Obsidian (default) — Premium dark, deep blacks + blue accent ── */
 :root, [data-theme="obsidian"], .theme-obsidian {
-  --bg: #0a0a0c; --bg-soft: #111114; --bg-card: #18181c;
-  --bg-muted: #1e1e22; --bg-input: #111114;
-  --border: #252530; --border-hover: #35354a;
+  --bg: #09090b; --bg-soft: #111113; --bg-card: #18181b;
+  --bg-muted: #1f1f23; --bg-input: #111113;
+  --border: #27272a; --border-hover: #3f3f46;
   --ring: rgba(59,130,246,0.35);
-  --text: #f0f0f5; --text-secondary: #a0a0b0; --muted: #606070;
+  --text: #fafafa; --text-secondary: #a1a1aa; --muted: #71717a;
   --accent: #3b82f6; --accent-soft: rgba(59,130,246,0.10); --accent-muted: rgba(59,130,246,0.22);
   --success: #10b981; --success-soft: rgba(16,185,129,0.10);
   --warning: #f59e0b; --warning-soft: rgba(245,158,11,0.10);
@@ -30,32 +30,32 @@
 
 /* ── Obsidian: element overrides ─────────────────────────────── */
 .theme-obsidian .sidebar {
-  background: #0d0d10;
-  border-right-color: #1e1e28;
+  background: #0c0c0e;
+  border-right-color: #1e1e22;
 }
 .theme-obsidian .topbar {
-  background: #111114;
-  border-bottom-color: #1e1e28;
+  background: #111113;
+  border-bottom-color: #1e1e22;
 }
 .theme-obsidian .login-greeting {
-  background: linear-gradient(135deg, #0a0a0f, #131318);
+  background: linear-gradient(135deg, #09090b, #131316);
 }
 .theme-obsidian .login-container {
   box-shadow: 0 8px 40px rgba(0,0,0,0.6), 0 0 1px rgba(59,130,246,0.08);
 }
 
-/* ── Theme: Arctic — Clean professional light theme ──────────── */
+/* ── Theme: Arctic — Clean professional light theme (Slate) ──── */
 [data-theme="arctic"], .theme-arctic {
-  --bg: #f8f9fc; --bg-soft: #eef1f6; --bg-card: #ffffff;
-  --bg-muted: #f1f4f9; --bg-input: #f8f9fc;
-  --border: #d5dae3; --border-hover: #b0b8c8;
+  --bg: #f8fafc; --bg-soft: #f1f5f9; --bg-card: #ffffff;
+  --bg-muted: #e2e8f0; --bg-input: #f8fafc;
+  --border: #cbd5e1; --border-hover: #94a3b8;
   --ring: rgba(37,99,235,0.25);
   --text: #0f172a; --text-secondary: #334155; --muted: #64748b;
-  --accent: #2563eb; --accent-soft: rgba(37,99,235,0.07); --accent-muted: rgba(37,99,235,0.18);
-  --success: #059669; --success-soft: rgba(5,150,105,0.07);
-  --warning: #d97706; --warning-soft: rgba(217,119,6,0.07);
-  --danger: #dc2626; --danger-soft: rgba(220,38,38,0.07);
-  --card-shadow: 0 1px 4px rgba(0,0,0,0.06), 0 1px 2px rgba(0,0,0,0.03);
+  --accent: #2563eb; --accent-soft: rgba(37,99,235,0.08); --accent-muted: rgba(37,99,235,0.18);
+  --success: #059669; --success-soft: rgba(5,150,105,0.08);
+  --warning: #d97706; --warning-soft: rgba(217,119,6,0.08);
+  --danger: #dc2626; --danger-soft: rgba(220,38,38,0.08);
+  --card-shadow: 0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.04);
 }
 
 /* ── Arctic: element overrides (light theme specifics) ────────── */
@@ -63,40 +63,40 @@
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%23475569' viewBox='0 0 16 16'%3E%3Cpath d='M8 11.5l-5-5h10z'/%3E%3C/svg%3E");
 }
 .theme-arctic .sidebar {
-  background: #eef1f6;
-  border-right-color: #d5dae3;
+  background: #f1f5f9;
+  border-right-color: #cbd5e1;
 }
 .theme-arctic .topbar {
   background: #ffffff;
-  border-bottom-color: #d5dae3;
+  border-bottom-color: #cbd5e1;
 }
 .theme-arctic .nav-item:hover {
-  background: #e4e8f0;
+  background: #e2e8f0;
 }
 .theme-arctic th {
   background: #ffffff;
 }
 .theme-arctic .switch-slider {
-  background: #c0c8d4;
+  background: #94a3b8;
 }
 .theme-arctic .log-viewer {
-  background: #f8f9fc;
-  border-color: #d5dae3;
+  background: #f8fafc;
+  border-color: #cbd5e1;
 }
 .theme-arctic .service-dot.running {
-  box-shadow: 0 0 4px rgba(5,150,105,0.4);
+  box-shadow: 0 0 4px rgba(5,150,105,0.5);
 }
 .theme-arctic .dot.ok {
-  box-shadow: 0 0 4px rgba(5,150,105,0.4);
+  box-shadow: 0 0 4px rgba(5,150,105,0.5);
 }
 .theme-arctic .login-container {
   box-shadow: 0 4px 24px rgba(15,23,42,0.10), 0 1px 4px rgba(15,23,42,0.06);
 }
 .theme-arctic .login-greeting {
-  background: linear-gradient(135deg, #e8edf5, #f0f4fa);
+  background: linear-gradient(135deg, #e2e8f0, #f1f5f9);
 }
 .theme-arctic .loading-screen {
-  background: #f0f2f8;
+  background: #f1f5f9;
 }
 .theme-arctic .loading-title {
   color: #0f172a;
@@ -105,67 +105,85 @@
   color: #64748b;
 }
 .theme-arctic .progress-bar {
-  background: #d5dae3;
+  background: #cbd5e1;
+}
+.theme-arctic .badge.green {
+  background: rgba(5,150,105,0.12);
+}
+.theme-arctic .badge.red {
+  background: rgba(220,38,38,0.12);
+}
+.theme-arctic .badge.yellow {
+  background: rgba(217,119,6,0.12);
+}
+.theme-arctic .badge.blue {
+  background: rgba(37,99,235,0.12);
+}
+.theme-arctic .toast.success {
+  background: rgba(5,150,105,0.10);
+}
+.theme-arctic .toast.danger {
+  background: rgba(220,38,38,0.10);
 }
 
-/* ── Theme: Midnight — Rich dark blue + cyan/teal accent ─────── */
+/* ── Theme: Midnight — Navy blue + cyan accent (GitHub Dark style) ─── */
 [data-theme="midnight"], .theme-midnight {
-  --bg: #0f1729; --bg-soft: #162036; --bg-card: #1a2540;
-  --bg-muted: #1e2d4d; --bg-input: #131c30;
-  --border: #1e3a5f; --border-hover: #2c4f78;
-  --ring: rgba(6,182,212,0.30);
-  --text: #e2e8f0; --text-secondary: #94a3b8; --muted: #64748b;
-  --accent: #06b6d4; --accent-soft: rgba(6,182,212,0.10); --accent-muted: rgba(6,182,212,0.22);
-  --success: #34d399; --success-soft: rgba(52,211,153,0.10);
-  --warning: #fbbf24; --warning-soft: rgba(251,191,36,0.10);
-  --danger: #f87171; --danger-soft: rgba(248,113,113,0.10);
-  --card-shadow: 0 1px 4px rgba(0,0,0,0.35), 0 0 1px rgba(6,182,212,0.04);
+  --bg: #0d1117; --bg-soft: #161b22; --bg-card: #1c2128;
+  --bg-muted: #21262d; --bg-input: #0d1117;
+  --border: #30363d; --border-hover: #484f58;
+  --ring: rgba(56,189,248,0.30);
+  --text: #e6edf3; --text-secondary: #8b949e; --muted: #6e7681;
+  --accent: #58a6ff; --accent-soft: rgba(88,166,255,0.10); --accent-muted: rgba(88,166,255,0.20);
+  --success: #3fb950; --success-soft: rgba(63,185,80,0.10);
+  --warning: #d29922; --warning-soft: rgba(210,153,34,0.12);
+  --danger: #f85149; --danger-soft: rgba(248,81,73,0.10);
+  --card-shadow: 0 1px 3px rgba(0,0,0,0.30);
 }
 
 /* ── Midnight: element overrides ─────────────────────────────── */
 .theme-midnight .sidebar {
-  background: #0c1320;
-  border-right-color: #162038;
+  background: #010409;
+  border-right-color: #21262d;
 }
 .theme-midnight .topbar {
-  background: #162036;
-  border-bottom-color: #1e3a5f;
+  background: #161b22;
+  border-bottom-color: #30363d;
 }
 .theme-midnight .login-greeting {
-  background: linear-gradient(135deg, #0d1524, #152035);
+  background: linear-gradient(135deg, #0d1117, #161b22);
 }
 .theme-midnight .login-container {
-  box-shadow: 0 8px 40px rgba(0,0,0,0.5), 0 0 1px rgba(6,182,212,0.06);
+  box-shadow: 0 8px 40px rgba(0,0,0,0.5), 0 0 1px rgba(88,166,255,0.06);
 }
 
-/* ── Theme: Ember — Warm dark + amber accent ─────────────────── */
+/* ── Theme: Ember — Warm dark + amber/orange accent (One Dark style) ── */
 [data-theme="ember"], .theme-ember {
-  --bg: #12100e; --bg-soft: #1a1714; --bg-card: #211e1a;
-  --bg-muted: #2a2520; --bg-input: #16140f;
-  --border: #302a24; --border-hover: #44382e;
-  --ring: rgba(245,158,11,0.30);
-  --text: #f5f0eb; --text-secondary: #b0a89e; --muted: #706860;
-  --accent: #f59e0b; --accent-soft: rgba(245,158,11,0.10); --accent-muted: rgba(245,158,11,0.22);
-  --success: #22c55e; --success-soft: rgba(34,197,94,0.10);
-  --warning: #fb923c; --warning-soft: rgba(251,146,60,0.10);
-  --danger: #ef4444; --danger-soft: rgba(239,68,68,0.10);
-  --card-shadow: 0 1px 3px rgba(0,0,0,0.4), 0 0 1px rgba(245,158,11,0.04);
+  --bg: #1e1e1e; --bg-soft: #252526; --bg-card: #2d2d2d;
+  --bg-muted: #333333; --bg-input: #1e1e1e;
+  --border: #404040; --border-hover: #525252;
+  --ring: rgba(251,146,60,0.30);
+  --text: #e5e5e5; --text-secondary: #a3a3a3; --muted: #737373;
+  --accent: #fb923c; --accent-soft: rgba(251,146,60,0.10); --accent-muted: rgba(251,146,60,0.22);
+  --success: #4ade80; --success-soft: rgba(74,222,128,0.10);
+  --warning: #facc15; --warning-soft: rgba(250,204,21,0.12);
+  --danger: #f87171; --danger-soft: rgba(248,113,113,0.10);
+  --card-shadow: 0 1px 3px rgba(0,0,0,0.35);
 }
 
 /* ── Ember: element overrides ────────────────────────────────── */
 .theme-ember .sidebar {
-  background: #0f0d0b;
-  border-right-color: #28221c;
+  background: #181818;
+  border-right-color: #333333;
 }
 .theme-ember .topbar {
-  background: #1a1714;
-  border-bottom-color: #28221c;
+  background: #252526;
+  border-bottom-color: #333333;
 }
 .theme-ember .login-greeting {
-  background: linear-gradient(135deg, #100e0c, #1c1814);
+  background: linear-gradient(135deg, #1e1e1e, #252526);
 }
 .theme-ember .login-container {
-  box-shadow: 0 8px 40px rgba(0,0,0,0.5), 0 0 1px rgba(245,158,11,0.06);
+  box-shadow: 0 8px 40px rgba(0,0,0,0.5), 0 0 1px rgba(251,146,60,0.06);
 }
 
 /* ── Reset ────────────────────────────────────────────────────── */

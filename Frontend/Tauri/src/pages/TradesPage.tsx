@@ -69,7 +69,7 @@ function DetailPanel({ pos }: { pos: PositionRecord }) {
   const entries = Object.entries(fields);
 
   return (
-    <div style={{ padding: "12px 16px", background: "var(--surface-2)", borderRadius: 6 }}>
+    <div style={{ padding: "12px 16px", background: "var(--bg-muted)", borderRadius: 6 }}>
       <div style={{ display: "flex", gap: 4, marginBottom: 12, flexWrap: "wrap" }}>
         {DETAIL_TABS.map((t) => (
           <button

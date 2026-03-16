@@ -117,8 +117,6 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   const statusFpRef = useRef("");
   const activeFpRef = useRef("");
   const closedFpRef = useRef("");
-  const lastStatusCacheWriteRef = useRef(0);
-
   const client = useMemo(
     () => new ApiClient(() => config.backend.baseUrl, 7000),
     [config.backend.baseUrl],
@@ -144,23 +142,13 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
         lastError: null,
       }));
       if (nextFp && nextFp !== statusFpRef.current) statusFpRef.current = nextFp;
-
-      const now = Date.now();
-      if (now - lastStatusCacheWriteRef.current > 20_000) {
-        lastStatusCacheWriteRef.current = now;
-        updateConfig((prev) => ({
-          ...prev,
-          updatedAt: new Date().toISOString(),
-          cache: { ...prev.cache, lastStatus: status },
-        }));
-      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setState((prev) => ({ ...prev, connected: false, lastError: message }));
     } finally {
       statusInFlightRef.current = false;
     }
-  }, [client, updateConfig]);
+  }, [client]);
 
   const refreshPositions = useCallback(async () => {
     if (positionsInFlightRef.current) return;

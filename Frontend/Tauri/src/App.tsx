@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { AppConfigProvider, useAppConfig } from "./state/AppConfigContext";
 import { RuntimeProvider, useRuntime } from "./state/RuntimeContext";
 import { Sidebar } from "./components/Sidebar";
@@ -52,6 +52,27 @@ function RootContent() {
     () => ({ "--accent": config.preferences.accentHex }) as CSSProperties,
     [config.preferences.accentHex],
   );
+
+  /* ── Auto-download Excel report after market close ──────────── */
+  const autoDownloadedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const marketStatus = state.status?.market_status?.toLowerCase() ?? "";
+    const sessionDate = state.status?.session_date ?? "";
+    const isClosed = marketStatus === "closed" || marketStatus === "market_closed";
+
+    if (!isClosed || !sessionDate || autoDownloadedRef.current === sessionDate) return;
+    autoDownloadedRef.current = sessionDate;
+
+    const url = actions.getReportDownloadUrl(sessionDate);
+    // Attempt download — if file doesn't exist, the backend will 404 (no-op)
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `report_${sessionDate}.xlsx`;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }, [state.status?.market_status, state.status?.session_date, actions]);
 
   async function handleLogin(host: string, username: string, password: string) {
     const ok = await actions.login(host, username, password);

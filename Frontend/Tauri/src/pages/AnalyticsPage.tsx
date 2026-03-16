@@ -150,12 +150,12 @@ export function AnalyticsPage() {
                 display: "inline-flex",
                 borderRadius: 8,
                 padding: 3,
-                background: "var(--surface-1)",
+                background: "var(--bg-muted)",
                 gap: 2,
               }}>
                 {(["gainers", "losers"] as LeaderboardSide[]).map((s) => {
                   const isActive = side === s;
-                  const accentColor = s === "gainers" ? "var(--green)" : "var(--red)";
+                  const accentColor = s === "gainers" ? "var(--success)" : "var(--danger)";
                   return (
                     <button
                       key={s}
@@ -170,7 +170,7 @@ export function AnalyticsPage() {
                         cursor: "pointer",
                         letterSpacing: 0.3,
                         background: isActive ? accentColor : "transparent",
-                        color: isActive ? "#fff" : "var(--text-muted)",
+                        color: isActive ? "#fff" : "var(--muted)",
                         boxShadow: isActive ? `0 2px 8px ${accentColor}40` : "none",
                         transition: "all 0.2s ease",
                       }}
@@ -209,8 +209,8 @@ export function AnalyticsPage() {
                       <td className="text-muted">{(item.rank as number) ?? i + 1}</td>
                       <td style={{ fontWeight: 600 }}>{String(item.symbol ?? "-")}</td>
                       <td style={{ fontFamily: "var(--font-mono)" }}>{formatNum(item.ltp as number)}</td>
-                      <td style={{ fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>{formatNum(item.prev_close as number)}</td>
-                      <td style={{ fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>{formatVolume(item.volume as number)}</td>
+                      <td style={{ fontFamily: "var(--font-mono)", color: "var(--muted)" }}>{formatNum(item.prev_close as number)}</td>
+                      <td style={{ fontFamily: "var(--font-mono)", color: "var(--muted)" }}>{formatVolume(item.volume as number)}</td>
                       <td className={pctClass(item.change_pct as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
                         {formatPct(item.change_pct as number)}
                       </td>

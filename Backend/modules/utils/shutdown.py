@@ -30,44 +30,56 @@ def register_signal_handlers(state: Dict[str, Any]) -> None:
     signal.signal(signal.SIGTERM, _handler)
 
 
-def graceful_shutdown(state: Dict[str, Any]) -> None:
-    print("\n[SYS] Shutting down...")
+def graceful_shutdown(state: Dict[str, Any], deadline_sec: int = 25) -> None:
+    """Graceful shutdown with a hard deadline to avoid systemd SIGKILL."""
+    start = time.time()
+    print(f"\n[SYS] Shutting down (deadline={deadline_sec}s)...")
 
-    # 1. Exit all active positions
-    try:
-        from utils.eod_exit import exit_all_positions_eod
-        closed = exit_all_positions_eod(state)
-        if closed:
-            time.sleep(1)  # Brief wait for broker acknowledgment
-    except Exception as e:
-        print(f"[SYS] Exit positions error: {e}")
+    def _time_left() -> float:
+        return max(0, deadline_sec - (time.time() - start))
 
-    # 2. Save session state
+    # 1. Save session state first (fast, critical)
     try:
         from utils.session_restore import save_session_state
         save_session_state(state)
+        print("[SYS] Session state saved")
     except Exception as e:
         print(f"[SYS] Save session error: {e}")
 
-    # 3. Prepare downloadable artifacts (JSON/CSV/XLSX best effort)
-    try:
-        from utils.artifacts import prepare_session_artifacts
-        artifacts = prepare_session_artifacts(state, reason="shutdown")
-        print(
-            f"[SYS] Artifacts ready: {artifacts.get('artifacts_dir')} "
-            f"(manifest={artifacts.get('manifest')})"
-        )
-    except Exception as e:
-        print(f"[SYS] Artifacts error: {e}")
+    # 2. Exit all active positions (if time permits)
+    if _time_left() > 3:
+        try:
+            from utils.eod_exit import exit_all_positions_eod
+            closed = exit_all_positions_eod(state)
+            if closed:
+                time.sleep(min(1, _time_left()))
+        except Exception as e:
+            print(f"[SYS] Exit positions error: {e}")
+
+    # 3. Prepare downloadable artifacts (if time permits)
+    if _time_left() > 5:
+        try:
+            from utils.artifacts import prepare_session_artifacts
+            artifacts = prepare_session_artifacts(state, reason="shutdown")
+            print(
+                f"[SYS] Artifacts ready: {artifacts.get('artifacts_dir')} "
+                f"(manifest={artifacts.get('manifest')})"
+            )
+        except Exception as e:
+            print(f"[SYS] Artifacts error: {e}")
+    else:
+        print("[SYS] Skipping artifacts (deadline)")
 
     # 4. Final system status file
-    try:
-        _write_final_status(state)
-    except Exception as e:
-        print(f"[SYS] Status write error: {e}")
+    if _time_left() > 1:
+        try:
+            _write_final_status(state)
+        except Exception as e:
+            print(f"[SYS] Status write error: {e}")
 
     # 5. Runtime summary
     _print_summary(state)
+    print(f"[SYS] Shutdown completed in {time.time() - start:.1f}s")
 
 
 def _write_final_status(state: Dict[str, Any]) -> None:

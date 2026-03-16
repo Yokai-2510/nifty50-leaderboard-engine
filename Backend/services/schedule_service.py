@@ -42,7 +42,7 @@ def _schedule_loop(state: Dict[str, Any]) -> None:
     last_status = None
     last_trading_active = None
 
-    while state.get("system", {}).get("is_running", False):
+    while state["system"]["is_running"]:
         try:
             now = datetime.now(IST)
             status, trading_active = _apply_market_window(state, now)

@@ -151,7 +151,7 @@ export function StatusPage({ status, connected, lastStatusAt, lastPositionsAt }:
                           alignItems: "center",
                           gap: 12,
                           padding: "10px 16px",
-                          background: "var(--surface-2)",
+                          background: "var(--bg-muted)",
                           borderRadius: 6,
                           borderLeft: `3px solid ${svcState.color}`,
                         }}
@@ -281,7 +281,7 @@ function RuntimeCard({ label, value, className }: RuntimeCardProps) {
       flexDirection: "column",
       gap: 4,
       padding: "10px 14px",
-      background: "var(--surface-2)",
+      background: "var(--bg-muted)",
       borderRadius: 8,
     }}>
       <span style={{ fontSize: 11, fontWeight: 500, color: "var(--muted)", textTransform: "uppercase", letterSpacing: 0.5 }}>
@@ -309,7 +309,7 @@ function StatusIndicator({ label, active, activeLabel = "Active", inactiveLabel 
       flexDirection: "column",
       gap: 4,
       padding: "10px 14px",
-      background: "var(--surface-2)",
+      background: "var(--bg-muted)",
       borderRadius: 8,
     }}>
       <span style={{ fontSize: 11, fontWeight: 500, color: "var(--muted)", textTransform: "uppercase", letterSpacing: 0.5 }}>
