@@ -17,7 +17,9 @@ build/
 
 # Data
 data/
-snapshots/
+# Ignore snapshot data output folders, but NOT the source code module
+Backend/data/**/snapshots/
+Frontend/**/snapshots/
 *.csv
 *.json.gz
 *.xlsx
