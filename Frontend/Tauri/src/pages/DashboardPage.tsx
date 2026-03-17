@@ -31,6 +31,7 @@ function marketBadge(s: string | undefined): string {
 function schedulerBadge(phase: string | undefined): string {
   if (!phase) return "neutral";
   const p = phase.toUpperCase();
+  if (p === "SETUP") return "yellow";
   if (p === "PHASE_1" || p === "PHASE_2") return "blue";
   if (p === "PHASE_1_DONE") return "green";
   if (p === "PHASE_1_FAIL" || p === "STOPPED") return "red";
@@ -257,6 +258,63 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* SETUP Phase Banner */}
+      {status?.scheduler_phase === "SETUP" && (
+        <div className="card" style={{
+          padding: "20px 24px",
+          border: "1px solid var(--warning)",
+          background: "rgba(255, 193, 7, 0.08)",
+          textAlign: "center",
+        }}>
+          <h3 style={{ marginBottom: 8, color: "var(--warning)" }}>First-Time Setup Required</h3>
+          <p className="text-muted" style={{ fontSize: 13, marginBottom: 4 }}>
+            Upstox credentials are not configured. Go to the <strong>Credentials</strong> page to enter your API key, secret, TOTP, and PIN, then click <strong>Connect Upstox</strong> to validate.
+          </p>
+          <p className="text-muted" style={{ fontSize: 12 }}>
+            The scheduler will remain in SETUP mode until credentials are validated.
+          </p>
+        </div>
+      )}
+
+      {/* Phase 1 Failure — Retry Banner */}
+      {status?.scheduler_phase === "PHASE_1_FAIL" && (
+        <div className="card" style={{
+          padding: "16px 24px",
+          border: "1px solid var(--danger)",
+          background: "rgba(220, 53, 69, 0.08)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 16,
+        }}>
+          <div>
+            <span style={{ fontWeight: 600, color: "var(--danger)" }}>Pre-market checks failed</span>
+            <span className="text-muted" style={{ fontSize: 12, marginLeft: 8 }}>No trading today unless retried.</span>
+          </div>
+          <button
+            type="button"
+            className="btn primary sm"
+            disabled={busy !== null}
+            onClick={async () => {
+              setBusy("retryPhase1");
+              setToast(null);
+              try {
+                const res = await actions.retryPhase1();
+                const ok = res.ok ?? false;
+                setToast({ message: res.message || (ok ? "Retrying Phase 1..." : "Retry failed"), ok });
+              } catch {
+                setToast({ message: "Retry request failed", ok: false });
+              }
+              setBusy(null);
+              setTimeout(() => setToast(null), 4000);
+            }}
+            style={{ fontWeight: 600 }}
+          >
+            {busy === "retryPhase1" ? "Retrying..." : "Retry Phase 1"}
+          </button>
         </div>
       )}
 

@@ -32,6 +32,8 @@ export function CredentialsPage() {
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; label: string } | null>(null);
   const [testing, setTesting] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [connectResult, setConnectResult] = useState<{ ok: boolean; label: string } | null>(null);
 
   const loadedRef = useRef(false);
 
@@ -98,6 +100,29 @@ export function CredentialsPage() {
     setTesting(false);
   }
 
+  /* -- Connect Upstox (full auth validation) -------------------- */
+  async function handleConnect() {
+    // Save first if there are unsaved changes
+    if (dirty && configData) {
+      setSaving(true);
+      const saveRes = await actions.saveConfigFile("credentials", configData);
+      setSaving(false);
+      if (!saveRes.ok) {
+        setConnectResult({ ok: false, label: "Save failed — fix credentials and retry" });
+        return;
+      }
+      setDirty(false);
+    }
+    setConnecting(true);
+    setConnectResult(null);
+    const result = await actions.validateCreds();
+    setConnectResult({
+      ok: result.ok ?? false,
+      label: result.message || (result.ok ? "Upstox connected" : "Connection failed"),
+    });
+    setConnecting(false);
+  }
+
   /* -- Render --------------------------------------------------- */
   if (loading || !configData) {
     return (
@@ -115,9 +140,9 @@ export function CredentialsPage() {
         <div className={`toast ${toast.ok ? "success" : "danger"}`}>{toast.message}</div>
       ) : null}
 
-      {/* -- Save / Test Bar --------------------------------------- */}
+      {/* -- Save / Test / Connect Bar ------------------------------ */}
       <div className="save-bar">
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <button
             type="button"
             className="btn primary"
@@ -130,6 +155,27 @@ export function CredentialsPage() {
           {testResult ? (
             <span className={testResult.ok ? "text-success text-sm" : "text-danger text-sm"}>
               {testResult.ok ? "\u2713" : "\u2717"} {testResult.label}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className="btn sm"
+            disabled={connecting || saving}
+            onClick={() => void handleConnect()}
+            style={{
+              padding: "7px 18px",
+              fontSize: 13,
+              fontWeight: 700,
+              backgroundColor: "var(--success)",
+              color: "#fff",
+              border: "1px solid var(--success)",
+            }}
+          >
+            {connecting ? "Connecting..." : "Connect Upstox"}
+          </button>
+          {connectResult ? (
+            <span className={connectResult.ok ? "text-success text-sm" : "text-danger text-sm"}>
+              {connectResult.ok ? "\u2713" : "\u2717"} {connectResult.label}
             </span>
           ) : null}
         </div>

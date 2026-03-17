@@ -44,6 +44,8 @@ export interface RuntimeActions {
   getReportSignals: (date: string) => Promise<Record<string, unknown>[]>;
   getReportDownloadUrl: (date: string) => string;
   setAutoContinue: (enabled: boolean) => Promise<ControlResult>;
+  validateCreds: () => Promise<ControlResult>;
+  retryPhase1: () => Promise<ControlResult>;
 }
 
 /* ──────────────────────────────────────────────────────────────
@@ -438,6 +440,26 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     }
   }, [client, refreshStatus]);
 
+  const validateCreds = useCallback(async (): Promise<ControlResult> => {
+    try {
+      const response = await client.validateCreds();
+      await refreshNow();
+      return response ?? { ok: false, message: "No response" };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }, [client, refreshNow]);
+
+  const retryPhase1 = useCallback(async (): Promise<ControlResult> => {
+    try {
+      const response = await client.retryPhase1();
+      await refreshNow();
+      return response ?? { ok: false, message: "No response" };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }, [client, refreshNow]);
+
   /* ── Stable actions ref (never changes identity) ────────────── */
   const actionsRef = useRef<RuntimeActions>(null!);
   actionsRef.current = {
@@ -446,6 +468,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     loadLogFiles, loadLogContent, getMarketData,
     getSnapshotData, getOvertakeLogs, getReportDates,
     getReportPositions, getReportTrades, getReportSignals, getReportDownloadUrl, setAutoContinue,
+    validateCreds, retryPhase1,
   };
 
   const stableActions = useMemo<RuntimeActions>(() => ({
@@ -469,6 +492,8 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getReportSignals: (d) => actionsRef.current.getReportSignals(d),
     getReportDownloadUrl: (d) => actionsRef.current.getReportDownloadUrl(d),
     setAutoContinue: (e) => actionsRef.current.setAutoContinue(e),
+    validateCreds: () => actionsRef.current.validateCreds(),
+    retryPhase1: () => actionsRef.current.retryPhase1(),
   }), []);
 
   return (

@@ -20,6 +20,7 @@ explicit shutdown (SIGTERM / /control/shutdown / /control/restart).
 It does NOT exit on a normal end-of-day close.
 
 Phases stored in state["system"]["scheduler_phase"]:
+  SETUP         -- credentials not configured, waiting for frontend setup
   IDLE          -- waiting for premarket window
   PHASE_1       -- running premarket checks
   PHASE_1_DONE  -- checks passed, waiting for trading start time
@@ -59,7 +60,13 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
         return
 
     log.success("Daily scheduler started")
-    _set_phase(state, "IDLE")
+
+    # Check if credentials are configured — enter SETUP if not
+    if _needs_setup(state):
+        _set_phase(state, "SETUP")
+        log.warning("Credentials not configured — waiting for setup via frontend")
+    else:
+        _set_phase(state, "IDLE")
 
     _active = True          # scheduler-level loop flag (not session-level)
     _last_idle_log = 0.0    # throttle IDLE status messages
@@ -74,8 +81,15 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
         shutdown_time    = _get_shutdown_time(ds_cfg, state)
         phase            = state["system"].get("scheduler_phase", "IDLE")
 
+        # ── SETUP (waiting for credentials) ──────────────────────────────
+        if phase == "SETUP":
+            # Stay here until /control/validate_creds transitions to IDLE
+            if time.time() - _last_idle_log >= _IDLE_LOG_INTERVAL:
+                _last_idle_log = time.time()
+                log.info("[SETUP] Waiting for credentials — configure via frontend Credentials page")
+
         # ── IDLE ──────────────────────────────────────────────────────────
-        if phase == "IDLE":
+        elif phase == "IDLE":
             now_t = now.time()
 
             if now_t >= premarket_time and now_t < trading_start:
@@ -312,6 +326,19 @@ def _next_premarket_str(now: datetime, premarket_time: dt_time) -> str:
         microsecond=0,
     )
     return target.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _needs_setup(state: Dict[str, Any]) -> bool:
+    """Return True if credentials are placeholder/missing (first-time setup)."""
+    try:
+        creds = state.get("config", {}).get("credentials", {}).get("upstox", {})
+        if not creds:
+            return True
+        # Check for placeholder values from credentials_example.json
+        api_key = creds.get("api_key", "")
+        return not api_key or api_key.startswith("<") or api_key == ""
+    except Exception:
+        return True
 
 
 def _set_phase(state: Dict[str, Any], phase: str) -> None:

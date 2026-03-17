@@ -497,6 +497,55 @@ def _build_app():
         _state_ref.get("system", {})["scheduler_phase"] = "PHASE_1"
         return {"ok": True, "message": "Phase 1 triggered manually"}
 
+    @app.post("/control/validate_creds")
+    def control_validate_creds():
+        """Test Upstox auth with current credentials. On success, transition SETUP→IDLE."""
+        # Reload credentials from disk (user may have just saved via /config/file/credentials)
+        try:
+            from utils.config_loader import load_configs
+            load_configs(_state_ref)
+        except Exception as e:
+            return {"ok": False, "message": f"Failed to reload configs: {e}"}
+
+        # Attempt Upstox authentication
+        try:
+            from utils.upstox_auth import authenticate_upstox
+            ok = authenticate_upstox(_state_ref)
+        except Exception as e:
+            return {"ok": False, "message": f"Auth error: {e}"}
+
+        if not ok:
+            return {"ok": False, "message": "Authentication failed — check API key, secret, TOTP, and PIN"}
+
+        # Also fetch broker profile on success
+        try:
+            from utils.premarket_checks import _fetch_broker_profile
+            _fetch_broker_profile(_state_ref)
+        except Exception:
+            pass
+
+        # If scheduler is in SETUP, transition to IDLE (creds are now valid)
+        phase = _state_ref.get("system", {}).get("scheduler_phase", "")
+        if phase == "SETUP":
+            _state_ref["system"]["scheduler_phase"] = "IDLE"
+
+        profile = _state_ref.get("system", {}).get("broker_profile", {})
+        name = profile.get("user_name", "")
+        return {
+            "ok": True,
+            "message": f"Upstox connected — {name}" if name else "Upstox connected",
+            "broker_name": name,
+        }
+
+    @app.post("/control/retry_phase1")
+    def control_retry_phase1():
+        """Retry Phase 1 after a failure. Only works from PHASE_1_FAIL state."""
+        phase = _state_ref.get("system", {}).get("scheduler_phase", "N/A")
+        if phase != "PHASE_1_FAIL":
+            raise HTTPException(400, f"Can only retry from PHASE_1_FAIL, current: {phase}")
+        _state_ref["system"]["scheduler_phase"] = "PHASE_1"
+        return {"ok": True, "message": "Retrying Phase 1"}
+
     @app.post("/control/auto_continue")
     def control_auto_continue(body: dict):
         """Toggle auto_continue_daily. Body: {"enabled": true/false}"""

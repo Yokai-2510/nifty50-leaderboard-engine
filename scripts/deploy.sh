@@ -282,7 +282,7 @@ WorkingDirectory=$INSTALL_DIR
 ExecStart=$VENV_DIR/bin/python $BACKEND_DIR/trading_automation_service.py
 Restart=always
 RestartSec=5
-TimeoutStopSec=30
+TimeoutStopSec=60
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=$SERVICE_NAME
@@ -306,7 +306,10 @@ CRON_LINE="30 19 * * * $MAINT_SCRIPT --keep 7 >> /tmp/maintenance.log 2>&1"
 if crontab -l 2>/dev/null | grep -qF "maintenance.sh"; then
     ok "Maintenance cron already exists"
 else
-    (crontab -l 2>/dev/null; echo "$CRON_LINE") | crontab -
+    # Note: crontab -l exits non-zero on a fresh server (no crontab yet).
+    # Use a subshell to avoid pipefail killing the script.
+    existing=$(crontab -l 2>/dev/null || true)
+    printf '%s\n%s\n' "$existing" "$CRON_LINE" | crontab -
     ok "Added daily maintenance cron (01:00 IST / 19:30 UTC)"
 fi
 
@@ -366,6 +369,6 @@ echo "  View logs:     sudo journalctl -fu $SERVICE_NAME"
 echo "  Restart:       sudo systemctl restart $SERVICE_NAME"
 echo "  Stop:          sudo systemctl stop $SERVICE_NAME"
 echo ""
-echo "  Add credentials via the frontend Settings page,"
-echo "  then restart the service."
+echo "  The bot starts in SETUP mode — add credentials via the"
+echo "  frontend Credentials page and click 'Connect Upstox'."
 echo ""

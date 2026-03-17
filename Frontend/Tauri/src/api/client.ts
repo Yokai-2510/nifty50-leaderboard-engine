@@ -229,6 +229,16 @@ export class ApiClient {
     return this.request<ControlResult>("POST", "/control/kill_switch");
   }
 
+  validateCreds() {
+    return this.request<ControlResult & { broker_name?: string }>("POST", "/control/validate_creds", {
+      timeoutMs: 30000,
+    });
+  }
+
+  retryPhase1() {
+    return this.request<ControlResult>("POST", "/control/retry_phase1");
+  }
+
   getSnapshotData(name: string) {
     return this.request<Record<string, unknown>>("GET", `/snapshots/${name}`);
   }
