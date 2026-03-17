@@ -18,8 +18,9 @@ A complete reference for setting up, deploying, and maintaining the Rank Momentu
 10. [IDE Setup](#10-ide-setup)
 11. [Common Dev Commands](#11-common-dev-commands)
 12. [Disk Management](#12-disk-management)
-13. [Periodic Maintenance](#13-periodic-maintenance)
-14. [Troubleshooting](#14-troubleshooting)
+13. [Disable Unattended-Upgrades (Critical)](#13-disable-unattended-upgrades-critical)
+14. [Periodic Maintenance](#14-periodic-maintenance)
+15. [Troubleshooting](#15-troubleshooting)
 
 ---
 
@@ -58,10 +59,12 @@ vijay_trading_setup/
 
 ### Daily Lifecycle (2-Phase Scheduler)
 
-- **Phase 1 (08:00 IST)** — Auth, fetch instruments, Nifty 50 list, connectivity checks
-- **Phase 2 (market open - 30 min)** — Start trading session (skips fetches already done)
+- **Phase 1 (`premarket_check_time`, default 08:00 IST)** — Fresh auth, fresh Nifty 50, fresh instruments, API check
+- **Phase 2 (market open - 30 min)** — Start trading session (data already fetched in Phase 1)
 - If Phase 1 fails, no trading occurs that day
 - Phases: `IDLE` -> `PHASE_1` -> `PHASE_1_DONE` -> `PHASE_2` -> `STOPPED`
+- The service **waits in IDLE** until `premarket_check_time` — it never runs Phase 1 early (prevents stale token issues)
+- If the service starts after `premarket_check_time`, Phase 1 runs immediately with fresh auth
 
 ---
 
@@ -528,50 +531,45 @@ sudo systemctl restart rankmomentum
 
 ---
 
-## 13. Testing WebSocket Connectivity
+## 13. Disable Unattended-Upgrades (Critical)
 
-Run this from the EC2 instance to verify the Upstox WebSocket stream connects correctly:
+Ubuntu's `unattended-upgrades` can restart services mid-trading session when it upgrades packages like `python3.12`. **This has caused missed trading days.**
+
+### Disable Entirely (Recommended for Trading Servers)
 
 ```bash
-cd ~/trade_backend/Backend
-source .venv/bin/activate
-
-python -c "
-import sys
-sys.path.insert(0, '.')
-sys.path.insert(0, 'modules')
-from utils.config_loader import load_config
-from utils.initialize_state import initialize_state
-from utils.upstox_auth import authenticate_upstox
-import upstox_client, threading
-
-state = initialize_state()
-load_config(state)
-authenticate_upstox(state)
-
-token = state['config']['headers']['Authorization'].replace('Bearer ', '')
-cfg = upstox_client.Configuration()
-cfg.access_token = token
-api = upstox_client.ApiClient(cfg)
-done = threading.Event()
-
-s = upstox_client.MarketDataStreamerV3(api, instrumentKeys=[], mode='full')
-s.on('open', lambda: (print('CONNECTED'), s.subscribe(['NSE_INDEX|Nifty 50'], 'full'), done.set()))
-s.on('error', lambda e: (print('ERROR', e), done.set()))
-s.connect()
-done.wait(timeout=10)
-s.disconnect()
-print('Done')
-"
+sudo dpkg-reconfigure -plow unattended-upgrades
+# Select "No" when prompted
 ```
 
-Expected output: `CONNECTED` followed by `Done`. Any error message indicates an auth or network issue.
+### Verify It's Disabled
 
-> Always use `upstox_client.MarketDataStreamerV3`. Do not use raw `websocket.create_connection` — the Upstox WebSocket requires the SDK's handshake logic.
+```bash
+sudo systemctl status unattended-upgrades
+# Should show "inactive" or "disabled"
+
+# Also check:
+cat /etc/apt/apt.conf.d/20auto-upgrades
+# Both values should be "0":
+#   APT::Periodic::Update-Package-Lists "0";
+#   APT::Periodic::Unattended-Upgrade "0";
+```
+
+### Manual Updates Instead
+
+Run updates manually on **weekends or after market close**:
+
+```bash
+sudo apt update && sudo apt upgrade -y
+# Restart the service after if needed:
+sudo systemctl restart rankmomentum
+```
+
+> **Why this matters:** On March 17, 2026, `unattended-upgrades` upgraded `python3.12` at 11:35 AM IST during an active trading session, killing the bot and causing a missed trading day.
 
 ---
 
-## 13. Periodic Maintenance
+## 14. Periodic Maintenance
 
 A maintenance script is provided at `scripts/maintenance.sh` that cleans up old data, logs, and journal entries.
 
@@ -609,7 +607,7 @@ crontab -e
 
 ---
 
-## 14. Troubleshooting
+## 15. Troubleshooting
 
 ### Service Won't Start
 
