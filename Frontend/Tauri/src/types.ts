@@ -51,6 +51,8 @@ export interface BackendStatus {
     checks: { name: string; ok: boolean; detail: string }[];
   } | null;
   positions_version?: number;
+  positions_active?: PositionRecord[];
+  positions_closed?: PositionRecord[];
   broker_name?: string;
   broker_email?: string;
   last_updated?: string;

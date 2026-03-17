@@ -138,14 +138,26 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     try {
       const status = await client.getStatus();
       const nextFp = statusFingerprint(status);
+
+      // Extract positions embedded in /status (bypasses broken /positions fetch in Tauri)
+      const nextActive = (status as Record<string, unknown>)?.positions_active as PositionRecord[] ?? [];
+      const nextClosed = (status as Record<string, unknown>)?.positions_closed as PositionRecord[] ?? [];
+      const activeFp = positionsFingerprint(nextActive);
+      const closedFp = positionsFingerprint(nextClosed);
+
       setState((prev) => ({
         ...prev,
         connected: true,
         status: nextFp && nextFp === statusFpRef.current ? prev.status : status,
+        activePositions: activeFp === activeFpRef.current ? prev.activePositions : nextActive,
+        closedPositions: closedFp === closedFpRef.current ? prev.closedPositions : nextClosed,
         lastStatusAt: new Date().toISOString(),
+        lastPositionsAt: new Date().toISOString(),
         lastError: null,
       }));
       if (nextFp && nextFp !== statusFpRef.current) statusFpRef.current = nextFp;
+      activeFpRef.current = activeFp;
+      closedFpRef.current = closedFp;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setState((prev) => ({ ...prev, connected: false, lastError: message }));

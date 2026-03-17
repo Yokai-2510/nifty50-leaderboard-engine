@@ -115,16 +115,20 @@ def _build_app():
 
         # Positions + PnL (safe for early startup)
         active_cnt = closed_cnt = 0
+        active_pos_list = []
+        closed_pos_list = []
         all_pos = []
         pnl = {}
         pnl_actual = {"realized": 0.0, "unrealized": 0.0, "total": 0.0}
         try:
             with state["locks"]["positions"]:
-                all_pos    = state["positions"]["positions"]
-                active_cnt = sum(1 for p in all_pos
-                                 if p.get("position_details", {}).get("status") == "ACTIVE")
-                closed_cnt = sum(1 for p in all_pos
-                                 if p.get("position_details", {}).get("status") == "CLOSED")
+                all_pos    = list(state["positions"]["positions"])
+                active_pos_list = [p for p in all_pos
+                                   if p.get("position_details", {}).get("status") == "ACTIVE"]
+                closed_pos_list = [p for p in all_pos
+                                   if p.get("position_details", {}).get("status") == "CLOSED"]
+                active_cnt = len(active_pos_list)
+                closed_cnt = len(closed_pos_list)
                 pnl = dict(state["positions"]["pnl"])
         except (KeyError, TypeError):
             pass
@@ -204,6 +208,8 @@ def _build_app():
             "heartbeats":       dict(system.get("heartbeats", {})),
             "active_positions": active_cnt,
             "closed_positions": closed_cnt,
+            "positions_active": active_pos_list,
+            "positions_closed": closed_pos_list,
             "pnl":              pnl,
             "pnl_actual":       pnl_actual,
             "capital":          capital,
