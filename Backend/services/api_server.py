@@ -253,22 +253,22 @@ def _build_app():
 
     @app.get("/positions")
     def positions(status_filter: str = "all"):
+        from loguru import logger
         try:
             with _state_ref["locks"]["positions"]:
                 raw_list = _state_ref["positions"]["positions"]
                 all_pos = list(raw_list)
         except (KeyError, TypeError) as exc:
             all_pos = []
-            print(f"[API /positions] ERROR reading positions: {exc}")
+            logger.error(f"[/positions] ERROR reading: {exc}")
 
         total_before = len(all_pos)
         if status_filter != "all":
             all_pos = [p for p in all_pos
                        if p.get("position_details", {}).get("status", "").upper()
                        == status_filter.upper()]
-        if total_before > 0 or status_filter != "all":
-            statuses = [p.get("position_details", {}).get("status", "?") for p in (list(_state_ref.get("positions", {}).get("positions", [])))]
-            print(f"[API /positions] filter={status_filter} | raw={total_before} | after_filter={len(all_pos)} | statuses={statuses}")
+        statuses = [p.get("position_details", {}).get("status", "?") for p in all_pos] if all_pos else []
+        logger.info(f"[/positions] filter={status_filter} raw={total_before} result={len(all_pos)} statuses={statuses}")
         return {"positions": all_pos, "count": len(all_pos)}
 
     # ── Config file R/W ───────────────────────────────────────────────────
