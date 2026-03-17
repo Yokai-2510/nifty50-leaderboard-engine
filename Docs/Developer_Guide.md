@@ -133,31 +133,29 @@ Replace `<elastic-ip>` with the Elastic IP you noted above.
 
 ---
 
-## 4. EC2 Server Setup
+## 4. EC2 Server Setup — Automated Deploy
 
-After SSHing into the instance for the first time:
-
-### 4.1 System Packages
+After SSHing into the instance for the first time, run the **one-command deploy script** that handles everything:
 
 ```bash
-sudo apt update && sudo apt upgrade -y
-sudo apt install -y python3 python3-pip python3-venv git unzip
-
-# Playwright dependencies (for headless Chromium TOTP automation)
-sudo apt install -y \
-  libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
-  libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 \
-  libgbm1 libpango-1.0-0 libasound2
+# Clone and deploy in one shot
+git clone https://github.com/Yokai-2510/rank_mementum_setup_vijay.git ~/trade_backend \
+  && bash ~/trade_backend/scripts/deploy.sh
 ```
 
-### 4.2 Clone Repository
+This single script handles: system packages, Python venv, pip install, Playwright, credentials placeholder, systemd service, log limits, disable unattended-upgrades, maintenance cron, and starts the bot.
+
+To **redeploy** or **update** an existing server:
 
 ```bash
-cd ~
-git clone <repo-url> trade_backend
+cd ~/trade_backend && git pull && bash scripts/deploy.sh
 ```
 
-Replace `<repo-url>` with your actual Git remote URL.
+> The deploy script preserves `credentials.json` across updates and is idempotent (safe to run multiple times).
+
+### What `deploy.sh` Does (Manual Steps Below for Reference)
+
+If you prefer to set up manually, the individual steps are documented in Sections 5-8 below. Otherwise, `deploy.sh` covers all of them and you can skip to [Section 9: Frontend Setup](#9-frontend-setup).
 
 ---
 
