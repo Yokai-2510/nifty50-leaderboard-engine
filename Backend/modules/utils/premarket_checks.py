@@ -1,5 +1,5 @@
 """
-premarket_checks -- Phase 1 checks run at 08:00 IST daily.
+premarket_checks -- Phase 1 checks run at premarket_check_time IST daily.
 
 Order of operations:
   1. Auth          -- always needed; token is required for all subsequent API calls
@@ -8,11 +8,10 @@ Order of operations:
   3. Nifty 50      -- fetch symbol list
   4. Instruments   -- fetch master contract and build maps
   5. Upstox API    -- responsiveness check
-  6. Trial WS      -- quick WebSocket connect/disconnect
 
-Items 1-2 always run. Items 3-6 only run on trading days.
+Items 1-2 always run. Items 3-5 only run on trading days.
 If any of items 1-4 fail, passed=False and no trading occurs.
-Items 5-6 are non-critical (failure → warning only, still trade).
+Item 5 is non-critical (failure → warning only, still trade).
 
 Public:
   run_premarket_checks(state) -> dict   -- {"passed": bool, "results": [...]}
@@ -54,12 +53,9 @@ def run_premarket_checks(state: Dict[str, Any]) -> dict:
     ok, detail = _check_instruments(state)
     results.append(("Instruments", ok, detail))
 
-    # 5-6: Non-critical checks (warn only, do not block trading)
+    # 5: Non-critical check (warn only, does not block trading)
     ok, detail = _check_upstox_api(state)
     results.append(("Upstox API", ok, detail))
-
-    ok, detail = _check_trial_websocket(state)
-    results.append(("Trial WebSocket", ok, detail))
 
     return _build_result(results, log, critical_failed=False)
 
@@ -194,50 +190,3 @@ def _check_upstox_api(state: Dict[str, Any]) -> Tuple[bool, str]:
         return False, "API unreachable (timeout)"
     except Exception as e:
         return False, f"API error: {e}"
-
-
-def _check_trial_websocket(state: Dict[str, Any]) -> Tuple[bool, str]:
-    """Quick WS connectivity test using upstox_client.MarketDataStreamerV3 (Nifty 50 only)."""
-    import threading
-    try:
-        import upstox_client
-    except ImportError:
-        return True, "upstox_client not installed (skipped)"
-
-    try:
-        headers = state.get("config", {}).get("headers", {})
-        if not headers.get("Authorization"):
-            return False, "No auth token"
-        auth_token = headers["Authorization"].replace("Bearer ", "")
-
-        config              = upstox_client.Configuration()
-        config.access_token = auth_token
-        api_client          = upstox_client.ApiClient(config)
-
-        result  = {"connected": False, "error": None}
-        barrier = threading.Event()
-
-        streamer = upstox_client.MarketDataStreamerV3(api_client, instrumentKeys=[], mode="full")
-
-        def on_open():
-            streamer.subscribe(["NSE_INDEX|Nifty 50"], "full")
-            result["connected"] = True
-            barrier.set()
-
-        def on_error(err):
-            result["error"] = str(err)
-            barrier.set()
-
-        streamer.on("open",  on_open)
-        streamer.on("error", on_error)
-        streamer.connect()
-
-        barrier.wait(timeout=10)
-        streamer.disconnect()
-
-        if result["connected"]:
-            return True, "WS connected OK"
-        return False, f"WS error: {result['error'] or 'timeout'}"
-
-    except Exception as e:
-        return False, f"WS error: {e}"
