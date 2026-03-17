@@ -14,15 +14,16 @@
 #
 # What it does:
 #    1. Install system packages (python3, pip, git, playwright deps)
-#    2. Clone repo (Backend + scripts only, skips Frontend/Docs)
-#    3. Create Python venv + pip install + playwright install
-#    4. Preserve credentials.json (or create placeholder)
-#    5. Ensure system_status.json is valid
-#    6. Disable unattended-upgrades
-#    7. Cap journald + syslog
-#    8. Create systemd service
-#    9. Set up daily maintenance cron
-#   10. Start the trading bot
+#    2. Generate SSH key + verify GitHub access (interactive)
+#    3. Clone repo (Backend + scripts only, skips Frontend/Docs)
+#    4. Create Python venv + pip install + playwright install
+#    5. Preserve credentials.json (or create placeholder)
+#    6. Ensure system_status.json is valid
+#    7. Disable unattended-upgrades
+#    8. Cap journald + syslog
+#    9. Create systemd service
+#   10. Set up daily maintenance cron
+#   11. Start the trading bot
 #
 # Idempotent — safe to run multiple times. Preserves credentials.
 # ══════════════════════════════════════════════════════════════════════
@@ -30,7 +31,7 @@
 set -euo pipefail
 
 # ── Config ────────────────────────────────────────────────────────────
-REPO_URL="https://github.com/Yokai-2510/rank_mementum_setup_vijay.git"
+REPO_URL="git@github.com:Yokai-2510/rank_mementum_setup_vijay.git"
 INSTALL_DIR="$HOME/trade_backend"
 SERVICE_NAME="rankmomentum"
 VENV_DIR="$INSTALL_DIR/Backend/.venv"
@@ -64,7 +65,7 @@ echo -e "${NC}"
 # ══════════════════════════════════════════════════════════════════════
 # 1. System Packages
 # ══════════════════════════════════════════════════════════════════════
-step "1/10  System Packages"
+step "1/11  System Packages"
 
 sudo apt update -qq
 sudo apt install -y -qq \
@@ -81,9 +82,72 @@ sudo apt install -y -qq \
 ok "System packages installed"
 
 # ══════════════════════════════════════════════════════════════════════
-# 2. Clone / Update Repository
+# 2. SSH Key + GitHub Access
 # ══════════════════════════════════════════════════════════════════════
-step "2/10  Repository"
+step "2/11  GitHub SSH Access"
+
+SSH_KEY="$HOME/.ssh/id_ed25519"
+
+if [[ -f "$SSH_KEY" ]]; then
+    ok "SSH key already exists at $SSH_KEY"
+else
+    echo "  Generating SSH key..."
+    ssh-keygen -t ed25519 -C "ec2-trading-$(hostname)" -f "$SSH_KEY" -N ""
+    ok "SSH key generated"
+fi
+
+# Ensure ssh-agent knows about the key
+eval "$(ssh-agent -s)" > /dev/null 2>&1
+ssh-add "$SSH_KEY" 2>/dev/null || true
+
+# Add GitHub to known hosts (prevents "authenticity of host" prompt)
+mkdir -p "$HOME/.ssh"
+ssh-keyscan -t ed25519 github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null
+ok "GitHub added to known_hosts"
+
+# Test GitHub access — if it fails, show the key and wait for user
+_github_ok=false
+if ssh -T git@github.com 2>&1 | grep -qi "successfully authenticated"; then
+    _github_ok=true
+    ok "GitHub SSH access verified"
+fi
+
+while [[ "$_github_ok" == "false" ]]; do
+    echo ""
+    echo -e "  ${YELLOW}Your SSH public key:${NC}"
+    echo ""
+    echo -e "  ${CYAN}$(cat "${SSH_KEY}.pub")${NC}"
+    echo ""
+    echo -e "  ${YELLOW}Add this key to your GitHub repo:${NC}"
+    echo "    1. Go to: https://github.com/Yokai-2510/rank_mementum_setup_vijay/settings/keys"
+    echo "    2. Click 'Add deploy key'"
+    echo "    3. Title: EC2 Trading Server"
+    echo "    4. Paste the key above"
+    echo "    5. Check 'Allow write access' (optional)"
+    echo "    6. Click 'Add key'"
+    echo ""
+    read -rp "  Press ENTER after adding the key to GitHub (or type 'skip' to use HTTPS)... " _user_input
+
+    if [[ "$_user_input" == "skip" ]]; then
+        warn "Skipping SSH — will use HTTPS (may require token for private repos)"
+        REPO_URL="https://github.com/Yokai-2510/rank_mementum_setup_vijay.git"
+        break
+    fi
+
+    # Test again
+    if ssh -T git@github.com 2>&1 | grep -qi "successfully authenticated"; then
+        _github_ok=true
+        ok "GitHub SSH access verified!"
+    else
+        fail "GitHub SSH test failed — make sure you added the key correctly"
+        echo "  Let's try again..."
+    fi
+done
+
+# ══════════════════════════════════════════════════════════════════════
+# 3. Clone / Update Repository
+# ══════════════════════════════════════════════════════════════════════
+step "3/11  Repository"
 
 # Backup credentials before any git operation
 CREDS_BACKUP=""
@@ -94,8 +158,11 @@ if [[ -f "$CREDS_FILE" ]]; then
 fi
 
 if [[ -d "$INSTALL_DIR/.git" ]]; then
-    # Existing repo — pull latest
+    # Existing repo — update remote to SSH if github_ok
     cd "$INSTALL_DIR"
+    if [[ "$_github_ok" == "true" ]]; then
+        git remote set-url origin "$REPO_URL"
+    fi
     git pull --ff-only origin main
     ok "Repository updated (git pull)"
 else
@@ -117,7 +184,7 @@ fi
 # ══════════════════════════════════════════════════════════════════════
 # 3. Python Environment
 # ══════════════════════════════════════════════════════════════════════
-step "3/10  Python Environment"
+step "4/11  Python Environment"
 
 # Create venv if it doesn't exist
 if [[ ! -d "$VENV_DIR" ]]; then
@@ -166,7 +233,7 @@ deactivate
 # ══════════════════════════════════════════════════════════════════════
 # 4. Credentials
 # ══════════════════════════════════════════════════════════════════════
-step "4/10  Credentials"
+step "5/11  Credentials"
 
 mkdir -p "$BACKEND_DIR/source"
 
@@ -203,7 +270,7 @@ fi
 # ══════════════════════════════════════════════════════════════════════
 # 5. Fix system_status.json
 # ══════════════════════════════════════════════════════════════════════
-step "5/10  System Status File"
+step "6/11  System Status File"
 
 if [[ -f "$STATUS_FILE" ]]; then
     if [[ ! -s "$STATUS_FILE" ]] || ! python3 -c "import json; json.load(open('$STATUS_FILE'))" 2>/dev/null; then
@@ -220,7 +287,7 @@ fi
 # ══════════════════════════════════════════════════════════════════════
 # 6. Disable Unattended-Upgrades
 # ══════════════════════════════════════════════════════════════════════
-step "6/10  Disable Unattended-Upgrades"
+step "7/11  Disable Unattended-Upgrades"
 
 # Stop and mask the service
 if systemctl is-active --quiet unattended-upgrades 2>/dev/null; then
@@ -250,7 +317,7 @@ ok "apt-daily timers disabled"
 # ══════════════════════════════════════════════════════════════════════
 # 7. Cap System Logs
 # ══════════════════════════════════════════════════════════════════════
-step "7/10  Log Limits"
+step "8/11  Log Limits"
 
 # Journald
 sudo mkdir -p /etc/systemd/journald.conf.d
@@ -279,7 +346,7 @@ ok "Syslog rotation capped at 50M / 3 rotations"
 # ══════════════════════════════════════════════════════════════════════
 # 8. Systemd Service
 # ══════════════════════════════════════════════════════════════════════
-step "8/10  Systemd Service"
+step "9/11  Systemd Service"
 
 sudo tee /etc/systemd/system/${SERVICE_NAME}.service > /dev/null << EOF
 [Unit]
@@ -309,7 +376,7 @@ ok "Service '$SERVICE_NAME' created and enabled"
 # ══════════════════════════════════════════════════════════════════════
 # 9. Maintenance Cron
 # ══════════════════════════════════════════════════════════════════════
-step "9/10  Maintenance Cron"
+step "10/11  Maintenance Cron"
 
 MAINT_SCRIPT="$SCRIPTS_DIR/maintenance.sh"
 CRON_LINE="30 19 * * * $MAINT_SCRIPT --keep 7 >> /tmp/maintenance.log 2>&1"
@@ -324,7 +391,7 @@ fi
 # ══════════════════════════════════════════════════════════════════════
 # 10. Start the Bot
 # ══════════════════════════════════════════════════════════════════════
-step "10/10  Start Trading Bot"
+step "11/11  Start Trading Bot"
 
 sudo systemctl restart "$SERVICE_NAME"
 sleep 2
