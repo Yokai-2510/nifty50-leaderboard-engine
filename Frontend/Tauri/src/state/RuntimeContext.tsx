@@ -158,9 +158,12 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     if (positionsInFlightRef.current) return;
 
     // Skip fetch if backend version hasn't changed (version-based polling)
+    // Also force-fetch when /status count disagrees with local fingerprints
     if (!force) {
       const currentVersion = state.status?.positions_version;
-      if (currentVersion !== undefined && currentVersion === positionsVersionRef.current) {
+      const countChanged = (state.status?.active_positions ?? 0) > 0 && activeFpRef.current === ""
+                        || (state.status?.closed_positions ?? 0) > 0 && closedFpRef.current === "";
+      if (currentVersion !== undefined && currentVersion === positionsVersionRef.current && !countChanged) {
         return; // No position mutations since last fetch
       }
     }

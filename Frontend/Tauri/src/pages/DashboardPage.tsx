@@ -66,8 +66,10 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
   /* -- Derived -------------------------------------------------- */
   const isRunning = status?.trading_active ?? false;
   const isPaused = status?.manual_pause ?? false;
-  const activeCount = status?.active_positions ?? activePositions.length;
-  const closedCount = status?.closed_positions ?? closedPositions.length;
+  // Use positions arrays as source of truth (same data Trades page shows).
+  // Fall back to /status counts only when positions haven't loaded yet.
+  const activeCount = activePositions.length || (status?.active_positions ?? 0);
+  const closedCount = closedPositions.length || (status?.closed_positions ?? 0);
 
   const pc = status?.paper_capital;
   const wins = pc?.wins ?? 0;
