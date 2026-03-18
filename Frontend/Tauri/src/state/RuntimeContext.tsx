@@ -238,25 +238,11 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     return () => { cancelled = true; if (timerId) window.clearTimeout(timerId); };
   }, [state.authenticated, config.preferences.autoRefresh, config.polling.statusMs, refreshStatus]);
 
-  /* ── Positions polling loop ─────────────────────────────────── */
-  useEffect(() => {
-    if (!state.authenticated || !config.preferences.autoRefresh) return;
-    let cancelled = false;
-    let failures = 0;
-    let timerId: number | null = null;
-    const run = async () => {
-      const startedAt = Date.now();
-      try { await refreshPositions(); failures = 0; } catch { failures += 1; }
-      if (!cancelled) {
-        const base = config.polling.positionsMs;
-        const backoff = Math.min(base * Math.max(1, failures), 7000);
-        const drift = Date.now() - startedAt;
-        timerId = window.setTimeout(run, Math.max(250, backoff - drift));
-      }
-    };
-    void run();
-    return () => { cancelled = true; if (timerId) window.clearTimeout(timerId); };
-  }, [state.authenticated, config.preferences.autoRefresh, config.polling.positionsMs, refreshPositions]);
+  /* ── Positions polling loop — DISABLED ──────────────────────── */
+  /* Positions are now embedded in /status response (positions_active, positions_closed).
+     The separate /positions endpoint is broken in Tauri's HTTP layer, and its polling
+     loop was overwriting the good data extracted from /status with empty arrays.
+     All position data now flows through refreshStatus() above. */
 
   /* ── Action implementations ─────────────────────────────────── */
   const login = useCallback(
