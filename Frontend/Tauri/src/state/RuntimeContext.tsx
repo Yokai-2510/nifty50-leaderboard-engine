@@ -215,8 +215,11 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   }, [client, state.status?.positions_version]);
 
   const refreshNow = useCallback(async () => {
-    await Promise.all([refreshStatus(), refreshPositions(true)]);
-  }, [refreshPositions, refreshStatus]);
+    // Only call refreshStatus — positions are embedded in /status.
+    // Do NOT call refreshPositions: Tauri HTTP breaks on /positions endpoint
+    // and overwrites the good position data with empty arrays.
+    await refreshStatus();
+  }, [refreshStatus]);
 
   /* ── Status polling loop ────────────────────────────────────── */
   useEffect(() => {
