@@ -798,9 +798,9 @@ def _build_app():
 
         name_map = {
             "pre_market":       "pre_market_09_08.csv",
-            "post_settlement":  "pre_market_settlement.csv",
-            "market_open":      "market_open.csv",
-            "eod":              "eod.csv",
+            "post_settlement":  "pre_market_settlement_09_10.csv",
+            "market_open":      "market_open_09_15.csv",
+            "eod":              "eod_15_30.csv",
             "live_leaderboard": "live_leaderboard.csv",
         }
         filename = name_map.get(name)
