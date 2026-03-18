@@ -48,6 +48,7 @@ Functions:
 import json
 from pathlib import Path
 from datetime import datetime, timedelta, time as dt_time
+from zoneinfo import ZoneInfo
 from urllib.parse import parse_qs, urlparse, quote
 from typing import Dict, Any, Optional
 
@@ -86,8 +87,10 @@ def is_token_valid(cache: Dict[str, Any]) -> bool:
     if not valid_until_str:
         return False
     try:
-        valid_until = datetime.strptime(valid_until_str, "%Y-%m-%d %H:%M:%S")
-        return datetime.now() < valid_until
+        ist = ZoneInfo("Asia/Kolkata")
+        valid_until = datetime.strptime(valid_until_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ist)
+        now_ist = datetime.now(ist)
+        return now_ist < valid_until
     except Exception:
         return False
 
@@ -101,22 +104,25 @@ def save_token_cache(cache_path: Path, token: str, reset_time: str = "03:30") ->
         token      : access token string.
         reset_time : next-day reset time in "HH:MM" format (default "03:30").
     """
+    ist = ZoneInfo("Asia/Kolkata")
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     valid_until = _compute_valid_until_ist(reset_time)
+    now_ist = datetime.now(ist)
     with open(cache_path, "w") as f:
         json.dump({
             "access_token":    token,
-            "created_at_ist":  datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "created_at_ist":  now_ist.strftime("%Y-%m-%d %H:%M:%S"),
             "valid_until_ist": valid_until.strftime("%Y-%m-%d %H:%M:%S"),
         }, f, indent=2)
 
 
 def _compute_valid_until_ist(reset_time_str: str) -> datetime:
+    ist         = ZoneInfo("Asia/Kolkata")
     hh, mm      = reset_time_str.split(":")
     reset_t     = dt_time(int(hh), int(mm), 0)
-    now         = datetime.now()
-    today_reset = datetime.combine(now.date(), reset_t)
-    return today_reset if now < today_reset else today_reset + timedelta(days=1)
+    now_ist     = datetime.now(ist)
+    today_reset = datetime.combine(now_ist.date(), reset_t, tzinfo=ist)
+    return today_reset if now_ist < today_reset else today_reset + timedelta(days=1)
 
 
 # ---------------------------------------------------------------------------

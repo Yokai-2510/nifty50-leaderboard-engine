@@ -10,8 +10,8 @@ Order of operations:
   5. Upstox API    -- responsiveness check
 
 Items 1-2 always run. Items 3-5 only run on trading days.
-If any of items 1-4 fail, passed=False and no trading occurs.
-Item 5 is non-critical (failure → warning only, still trade).
+If any of items 1-5 fail, passed=False and no trading occurs.
+All checks are critical — especially item 5 (a 401 means the token is dead).
 
 Public:
   run_premarket_checks(state) -> dict   -- {"passed": bool, "results": [...]}
@@ -53,7 +53,7 @@ def run_premarket_checks(state: Dict[str, Any]) -> dict:
     ok, detail = _check_instruments(state)
     results.append(("Instruments", ok, detail))
 
-    # 5: Non-critical check (warn only, does not block trading)
+    # 5: Upstox API reachability — critical (401 = token is dead, don't trade)
     ok, detail = _check_upstox_api(state)
     results.append(("Upstox API", ok, detail))
 
@@ -61,8 +61,8 @@ def run_premarket_checks(state: Dict[str, Any]) -> dict:
 
 
 def _build_result(results: list, log, critical_failed: bool) -> dict:
-    # Critical checks: 1-4 (auth, market day, nifty50, instruments)
-    critical_names = {"Authentication", "Nifty 50 fetch", "Instruments"}
+    # Critical checks: auth, nifty50, instruments, upstox API (401 = dead token)
+    critical_names = {"Authentication", "Nifty 50 fetch", "Instruments", "Upstox API"}
     any_critical_failed = critical_failed or any(
         not ok for name, ok, _ in results if name in critical_names
     )
@@ -83,11 +83,15 @@ def _build_result(results: list, log, critical_failed: bool) -> dict:
 
 def _check_auth(state: Dict[str, Any]) -> Tuple[bool, str]:
     try:
+        # Phase 1 always forces fresh Playwright auth — never trust cached tokens
+        # for daily startup (cached token may be expired but appear valid due to
+        # timezone issues, or Upstox may have revoked it server-side).
+        state["config"]["force_fetch_login"] = True
         from utils.upstox_auth import authenticate_upstox
         ok = authenticate_upstox(state)
         if ok:
             _fetch_broker_profile(state)
-        return (True, "Authenticated") if ok else (False, "Authentication failed")
+        return (True, "Authenticated (fresh)") if ok else (False, "Authentication failed")
     except Exception as e:
         return False, f"Auth error: {e}"
 
