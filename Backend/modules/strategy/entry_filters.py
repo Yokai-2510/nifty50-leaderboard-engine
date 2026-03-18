@@ -296,8 +296,8 @@ def _get_premarket_threshold(state: dict, category: str) -> float:
 # ---------------------------------------------------------------------------
 
 def check_direction_conflict(direction: str, category: str, dir_cfg: dict) -> tuple:
-    # Rejects if direction contradicts the overtake category (when reject_on_conflict=true).
-    if not dir_cfg.get("reject_on_conflict", True):
+    # Removed from UI — defaults to disabled (always passes).
+    if not dir_cfg.get("reject_on_conflict", False):
         return True, ""
 
     if category == "GAINER" and direction == "BEARISH":

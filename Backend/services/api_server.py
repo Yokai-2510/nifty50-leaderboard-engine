@@ -755,24 +755,21 @@ def _build_app():
 
     @app.get("/analytics/overtakes")
     def get_overtakes():
-        """Return the overtake events from the evaluation queue."""
+        """Return all overtake events for the session (persistent history)."""
         overtakes = []
         try:
             with _state_ref["locks"]["strategy"]:
-                queue = _state_ref.get("strategy", {}).get("evaluation_queue", [])
-                for item in queue:
-                    ot = item.get("overtake", {})
+                history = _state_ref.get("strategy", {}).get("overtake_history", [])
+                for ot in history:
                     overtakes.append({
-                        "queue_id":       item.get("queue_id"),
-                        "timestamp_ist":  ot.get("timestamp_ist", ""),
-                        "category":       ot.get("category", ""),
-                        "symbol":         ot.get("symbol", ""),
-                        "old_rank":       ot.get("old_rank"),
-                        "change_pct":     ot.get("change_pct"),
-                        "ltp":            ot.get("ltp"),
+                        "timestamp_ist":   ot.get("timestamp_ist", ""),
+                        "category":        ot.get("category", ""),
+                        "symbol":          ot.get("symbol", ""),
+                        "old_rank":        ot.get("old_rank"),
+                        "new_rank":        ot.get("new_rank", 1),
+                        "change_pct":      ot.get("change_pct"),
+                        "ltp":             ot.get("ltp"),
                         "previous_rank_1": ot.get("previous_rank_1", ""),
-                        "status":         item.get("status", ""),
-                        "reject_reason":  item.get("reject_reason"),
                     })
         except (KeyError, TypeError):
             pass
@@ -859,7 +856,7 @@ def _build_app():
 
     @app.get("/reports/{date}/signals")
     def report_signals(date: str):
-        """Return signal log for a given date."""
+        """Return signal log for a given date, mapped to frontend column names."""
         import csv as _csv
         signals = []
         for strat_dir in _strategy_dirs(date):
@@ -868,7 +865,17 @@ def _build_app():
                 continue
             try:
                 with open(csv_path, "r", encoding="utf-8") as f:
-                    signals.extend(list(_csv.DictReader(f)))
+                    for row in _csv.DictReader(f):
+                        reject = row.get("reject_reason", "").strip()
+                        opt = row.get("option_type", "")
+                        signals.append({
+                            "time":           row.get("timestamp_ist", ""),
+                            "symbol":         row.get("symbol", ""),
+                            "category":       row.get("category", ""),
+                            "direction":      "BULLISH" if opt == "CE" else "BEARISH" if opt == "PE" else "-",
+                            "filters_result": reject if reject else "PASSED",
+                            "status":         "REJECTED" if reject else "ACCEPTED",
+                        })
             except Exception:
                 continue
         return {"signals": signals}

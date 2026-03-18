@@ -40,8 +40,18 @@ def calculate_entry_limit_price(order_cfg: dict, option: dict) -> float:
     if order_cfg.get("disable_slippage_when_no_orderbook", True) and ask <= 0 and bid <= 0:
         return round(ltp, 2)
 
+    if source == "ltp":
+        return round(ltp * (1 + slippage_pct / 100), 2)
+
     if source == "ask" and ask > 0:
         return round(ask * (1 + slippage_pct / 100), 2)
+
+    if source == "mid" and ask > 0 and bid > 0:
+        mid = (ask + bid) / 2
+        return round(mid * (1 + slippage_pct / 100), 2)
+
+    if source == "bid" and bid > 0:
+        return round(bid * (1 + slippage_pct / 100), 2)
 
     # Fallback: ltp + slippage (live market but thin orderbook)
     return round(ltp * (1 + slippage_pct / 100), 2)
@@ -59,8 +69,18 @@ def calculate_exit_limit_price(order_cfg: dict, option: dict) -> float:
     if order_cfg.get("disable_slippage_when_no_orderbook", True) and ask <= 0 and bid <= 0:
         return round(ltp, 2)
 
+    if source == "ltp":
+        return round(ltp * (1 - slippage_pct / 100), 2)
+
     if source == "bid" and bid > 0:
         return round(bid * (1 - slippage_pct / 100), 2)
+
+    if source == "mid" and ask > 0 and bid > 0:
+        mid = (ask + bid) / 2
+        return round(mid * (1 - slippage_pct / 100), 2)
+
+    if source == "ask" and ask > 0:
+        return round(ask * (1 - slippage_pct / 100), 2)
 
     return round(ltp, 2)
 

@@ -46,9 +46,8 @@
     }
   },
   "direction_prediction": {
-    "_doc": "Determines CE (bullish) vs PE (bearish). mode='basic': GAINER->CE, LOSER->PE always. mode='post_settlement_bias': compare current CE/PE ATM premiums vs 09:10 snapshot (requires pre_settlement_option_premiums in state). reject_on_conflict: reject if GAINER gets BEARISH or LOSER gets BULLISH. allow_neutral: NEUTRAL falls back to basic category direction. smoothing: majority-vote over last N bias readings.",
+    "_doc": "Determines CE (bullish) vs PE (bearish). mode='basic': GAINER->CE, LOSER->PE always. mode='post_settlement_bias': compare current CE/PE ATM premiums vs 09:10 snapshot. allow_neutral: NEUTRAL falls back to basic category direction.",
     "mode": "post_settlement_bias",
-    "reject_on_conflict": false,
     "allow_neutral": true,
     "post_settlement_bias": {
       "_doc": "Sums CE and PE premiums across strike_count strikes in the chosen bucket vs 09:10 snapshot sums. CE sum rose more \u2192 BULLISH, PE sum rose more \u2192 BEARISH. bucket: ATM (single ATM strike only), OTM (strike_count OTM strikes outward), ITM (strike_count ITM strikes inward). strike_count: number of OTM/ITM strikes to include in the sum (ignored when bucket=ATM). threshold_pct: min % differential.",
@@ -56,9 +55,7 @@
       "strike_offset": 0,
       "threshold_pct": 0.5,
       "strike_count": 3
-    },
-    "smoothing_enabled": false,
-    "smoothing_periods": 3
+    }
   },
   "instrument_selection": {
     "_doc": "Selects which option strike to trade after direction is decided. ATM/OTM/ITM at strike_offset strikes out. order_placement: entry at ask+slippage for near-instant fill; exit at bid-slippage for competitive sell.",

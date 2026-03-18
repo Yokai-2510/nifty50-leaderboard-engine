@@ -129,9 +129,9 @@ export function StrategyPage() {
           )}
 
           <FormSection title="ORDER PLACEMENT">
-            <SelectField label="Entry Price Source" keyPath="instrument_selection.order_placement.entry_price_source" config={config} onPatch={onPatch} options={["ask", "mid", "bid"]} />
+            <SelectField label="Entry Price Source" keyPath="instrument_selection.order_placement.entry_price_source" config={config} onPatch={onPatch} options={["ask", "mid", "bid", "ltp"]} />
             <InputField label="Entry Slippage %" keyPath="instrument_selection.order_placement.entry_slippage_buffer_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-            <SelectField label="Exit Price Source" keyPath="instrument_selection.order_placement.exit_price_source" config={config} onPatch={onPatch} options={["bid", "mid", "ask"]} />
+            <SelectField label="Exit Price Source" keyPath="instrument_selection.order_placement.exit_price_source" config={config} onPatch={onPatch} options={["bid", "mid", "ask", "ltp"]} />
             <InputField label="Exit Slippage %" keyPath="instrument_selection.order_placement.exit_slippage_buffer_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
             <SwitchField label="Disable Slippage (No OB)" desc="Disable slippage buffer when orderbook is unavailable" keyPath="instrument_selection.order_placement.disable_slippage_when_no_orderbook" config={config} onPatch={onPatch} />
           </FormSection>
@@ -186,10 +186,7 @@ export function StrategyPage() {
         <>
           <FormSection title="DIRECTION PREDICTION">
             <SelectField label="Mode" keyPath="direction_prediction.mode" config={config} onPatch={onPatch} options={["basic", "post_settlement_bias"]} />
-            <SwitchField label="Reject on Conflict" desc="Reject if GAINER gets BEARISH or vice versa" keyPath="direction_prediction.reject_on_conflict" config={config} onPatch={onPatch} />
             <SwitchField label="Allow Neutral" desc="NEUTRAL falls back to basic category direction" keyPath="direction_prediction.allow_neutral" config={config} onPatch={onPatch} />
-            <SwitchField label="Smoothing" keyPath="direction_prediction.smoothing_enabled" config={config} onPatch={onPatch} />
-            <InputField label="Smoothing Periods" keyPath="direction_prediction.smoothing_periods" config={config} onPatch={onPatch} type="number" width="sm" />
           </FormSection>
 
           {directionMode === "post_settlement_bias" && (

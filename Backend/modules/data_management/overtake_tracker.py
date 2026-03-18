@@ -87,7 +87,9 @@ def detect_overtakes(
 
 def queue_overtakes(state: dict, overtakes: list) -> None:
     # Appends overtake events to the evaluation queue for signal_generator to process.
+    # Also appends to persistent overtake_history (never cleaned up) for analytics.
     with state["locks"]["strategy"]:
+        history = state["strategy"].setdefault("overtake_history", [])
         for overtake in overtakes:
             queue_item = {
                 "queue_id":      f"QUEUE_{int(time.time() * 1000)}_{overtake['symbol']}",
@@ -98,3 +100,4 @@ def queue_overtakes(state: dict, overtakes: list) -> None:
                 "reject_reason": None
             }
             state["strategy"]["evaluation_queue"].append(queue_item)
+            history.append(overtake)
