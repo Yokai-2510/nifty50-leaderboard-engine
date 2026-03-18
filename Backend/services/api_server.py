@@ -61,6 +61,52 @@ def _run_server(host: str, port: int) -> None:
         print(f"[API] Server error: {e}")
 
 
+def _load_overtakes_from_disk(state: dict) -> list:
+    """Fallback: reconstruct unique overtake events from today's signals CSV.
+
+    Each signal (accepted or rejected) originates from an overtake. We
+    deduplicate by (timestamp_ist, symbol) to get unique overtake events.
+    """
+    try:
+        import csv as _csv
+        session_date = state.get("system", {}).get("session_date", "")
+        if not session_date:
+            session_date = datetime.now(_IST).strftime("%Y-%m-%d")
+        seen = set()
+        overtakes = []
+        strats = ROOT / "data" / session_date / "strategies"
+        if not strats.exists():
+            return []
+        for strat_dir in sorted(strats.iterdir()):
+            csv_path = strat_dir / "snapshots" / "signals_summary.csv"
+            if not csv_path.exists():
+                continue
+            try:
+                with open(csv_path, "r", encoding="utf-8") as f:
+                    for row in _csv.DictReader(f):
+                        ts = row.get("overtake_detect_epoch", "")
+                        sym = row.get("symbol", "")
+                        key = f"{ts}_{sym}"
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        overtakes.append({
+                            "timestamp_ist":   row.get("timestamp_ist", ""),
+                            "category":        row.get("category", ""),
+                            "symbol":          sym,
+                            "old_rank":        int(row["old_rank"]) if row.get("old_rank", "").strip() else None,
+                            "new_rank":        1,
+                            "change_pct":      None,
+                            "ltp":             None,
+                            "previous_rank_1": row.get("previous_rank_1", ""),
+                        })
+            except Exception:
+                continue
+        return overtakes
+    except Exception:
+        return []
+
+
 def _load_closed_positions_from_disk(state: dict) -> list:
     """Fallback: read today's closed position JSON files from disk.
 
@@ -788,7 +834,7 @@ def _build_app():
 
     @app.get("/analytics/overtakes")
     def get_overtakes():
-        """Return all overtake events for the session (persistent history)."""
+        """Return all overtake events — from memory first, disk fallback."""
         overtakes = []
         try:
             with _state_ref["locks"]["strategy"]:
@@ -806,6 +852,11 @@ def _build_app():
                     })
         except (KeyError, TypeError):
             pass
+
+        # Fallback: reconstruct overtakes from today's signals CSV on disk
+        if not overtakes:
+            overtakes = _load_overtakes_from_disk(_state_ref)
+
         return {"overtakes": overtakes}
 
     # ── Reports ──────────────────────────────────────────────────────────
