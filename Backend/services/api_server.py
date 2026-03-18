@@ -61,6 +61,34 @@ def _run_server(host: str, port: int) -> None:
         print(f"[API] Server error: {e}")
 
 
+def _load_closed_positions_from_disk(state: dict) -> list:
+    """Fallback: read today's closed position JSON files from disk.
+
+    Used when in-memory positions are empty (e.g. after service restart).
+    Returns positions in the categorical schema the frontend expects.
+    """
+    try:
+        session_date = state.get("system", {}).get("session_date", "")
+        if not session_date:
+            session_date = datetime.now(_IST).strftime("%Y-%m-%d")
+        positions = []
+        for strat_dir in (ROOT / "data" / session_date / "strategies").iterdir():
+            pos_dir = strat_dir / "orders" / "positions"
+            if not pos_dir.exists():
+                continue
+            for fp in sorted(pos_dir.glob("*.json")):
+                try:
+                    raw = json.loads(fp.read_text(encoding="utf-8"))
+                    pos = raw.get("position_data", raw)
+                    if pos.get("position_details", {}).get("status") == "CLOSED":
+                        positions.append(pos)
+                except Exception:
+                    continue
+        return positions
+    except Exception:
+        return []
+
+
 # ---------------------------------------------------------------------------
 # FastAPI app factory
 # ---------------------------------------------------------------------------
@@ -132,6 +160,11 @@ def _build_app():
                 pnl = dict(state["positions"]["pnl"])
         except (KeyError, TypeError):
             pass
+
+        # Fallback: if no closed positions in memory, load from today's disk files
+        if not closed_pos_list:
+            closed_pos_list = _load_closed_positions_from_disk(state)
+            closed_cnt = len(closed_pos_list)
 
         if all_pos:
             try:
