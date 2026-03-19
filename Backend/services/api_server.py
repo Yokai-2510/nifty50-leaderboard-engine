@@ -110,7 +110,7 @@ def _load_overtakes_from_disk(state: dict) -> list:
                             "timestamp_ist":   row.get("timestamp_ist", ""),
                             "category":        row.get("category", ""),
                             "symbol":          sym,
-                            "old_rank":        int(row["old_rank"]) if row.get("old_rank", "").strip() else None,
+                            "prev_rank":       int(row["old_rank"]) if row.get("old_rank", "").strip() else None,
                             "new_rank":        1,
                             "change_pct":      None,
                             "ltp":             None,
@@ -811,17 +811,20 @@ def _build_app():
 
     @app.get("/snapshots/{name}")
     def get_snapshot(name: str):
-        """Read a snapshot CSV and return as JSON array.
-        Names: pre_market_09_08, post_settlement, market_open, eod, live_leaderboard
+        """Read a snapshot CSV and return as leaderboard JSON.
+
+        Returns {top_gainers: [...], top_losers: [...]} split by change_pct.
+        Frontend AnalyticsPage expects this structure for all snapshot tabs.
         """
         import csv as _csv
 
         name_map = {
-            "pre_market":       "pre_market_09_08.csv",
-            "post_settlement":  "pre_market_settlement_09_10.csv",
-            "market_open":      "market_open_09_15.csv",
-            "eod":              "eod_15_30.csv",
-            "live_leaderboard": "live_leaderboard.csv",
+            "pre_market":            "pre_market_09_08.csv",
+            "pre_market_leaderboard": "pre_market_09_08.csv",
+            "post_settlement":       "pre_market_settlement_09_10.csv",
+            "market_open":           "market_open_09_15.csv",
+            "eod":                   "eod_15_30.csv",
+            "live_leaderboard":      "live_leaderboard.csv",
         }
         filename = name_map.get(name)
         if not filename:
@@ -832,7 +835,7 @@ def _build_app():
         )
         filepath = snapshots_dir / filename
         if not filepath.exists():
-            return {"rows": [], "file": filename, "exists": False}
+            return {"top_gainers": [], "top_losers": [], "file": filename, "exists": False}
 
         try:
             with open(filepath, "r", encoding="utf-8") as f:
@@ -846,7 +849,17 @@ def _build_app():
                             row[key] = float(row[key])
                         except (ValueError, TypeError):
                             pass
-            return {"rows": rows, "file": filename, "exists": True}
+            # Split into gainers/losers for frontend leaderboard display
+            top_gainers = [r for r in rows if r.get("change_pct", 0) >= 0]
+            top_losers  = [r for r in rows if r.get("change_pct", 0) < 0]
+            top_gainers.sort(key=lambda r: r.get("change_pct", 0), reverse=True)
+            top_losers.sort(key=lambda r: r.get("change_pct", 0))
+            return {
+                "top_gainers": top_gainers,
+                "top_losers":  top_losers,
+                "file": filename,
+                "exists": True,
+            }
         except Exception as e:
             raise HTTPException(500, str(e))
 
@@ -864,7 +877,7 @@ def _build_app():
                         "timestamp_ist":   ot.get("timestamp_ist", ""),
                         "category":        ot.get("category", ""),
                         "symbol":          ot.get("symbol", ""),
-                        "old_rank":        ot.get("old_rank"),
+                        "prev_rank":       ot.get("old_rank"),
                         "new_rank":        ot.get("new_rank", 1),
                         "change_pct":      ot.get("change_pct"),
                         "ltp":             ot.get("ltp"),

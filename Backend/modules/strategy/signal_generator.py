@@ -81,12 +81,28 @@ def _is_market_open(state: dict) -> bool:
 # ---------------------------------------------------------------------------
 
 def _try_bootstrap(state: dict) -> None:
-    # Fires once at or after market open to enter the top gainer and top loser.
+    # Fires once at market open (9:15) to enter the top gainer and top loser.
+    # Only allowed within the first 60 seconds after market open — prevents
+    # re-firing on mid-day service restarts.
     if state["strategy"]["state"].get("market_open_bootstrap_done", False):
         return
 
     bootstrap_cfg = state["config"]["strategy"]["entry_filters"].get("bootstrap_orders", {})
     if not bootstrap_cfg.get("enabled", False):
+        state["strategy"]["state"]["market_open_bootstrap_done"] = True
+        return
+
+    # Time guard: only fire within 60 seconds of market open (default 09:15:00)
+    now_ist = datetime.now(_IST)
+    market_open_str = state.get("config", {}).get("market", {}).get("market_open", "09:15:00")
+    try:
+        h, m, s = (int(x) for x in market_open_str.split(":"))
+        market_open_time = now_ist.replace(hour=h, minute=m, second=s, microsecond=0)
+    except Exception:
+        market_open_time = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    seconds_since_open = (now_ist - market_open_time).total_seconds()
+    if seconds_since_open < 0 or seconds_since_open > 60:
+        _log.info(f"BOOTSTRAP skipped: {seconds_since_open:.0f}s from market open (only allowed within 60s)")
         state["strategy"]["state"]["market_open_bootstrap_done"] = True
         return
 
