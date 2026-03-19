@@ -269,6 +269,8 @@ def _write_signal_csv(state: dict, signal: dict, snapshots_path: str) -> None:
             "lot_size":              signal["lot_size"],
             "old_rank":              overtake.get("old_rank", ""),
             "previous_rank_1":       overtake.get("previous_rank_1", ""),
+            "change_pct":            overtake.get("change_pct", ""),
+            "overtake_ltp":          overtake.get("ltp", ""),
             "reject_reason":         ""
         }
 
@@ -316,6 +318,8 @@ def _write_rejected_csv(
             "lot_size":              "",
             "old_rank":              overtake.get("old_rank", ""),
             "previous_rank_1":       overtake.get("previous_rank_1", ""),
+            "change_pct":            overtake.get("change_pct", ""),
+            "overtake_ltp":          overtake.get("ltp", ""),
             "reject_reason":         reject_reason
         }
 

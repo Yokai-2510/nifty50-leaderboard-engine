@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 
-type ReportTab = "positions" | "trades" | "signals";
+type ReportTab = "overview" | "positions" | "trades" | "signals";
 
 const REPORT_TABS: { id: ReportTab; label: string }[] = [
+  { id: "overview", label: "Overview" },
   { id: "positions", label: "Positions Summary" },
   { id: "trades", label: "Trades Detail" },
   { id: "signals", label: "Signals Log" },
@@ -71,12 +72,65 @@ function todayDateStr(): string {
   return `${y}-${m}-${d}`;
 }
 
+/* -- Overview Panel -------------------------------------------- */
+function OverviewPanel({ overview }: { overview: Record<string, unknown> | null }) {
+  if (!overview) return <p className="text-muted" style={{ padding: 32, textAlign: "center" }}>No data for this date</p>;
+
+  const totalPnl = Number(overview.total_pnl ?? 0);
+  const wins = Number(overview.wins ?? 0);
+  const losses = Number(overview.losses ?? 0);
+  const winRate = Number(overview.win_rate ?? 0);
+  const avgWin = Number(overview.avg_win ?? 0);
+  const avgLoss = Number(overview.avg_loss ?? 0);
+  const totalTrades = Number(overview.total_trades ?? 0);
+  const avgHold = Number(overview.avg_hold_seconds ?? 0);
+  const sigAccepted = Number(overview.signals_accepted ?? 0);
+  const sigRejected = Number(overview.signals_rejected ?? 0);
+  const sigTotal = Number(overview.signals_total ?? 0);
+  const best = overview.best_trade as { symbol: string; pnl: number } | null;
+  const worst = overview.worst_trade as { symbol: string; pnl: number } | null;
+
+  const formatHold = (s: number) => {
+    if (s < 60) return `${s.toFixed(0)}s`;
+    return `${(s / 60).toFixed(1)}m`;
+  };
+
+  const cards: { label: string; value: React.ReactNode; className?: string }[] = [
+    { label: "Total PnL", value: formatRupee(totalPnl), className: pnlClass(totalPnl) },
+    { label: "Total Trades", value: String(totalTrades) },
+    { label: "Win Rate", value: `${winRate}%`, className: winRate >= 50 ? "text-success" : winRate > 0 ? "text-danger" : "" },
+    { label: "Wins / Losses", value: `${wins} / ${losses}` },
+    { label: "Avg Win", value: formatRupee(avgWin), className: "text-success" },
+    { label: "Avg Loss", value: formatRupee(avgLoss), className: "text-danger" },
+    { label: "Best Trade", value: best ? `${best.symbol} ${formatRupee(best.pnl)}` : "-", className: "text-success" },
+    { label: "Worst Trade", value: worst ? `${worst.symbol} ${formatRupee(worst.pnl)}` : "-", className: "text-danger" },
+    { label: "Avg Hold Time", value: formatHold(avgHold) },
+    { label: "Signals Accepted", value: String(sigAccepted) },
+    { label: "Signals Rejected", value: String(sigRejected) },
+    { label: "Signals Total", value: String(sigTotal) },
+  ];
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12, padding: "8px 0" }}>
+      {cards.map((c) => (
+        <div key={c.label} className="panel" style={{ padding: "16px 20px" }}>
+          <span className="text-muted text-xs" style={{ display: "block", marginBottom: 4 }}>{c.label}</span>
+          <span className={c.className ?? ""} style={{ fontSize: 18, fontWeight: 700, fontFamily: "var(--font-mono)" }}>
+            {c.value}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function ReportsPage() {
   const actions = useRuntimeActions();
   const [dates, setDates] = useState<string[]>([]);
   const [selectedDate, setSelectedDate] = useState("");
-  const [tab, setTab] = useState<ReportTab>("positions");
+  const [tab, setTab] = useState<ReportTab>("overview");
   const [data, setData] = useState<Record<string, unknown>[]>([]);
+  const [overview, setOverview] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingDates, setLoadingDates] = useState(true);
 
@@ -94,13 +148,21 @@ export function ReportsPage() {
     if (!selectedDate) return;
     setLoading(true);
     try {
-      let result: Record<string, unknown>[] = [];
-      if (tab === "positions") result = await actions.getReportPositions(selectedDate);
-      else if (tab === "trades") result = await actions.getReportTrades(selectedDate);
-      else result = await actions.getReportSignals(selectedDate);
-      setData(result);
+      if (tab === "overview") {
+        const result = await actions.getReportOverview(selectedDate);
+        setOverview(result);
+        setData([]);
+      } else {
+        let result: Record<string, unknown>[] = [];
+        if (tab === "positions") result = await actions.getReportPositions(selectedDate);
+        else if (tab === "trades") result = await actions.getReportTrades(selectedDate);
+        else result = await actions.getReportSignals(selectedDate);
+        setData(result);
+        setOverview(null);
+      }
     } catch {
       setData([]);
+      setOverview(null);
     }
     setLoading(false);
   }, [actions, selectedDate, tab]);
@@ -210,8 +272,19 @@ export function ReportsPage() {
 
       {loading && <p className="text-muted">Loading report data...</p>}
 
-      {/* Data Table */}
-      {!loading && (
+      {/* Overview Tab */}
+      {!loading && tab === "overview" && (
+        <section className="panel">
+          <div className="panel-head">
+            <h3>Day Overview</h3>
+            <span className="text-muted text-xs">{selectedDate}</span>
+          </div>
+          <OverviewPanel overview={overview} />
+        </section>
+      )}
+
+      {/* Data Table (positions, trades, signals) */}
+      {!loading && tab !== "overview" && (
         <section className="panel">
           <div className="panel-head">
             <h3>{REPORT_TABS.find((t) => t.id === tab)?.label}</h3>

@@ -263,6 +263,10 @@ export class ApiClient {
     return this.request<{ signals: Record<string, unknown>[] }>("GET", `/reports/${date}/signals`);
   }
 
+  getReportOverview(date: string) {
+    return this.request<Record<string, unknown>>("GET", `/reports/${date}/overview`);
+  }
+
   getReportDownloadUrl(date: string) {
     const root = this.getBaseUrl().trim().replace(/\/+$/, "");
     return `${root}/reports/${date}/download`;

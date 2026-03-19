@@ -68,12 +68,25 @@ def _slim_position(p: dict) -> dict:
     the JSON payload small.  Frontend only needs position_details, instrument_details,
     entry_details, exit_details, and position_stats.
     """
+    adv = p.get("advanced_details", {})
+    ot  = adv.get("overtake_event", {})
     return {
         "position_details":   p.get("position_details", {}),
         "instrument_details": p.get("instrument_details", {}),
         "entry_details":      p.get("entry_details", {}),
         "exit_details":       p.get("exit_details", {}),
         "position_stats":     p.get("position_stats", {}),
+        "signal_details": {
+            "direction_mode":   adv.get("direction_mode", ""),
+            "direction_raw":    adv.get("direction_raw", ""),
+            "is_bootstrap":     bool(not ot),
+            "overtake_event": {
+                "old_rank":        ot.get("old_rank"),
+                "new_rank":        ot.get("new_rank"),
+                "change_pct":      ot.get("change_pct"),
+                "previous_rank_1": ot.get("previous_rank_1", ""),
+            } if ot else {},
+        },
     }
 
 
@@ -106,14 +119,16 @@ def _load_overtakes_from_disk(state: dict) -> list:
                         if key in seen:
                             continue
                         seen.add(key)
+                        raw_pct = row.get("change_pct", "").strip()
+                        raw_ltp = row.get("overtake_ltp", "").strip()
                         overtakes.append({
                             "timestamp_ist":   row.get("timestamp_ist", ""),
                             "category":        row.get("category", ""),
                             "symbol":          sym,
                             "prev_rank":       int(row["old_rank"]) if row.get("old_rank", "").strip() else None,
                             "new_rank":        1,
-                            "change_pct":      None,
-                            "ltp":             None,
+                            "change_pct":      float(raw_pct) if raw_pct else None,
+                            "ltp":             float(raw_ltp) if raw_ltp else None,
                             "previous_rank_1": row.get("previous_rank_1", ""),
                         })
             except Exception:
@@ -849,11 +864,10 @@ def _build_app():
                             row[key] = float(row[key])
                         except (ValueError, TypeError):
                             pass
-            # Split into gainers/losers for frontend leaderboard display
-            top_gainers = [r for r in rows if r.get("change_pct", 0) >= 0]
-            top_losers  = [r for r in rows if r.get("change_pct", 0) < 0]
-            top_gainers.sort(key=lambda r: r.get("change_pct", 0), reverse=True)
-            top_losers.sort(key=lambda r: r.get("change_pct", 0))
+            # Sort all stocks for gainers (desc) and losers (asc) views
+            # Both lists contain ALL stocks, just sorted differently
+            top_gainers = sorted(rows, key=lambda r: r.get("change_pct", 0), reverse=True)
+            top_losers  = sorted(rows, key=lambda r: r.get("change_pct", 0))
             return {
                 "top_gainers": top_gainers,
                 "top_losers":  top_losers,
@@ -1014,6 +1028,74 @@ def _build_app():
             except Exception:
                 continue
         return {"signals": signals}
+
+    @app.get("/reports/{date}/overview")
+    def report_overview(date: str):
+        """Return summary stats for a given date."""
+        import csv as _csv
+        trades = []
+        signals_accepted = 0
+        signals_rejected = 0
+
+        # Collect trades from positions_summary.csv
+        for strat_dir in _strategy_dirs(date):
+            csv_path = strat_dir / "orders" / "positions_summary.csv"
+            if csv_path.exists():
+                try:
+                    with open(csv_path, "r", encoding="utf-8") as f:
+                        for row in _csv.DictReader(f):
+                            pnl = float(row["pnl"]) if row.get("pnl") else 0
+                            trades.append({
+                                "symbol":     row.get("symbol", ""),
+                                "pnl":        pnl,
+                                "pnl_pct":    float(row["pnl_pct"]) if row.get("pnl_pct") else 0,
+                                "outcome":    row.get("outcome", ""),
+                                "hold_secs":  float(row.get("holding_seconds", 0)),
+                                "category":   row.get("category", ""),
+                                "option_type": row.get("option_type", ""),
+                            })
+                except Exception:
+                    pass
+
+            # Count signals
+            sig_path = strat_dir / "snapshots" / "signals_summary.csv"
+            if sig_path.exists():
+                try:
+                    with open(sig_path, "r", encoding="utf-8") as f:
+                        for row in _csv.DictReader(f):
+                            if row.get("reject_reason", "").strip():
+                                signals_rejected += 1
+                            else:
+                                signals_accepted += 1
+                except Exception:
+                    pass
+
+        total_trades = len(trades)
+        wins   = [t for t in trades if t["outcome"] == "WIN"]
+        losses = [t for t in trades if t["outcome"] == "LOSS"]
+        total_pnl = sum(t["pnl"] for t in trades)
+        win_rate  = round(len(wins) / total_trades * 100, 1) if total_trades > 0 else 0
+
+        best_trade  = max(trades, key=lambda t: t["pnl"]) if trades else None
+        worst_trade = min(trades, key=lambda t: t["pnl"]) if trades else None
+        avg_hold    = round(sum(t["hold_secs"] for t in trades) / total_trades, 1) if total_trades else 0
+
+        return {
+            "date":              date,
+            "total_trades":      total_trades,
+            "wins":              len(wins),
+            "losses":            len(losses),
+            "total_pnl":         round(total_pnl, 2),
+            "win_rate":          win_rate,
+            "avg_win":           round(sum(t["pnl"] for t in wins) / len(wins), 2) if wins else 0,
+            "avg_loss":          round(sum(t["pnl"] for t in losses) / len(losses), 2) if losses else 0,
+            "best_trade":        {"symbol": best_trade["symbol"], "pnl": best_trade["pnl"]} if best_trade else None,
+            "worst_trade":       {"symbol": worst_trade["symbol"], "pnl": worst_trade["pnl"]} if worst_trade else None,
+            "avg_hold_seconds":  avg_hold,
+            "signals_accepted":  signals_accepted,
+            "signals_rejected":  signals_rejected,
+            "signals_total":     signals_accepted + signals_rejected,
+        }
 
     @app.get("/reports/{date}/download")
     def report_download(date: str):

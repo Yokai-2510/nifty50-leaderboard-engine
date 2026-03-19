@@ -27,13 +27,14 @@ function PositionDetailModal({ pos, onClose }: { pos: PositionRecord; onClose: (
 }
 
 /* ── Closed Position Detail Panel ────────────────────────────── */
-type DetailCategory = "position" | "entry" | "exit" | "stats" | "advanced";
+type DetailCategory = "position" | "entry" | "exit" | "stats" | "signal" | "advanced";
 
 const DETAIL_TABS: { id: DetailCategory; label: string }[] = [
-  { id: "position", label: "Position Details" },
-  { id: "entry", label: "Entry Details" },
-  { id: "exit", label: "Exit Details" },
+  { id: "position", label: "Position" },
+  { id: "entry", label: "Entry" },
+  { id: "exit", label: "Exit" },
   { id: "stats", label: "Stats" },
+  { id: "signal", label: "Signal & Direction" },
   { id: "advanced", label: "Advanced" },
 ];
 
@@ -50,13 +51,31 @@ function DetailPanel({ pos }: { pos: PositionRecord }) {
         return pos.exit_details ?? {};
       case "stats":
         return pos.position_stats ?? {};
+      case "signal": {
+        const sig = (pos as Record<string, unknown>).signal_details as Record<string, unknown> | undefined;
+        const pd = pos.position_details ?? {};
+        const fields: Record<string, unknown> = {
+          category:        pd.category ?? "-",
+          direction:       pd.direction ?? "-",
+          direction_mode:  sig?.direction_mode ?? "-",
+          direction_raw:   sig?.direction_raw ?? "-",
+          is_bootstrap:    sig?.is_bootstrap ?? false,
+        };
+        const ot = sig?.overtake_event as Record<string, unknown> | undefined;
+        if (ot && Object.keys(ot).length > 0) {
+          fields["overtake_old_rank"]     = ot.old_rank ?? "-";
+          fields["overtake_new_rank"]     = ot.new_rank ?? 1;
+          fields["overtake_change_pct"]   = ot.change_pct != null ? `${Number(ot.change_pct).toFixed(2)}%` : "-";
+          fields["overtake_displaced"]    = ot.previous_rank_1 ?? "-";
+        }
+        return fields;
+      }
       case "advanced": {
-        const known = new Set(["position_details", "instrument_details", "entry_details", "exit_details", "position_stats"]);
+        const known = new Set(["position_details", "instrument_details", "entry_details", "exit_details", "position_stats", "signal_details"]);
         const extra: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(pos)) {
           if (!known.has(k)) extra[k] = v;
         }
-        // Also include instrument_details in advanced
         if (pos.instrument_details) extra["instrument_details"] = pos.instrument_details;
         return extra;
       }

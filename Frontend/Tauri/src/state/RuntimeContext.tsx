@@ -42,6 +42,7 @@ export interface RuntimeActions {
   getReportPositions: (date: string) => Promise<Record<string, unknown>[]>;
   getReportTrades: (date: string) => Promise<Record<string, unknown>[]>;
   getReportSignals: (date: string) => Promise<Record<string, unknown>[]>;
+  getReportOverview: (date: string) => Promise<Record<string, unknown> | null>;
   getReportDownloadUrl: (date: string) => string;
   setAutoContinue: (enabled: boolean) => Promise<ControlResult>;
   validateCreds: () => Promise<ControlResult>;
@@ -435,6 +436,12 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     } catch { return []; }
   }, [client]);
 
+  const getReportOverview = useCallback(async (date: string): Promise<Record<string, unknown> | null> => {
+    try {
+      return await client.getReportOverview(date) ?? null;
+    } catch { return null; }
+  }, [client]);
+
   const getReportDownloadUrl = useCallback((date: string): string => {
     return client.getReportDownloadUrl(date);
   }, [client]);
@@ -476,7 +483,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     exitPosition, loadConfigFile, saveConfigFile, patchConfigLive,
     loadLogFiles, loadLogContent, getMarketData,
     getSnapshotData, getOvertakeLogs, getReportDates,
-    getReportPositions, getReportTrades, getReportSignals, getReportDownloadUrl, setAutoContinue,
+    getReportPositions, getReportTrades, getReportSignals, getReportOverview, getReportDownloadUrl, setAutoContinue,
     validateCreds, retryPhase1,
   };
 
@@ -499,6 +506,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getReportPositions: (d) => actionsRef.current.getReportPositions(d),
     getReportTrades: (d) => actionsRef.current.getReportTrades(d),
     getReportSignals: (d) => actionsRef.current.getReportSignals(d),
+    getReportOverview: (d) => actionsRef.current.getReportOverview(d),
     getReportDownloadUrl: (d) => actionsRef.current.getReportDownloadUrl(d),
     setAutoContinue: (e) => actionsRef.current.setAutoContinue(e),
     validateCreds: () => actionsRef.current.validateCreds(),
