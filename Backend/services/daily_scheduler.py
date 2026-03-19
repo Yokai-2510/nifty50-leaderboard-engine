@@ -133,6 +133,8 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
 
         # ── PHASE 2 ───────────────────────────────────────────────────────
         elif phase == "PHASE_2":
+            # Update session_date to today before starting the trading session
+            state["system"]["session_date"] = datetime.now(IST).strftime("%Y-%m-%d")
             log.info("=" * 55)
             log.info("  PHASE 2 -- TRADING SESSION STARTING")
             log.info("=" * 55)

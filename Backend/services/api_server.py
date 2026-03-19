@@ -924,18 +924,36 @@ def _build_app():
 
     @app.get("/reports/{date}/trades")
     def report_trades(date: str):
-        """Return trade/signal CSVs for a given date."""
+        """Return closed trades for a given date (from positions_summary.csv)."""
         import csv as _csv
         trades = []
         for strat_dir in _strategy_dirs(date):
-            for csv_name in ("orders/positions_summary.csv", "snapshots/signals_summary.csv"):
-                csv_path = strat_dir / csv_name
-                if csv_path.exists():
-                    try:
-                        with open(csv_path, "r", encoding="utf-8") as f:
-                            trades.extend(list(_csv.DictReader(f)))
-                    except Exception:
-                        continue
+            csv_path = strat_dir / "orders" / "positions_summary.csv"
+            if not csv_path.exists():
+                continue
+            try:
+                with open(csv_path, "r", encoding="utf-8") as f:
+                    for row in _csv.DictReader(f):
+                        opt = row.get("option_type", "")
+                        trades.append({
+                            "symbol":      row.get("symbol", ""),
+                            "category":    row.get("category", ""),
+                            "option_type": opt,
+                            "strike":      row.get("strike", ""),
+                            "direction":   row.get("direction", ""),
+                            "entry_price": float(row["entry_filled_price"]) if row.get("entry_filled_price") else 0,
+                            "exit_price":  float(row["exit_filled_price"])  if row.get("exit_filled_price")  else 0,
+                            "entry_time":  row.get("entry_fill_time_ist", ""),
+                            "exit_time":   row.get("exit_fill_time_ist",  ""),
+                            "quantity":    int(row["quantity"]) if row.get("quantity") else 0,
+                            "pnl":         float(row["pnl"]) if row.get("pnl") else 0,
+                            "pnl_pct":     float(row["pnl_pct"]) if row.get("pnl_pct") else 0,
+                            "trigger":     row.get("exit_trigger", ""),
+                            "outcome":     row.get("outcome", ""),
+                            "hold_time":   f"{float(row.get('holding_seconds', 0)):.0f}s",
+                        })
+            except Exception:
+                continue
         return {"trades": trades}
 
     @app.get("/reports/{date}/signals")

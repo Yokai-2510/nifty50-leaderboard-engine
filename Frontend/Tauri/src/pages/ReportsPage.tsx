@@ -16,9 +16,30 @@ const POSITION_COLUMNS = [
   { key: "strike", label: "Strike" },
   { key: "entry_price", label: "Entry" },
   { key: "exit_price", label: "Exit" },
+  { key: "entry_time", label: "Entry Time" },
+  { key: "exit_time", label: "Exit Time" },
   { key: "pnl", label: "PnL" },
   { key: "pnl_pct", label: "PnL %" },
   { key: "trigger", label: "Trigger" },
+  { key: "hold_time", label: "Hold Time" },
+];
+
+/* -- Trades Detail columns ------------------------------------- */
+const TRADE_COLUMNS = [
+  { key: "symbol", label: "Symbol" },
+  { key: "category", label: "Category" },
+  { key: "option_type", label: "Type" },
+  { key: "strike", label: "Strike" },
+  { key: "direction", label: "Direction" },
+  { key: "entry_price", label: "Entry" },
+  { key: "exit_price", label: "Exit" },
+  { key: "entry_time", label: "Entry Time" },
+  { key: "exit_time", label: "Exit Time" },
+  { key: "quantity", label: "Qty" },
+  { key: "pnl", label: "PnL" },
+  { key: "pnl_pct", label: "PnL %" },
+  { key: "trigger", label: "Trigger" },
+  { key: "outcome", label: "Outcome" },
   { key: "hold_time", label: "Hold Time" },
 ];
 
@@ -110,13 +131,8 @@ export function ReportsPage() {
   /* -- Render columns based on tab ----------------------------- */
   function getColumns(): { key: string; label: string }[] {
     if (tab === "positions") return POSITION_COLUMNS;
+    if (tab === "trades") return TRADE_COLUMNS;
     if (tab === "signals") return SIGNAL_COLUMNS;
-    // Trades detail: show all keys from first row
-    if (data.length > 0) {
-      return Object.keys(data[0])
-        .filter((k) => typeof data[0][k] !== "object")
-        .map((k) => ({ key: k, label: k.replace(/_/g, " ") }));
-    }
     return [];
   }
 

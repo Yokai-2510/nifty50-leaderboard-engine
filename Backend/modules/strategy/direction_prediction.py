@@ -99,6 +99,7 @@ def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> str:
         ltp = state["market_data"]["stocks"].get(symbol, {}).get("ltp", 0.0)
 
     if ltp <= 0:
+        _log.warning(f"post_settlement_bias: {symbol} LTP=0, returning NEUTRAL")
         return "NEUTRAL"
 
     bucket        = bias_cfg.get("bucket", "ATM")
@@ -112,6 +113,7 @@ def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> str:
     pe_strikes = _collect_strikes_for_bucket(pe_chain, ltp, bucket, strike_count, "PE")
 
     if not ce_strikes or not pe_strikes:
+        _log.warning(f"post_settlement_bias: {symbol} empty strikes — CE={len(ce_strikes)}, PE={len(pe_strikes)}, bucket={bucket}, chain CE={len(ce_chain)} PE={len(pe_chain)}")
         return "NEUTRAL"
 
     snap_ce_dict = snapshot.get("CE", {})
@@ -123,14 +125,18 @@ def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> str:
     snap_pe_sum = sum(snap_pe_dict.get(strike, 0.0) for strike, _ in pe_strikes)
 
     if snap_ce_sum <= 0 or snap_pe_sum <= 0 or curr_ce_sum <= 0 or curr_pe_sum <= 0:
+        _log.warning(f"post_settlement_bias: {symbol} zero sums — snapCE={snap_ce_sum:.1f} snapPE={snap_pe_sum:.1f} currCE={curr_ce_sum:.1f} currPE={curr_pe_sum:.1f}")
         return "NEUTRAL"
 
     ce_change_pct = ((curr_ce_sum - snap_ce_sum) / snap_ce_sum) * 100
     pe_change_pct = ((curr_pe_sum - snap_pe_sum) / snap_pe_sum) * 100
+    diff = ce_change_pct - pe_change_pct
 
-    if ce_change_pct - pe_change_pct >= threshold_pct:
+    _log.debug(f"post_settlement_bias: {symbol} CE_chg={ce_change_pct:+.2f}% PE_chg={pe_change_pct:+.2f}% diff={diff:+.2f}% threshold={threshold_pct}%")
+
+    if diff >= threshold_pct:
         return "BULLISH"
-    if pe_change_pct - ce_change_pct >= threshold_pct:
+    if -diff >= threshold_pct:
         return "BEARISH"
     return "NEUTRAL"
 
@@ -240,7 +246,11 @@ def _resolve_to_option_type(direction: str, category: str, cfg: dict) -> str:
         return "CE"
     if direction == "BEARISH":
         return "PE"
-    return "CE" if category == "GAINER" else "PE"
+    # NEUTRAL: fallback to basic category mapping
+    fallback = "CE" if category == "GAINER" else "PE"
+    if cfg.get("mode", "basic") != "basic":
+        _log.info(f"direction NEUTRAL — falling back to basic: {category} -> {fallback}")
+    return fallback
 
 
 # ---------------------------------------------------------------------------
