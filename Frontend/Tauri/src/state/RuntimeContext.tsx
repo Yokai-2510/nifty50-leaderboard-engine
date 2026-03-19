@@ -140,8 +140,13 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
       const nextFp = statusFingerprint(status);
 
       // Extract positions embedded in /status (bypasses broken /positions fetch in Tauri)
-      const nextActive = (status as Record<string, unknown>)?.positions_active as PositionRecord[] ?? [];
-      const nextClosed = (status as Record<string, unknown>)?.positions_closed as PositionRecord[] ?? [];
+      const raw = status as Record<string, unknown>;
+      const nextActive = (Array.isArray(raw?.positions_active) ? raw.positions_active : []) as PositionRecord[];
+      const nextClosed = (Array.isArray(raw?.positions_closed) ? raw.positions_closed : []) as PositionRecord[];
+      // Debug: log on first successful load or when count changes
+      if (nextClosed.length > 0 && closedFpRef.current === "") {
+        console.log(`[RT] positions_closed received: ${nextClosed.length} items`);
+      }
       const activeFp = positionsFingerprint(nextActive);
       const closedFp = positionsFingerprint(nextClosed);
 

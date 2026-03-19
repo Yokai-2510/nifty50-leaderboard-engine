@@ -72,8 +72,8 @@ def save_pre_market_settlement_snapshot(state: Dict[str, Any]) -> None:
                 if not ce_chain and not pe_chain:
                     continue
                 option_premiums[symbol] = {
-                    "CE": {strike: opt.get("ltp", 0.0) for strike, opt in ce_chain.items()},
-                    "PE": {strike: opt.get("ltp", 0.0) for strike, opt in pe_chain.items()}
+                    "CE": {strike: opt.get("ltpc", {}).get("ltp", 0.0) for strike, opt in ce_chain.items()},
+                    "PE": {strike: opt.get("ltpc", {}).get("ltp", 0.0) for strike, opt in pe_chain.items()}
                 }
 
             # Leaderboard thresholds for change_pct_threshold auto_premarket mode.

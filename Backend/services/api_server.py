@@ -61,6 +61,22 @@ def _run_server(host: str, port: int) -> None:
         print(f"[API] Server error: {e}")
 
 
+def _slim_position(p: dict) -> dict:
+    """Return a lightweight copy of a position dict for the /status response.
+
+    Strips advanced_details (latency, API responses, filter evidence) to keep
+    the JSON payload small.  Frontend only needs position_details, instrument_details,
+    entry_details, exit_details, and position_stats.
+    """
+    return {
+        "position_details":   p.get("position_details", {}),
+        "instrument_details": p.get("instrument_details", {}),
+        "entry_details":      p.get("entry_details", {}),
+        "exit_details":       p.get("exit_details", {}),
+        "position_stats":     p.get("position_stats", {}),
+    }
+
+
 def _load_overtakes_from_disk(state: dict) -> list:
     """Fallback: reconstruct unique overtake events from today's signals CSV.
 
@@ -211,6 +227,10 @@ def _build_app():
         if not closed_pos_list:
             closed_pos_list = _load_closed_positions_from_disk(state)
             closed_cnt = len(closed_pos_list)
+
+        # Slim down positions for /status (strip advanced_details to reduce payload)
+        active_pos_list = [_slim_position(p) for p in active_pos_list]
+        closed_pos_list = [_slim_position(p) for p in closed_pos_list]
 
         if all_pos:
             try:
