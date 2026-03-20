@@ -133,6 +133,9 @@ def fetch_auth_code(creds: Dict[str, Any], auth_cfg: Dict[str, Any]) -> str:
     """
     Open a Playwright browser, perform Upstox login, and capture the auth code.
 
+    Retries up to 3 times with backoff on failure. Saves a debug screenshot
+    on each failed attempt so the failure reason can be diagnosed.
+
     Args:
         creds    : dict with keys api_key, redirect_uri, mobile_no, totp_key, pin.
         auth_cfg : dict with optional keys headless (bool), playwright_args (list),
@@ -142,10 +145,35 @@ def fetch_auth_code(creds: Dict[str, Any], auth_cfg: Dict[str, Any]) -> str:
         Authorization code string.
 
     Raises:
-        RuntimeError if the code cannot be captured.
+        RuntimeError if the code cannot be captured after all retries.
     """
     log = logger.bind(module="AUTH")
+    max_retries = auth_cfg.get("max_retries", 3)
+    last_error  = None
 
+    for attempt in range(1, max_retries + 1):
+        try:
+            code = _do_fetch_auth_code(creds, auth_cfg, attempt, log)
+            return code
+        except Exception as e:
+            last_error = e
+            log.warning(f"Auth attempt {attempt}/{max_retries} failed: {e}")
+            if attempt < max_retries:
+                import time
+                wait = 5 * attempt
+                log.info(f"Retrying in {wait}s...")
+                time.sleep(wait)
+
+    raise RuntimeError(f"Failed after {max_retries} attempts: {last_error}")
+
+
+def _do_fetch_auth_code(
+    creds:    Dict[str, Any],
+    auth_cfg: Dict[str, Any],
+    attempt:  int,
+    log,
+) -> str:
+    """Single auth attempt. Raises on failure."""
     api_key         = creds["api_key"]
     redirect_uri    = creds["redirect_uri"]
     redirect_enc    = quote(redirect_uri, safe="")
@@ -170,32 +198,44 @@ def fetch_auth_code(creds: Dict[str, Any], auth_cfg: Dict[str, Any]) -> str:
         page    = context.new_page()
         page.on("request", handle_request)
 
-        page.goto(auth_url, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_selector("#mobileNum", state="visible", timeout=30000)
-        page.locator("#mobileNum").fill(creds["mobile_no"])
-        page.get_by_role("button", name="Get OTP").click()
-        page.wait_for_selector("#otpNum", timeout=30000)
+        try:
+            page.goto(auth_url, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_selector("#mobileNum", state="visible", timeout=30000)
+            page.locator("#mobileNum").fill(creds["mobile_no"])
+            page.get_by_role("button", name="Get OTP").click()
+            page.wait_for_selector("#otpNum", timeout=30000)
 
-        otp = pyotp.TOTP(creds["totp_key"]).now()
-        page.locator("#otpNum").fill(otp)
-        page.get_by_role("button", name="Continue").click()
+            otp = pyotp.TOTP(creds["totp_key"]).now()
+            page.locator("#otpNum").fill(otp)
+            page.get_by_role("button", name="Continue").click()
 
-        page.wait_for_selector("input[type='password']", timeout=30000)
-        page.get_by_label("Enter 6-digit PIN").fill(creds["pin"])
-        page.get_by_role("button", name="Continue").click()
-        page.wait_for_timeout(5000)
+            page.wait_for_selector("input[type='password']", timeout=30000)
+            page.get_by_label("Enter 6-digit PIN").fill(creds["pin"])
+            page.get_by_role("button", name="Continue").click()
+            page.wait_for_timeout(5000)
 
-        if auth_code is None and redirect_uri in page.url and "code=" in page.url:
-            parsed    = parse_qs(urlparse(page.url).query)
-            auth_code = parsed.get("code", [None])[0]
-
-        context.close()
-        browser.close()
+            if auth_code is None and redirect_uri in page.url and "code=" in page.url:
+                parsed    = parse_qs(urlparse(page.url).query)
+                auth_code = parsed.get("code", [None])[0]
+        except Exception as e:
+            # Save debug screenshot so we can see what the page showed
+            try:
+                ss_dir = Path(__file__).parent.parent.parent / "data" / "cache"
+                ss_dir.mkdir(parents=True, exist_ok=True)
+                ss_path = ss_dir / f"auth_fail_attempt{attempt}.png"
+                page.screenshot(path=str(ss_path), full_page=True)
+                log.info(f"Debug screenshot saved: {ss_path}")
+            except Exception:
+                pass
+            raise
+        finally:
+            context.close()
+            browser.close()
 
     if not auth_code:
         raise RuntimeError("Failed to capture authorization code")
 
-    log.debug("Authorization code obtained")
+    log.debug(f"Authorization code obtained (attempt {attempt})")
     return auth_code
 
 
