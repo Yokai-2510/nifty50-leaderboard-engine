@@ -170,7 +170,8 @@ def fetch_auth_code(creds: Dict[str, Any], auth_cfg: Dict[str, Any]) -> str:
         page    = context.new_page()
         page.on("request", handle_request)
 
-        page.goto(auth_url, wait_until="networkidle", timeout=60000)
+        page.goto(auth_url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_selector("#mobileNum", state="visible", timeout=30000)
         page.locator("#mobileNum").fill(creds["mobile_no"])
         page.get_by_role("button", name="Get OTP").click()
         page.wait_for_selector("#otpNum", timeout=30000)
