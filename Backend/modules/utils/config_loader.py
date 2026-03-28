@@ -126,8 +126,9 @@ def _load_categorical_system_config(state: Dict[str, Any], sc: Dict[str, Any]) -
 
     # --- broker ---
     broker_section = sc.get("broker", {})
-    state["config"]["broker"] = broker_section.get("name", "upstox")
-    state["config"]["api"]    = broker_section.get("api", {})
+    state["config"]["broker"]    = broker_section.get("name", "upstox")
+    state["config"]["algo_name"] = broker_section.get("algo_name", "")
+    state["config"]["api"]       = broker_section.get("api", {})
 
     # --- auth ---
     state["config"]["auth"] = sc.get("auth", {})

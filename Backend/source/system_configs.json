@@ -1,6 +1,7 @@
 {
   "broker": {
     "name": "upstox",
+    "algo_name": "nifty50leaderboard",
     "api": {
       "order_rate_limit": 20,
       "position_rate_limit": 20,

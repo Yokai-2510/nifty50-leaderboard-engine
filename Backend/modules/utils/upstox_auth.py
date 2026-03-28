@@ -92,6 +92,9 @@ def _write_state_headers(state: Dict[str, Any], token: str) -> None:
         state["config"].setdefault("headers", {})
         state["config"]["headers"]["Authorization"] = f"Bearer {token}"
         state["config"]["headers"]["Accept"]        = "application/json"
+        algo_name = state["config"].get("algo_name", "")
+        if algo_name:
+            state["config"]["headers"]["X-Algo-Name"] = algo_name
 
 
 def _write_system_status(state: Dict[str, Any], success: bool) -> None:
