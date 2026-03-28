@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from "react";
-import type { BackendStatus, ControlResult, PositionRecord } from "../types";
+import type { BackendStatus, ControlResult, DaySummary, PositionRecord } from "../types";
 import { useRuntimeActions } from "../state/RuntimeContext";
 
 interface DashboardPageProps {
   status: BackendStatus | null;
+  daySummary: DaySummary | null;
   activePositions: PositionRecord[];
   closedPositions: PositionRecord[];
   onControl: (action: "start" | "stop" | "exitAll") => Promise<ControlResult>;
@@ -43,7 +44,7 @@ function modeBadge(mode: string | undefined): string {
   return mode.toLowerCase() === "live" ? "red" : mode.toLowerCase() === "paper" ? "yellow" : "blue";
 }
 
-export function DashboardPage({ status, activePositions, closedPositions, onControl, onKillSwitch }: DashboardPageProps) {
+export function DashboardPage({ status, daySummary, activePositions, closedPositions, onControl, onKillSwitch }: DashboardPageProps) {
   const actions = useRuntimeActions();
 
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
@@ -63,20 +64,26 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
     }
   }, [isConnected]);
 
-  /* -- Derived -------------------------------------------------- */
+  /* -- Derived from daySummary (disk) or fallback to /status ---- */
   const isRunning = status?.trading_active ?? false;
   const isPaused = status?.manual_pause ?? false;
-  // Use positions arrays as source of truth (same data Trades page shows).
-  // Fall back to /status counts only when positions haven't loaded yet.
-  const activeCount = activePositions.length || (status?.active_positions ?? 0);
-  const closedCount = closedPositions.length || (status?.closed_positions ?? 0);
 
-  const pc = status?.paper_capital;
-  const wins = pc?.wins ?? 0;
-  const losses = pc?.losses ?? 0;
+  const activeCount = activePositions.length || (status?.active_positions ?? 0);
+  const closedCount = daySummary?.positions?.closed_count ?? closedPositions.length ?? 0;
+
+  // PnL from daySummary (disk, updated every 5s)
+  const totalPnl = daySummary?.pnl?.total ?? 0;
+  const totalRealistic = daySummary?.pnl?.total_realistic ?? totalPnl;
+  const charges = daySummary?.pnl?.charges_simulated ?? 0;
+
+  // Stats from daySummary
+  const stats = daySummary?.stats ?? {};
+  const wins = Number(stats.wins ?? stats.consecutive_wins ?? 0) || 0;
+  const losses = Number(stats.losses ?? stats.consecutive_losses ?? 0) || 0;
+  // Prefer win_rate from summary if available, else compute from wins/losses
+  const statsWinRate = Number(stats.win_rate ?? 0);
   const totalTrades = wins + losses;
-  const winRate = totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
-  const totalPnl = status?.pnl?.total ?? 0;
+  const winRate = statsWinRate > 0 ? statsWinRate : totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
 
   const totalProfit = closedPositions.reduce((sum, pos) => {
     const pnl = pos.position_stats?.final_pnl ?? pos.position_stats?.pnl ?? 0;
@@ -87,25 +94,22 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
     return pnl < 0 ? sum + Math.abs(pnl) : sum;
   }, 0);
 
-  // Capital
-  const startingCapital = pc?.starting_capital ?? 0;
-  const currentCapital = pc?.current_capital ?? 0;
-  const charges = pc?.total_charges ?? 0;
+  // Capital from daySummary
+  const cap = daySummary?.capital;
+  const startingCapital = cap?.starting ?? 0;
+  const currentCapital = cap?.current ?? 0;
+  const brokerFunds = cap?.broker_available_margin ?? 0;
 
-  // Broker capital from Upstox API (available_margin)
-  const capitalData = status?.capital as Record<string, unknown> | undefined;
-  const brokerFunds = (capitalData?.available_margin as number) ?? 0;
+  // Signals — not in daySummary; these come from /status which no longer has them.
+  // We'll derive from stats if available.
+  const signals = Number(stats.total_entries_confirmed ?? 0);
+  const rejected = Number(stats.total_entries_rejected ?? 0);
 
-  const signals = status?.metrics?.total_signals_generated ?? 0;
-  const rejected = status?.metrics?.total_signals_rejected ?? 0;
-  const executed = status?.metrics?.total_trades_executed ?? closedCount;
-
-  // Fix 7: Determine if market is in a tradeable state for pause/resume
+  // Market hours check for pause/resume
   const marketStatus = (status?.market_status ?? "").toLowerCase();
   const isMarketLive = marketStatus === "open" || marketStatus === "market_open" || marketStatus.includes("pre");
   const pauseDisabled = !isMarketLive || busy !== null;
 
-  // Fix 6: Auto-continue state
   const autoContinue = status?.auto_continue_daily ?? true;
 
   async function toggleAutoContinue() {
@@ -352,20 +356,17 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
         <div className="info-card">
           <div className="info-card-header">P&amp;L</div>
           <div className="info-row"><span className="info-label">Total</span><span className={`info-value ${pnlClass(totalPnl)}`}>{fmt(totalPnl)}</span></div>
+          <div className="info-row"><span className="info-label">Realistic</span><span className={`info-value ${pnlClass(totalRealistic)}`}>{fmt(totalRealistic)}</span></div>
           <div className="info-row"><span className="info-label">Profit</span><span className="info-value text-success">{fmt(totalProfit)}</span></div>
           <div className="info-row"><span className="info-label">Loss</span><span className={`info-value ${totalLoss > 0 ? "text-danger" : ""}`}>{fmt(totalLoss)}</span></div>
-          <div className="info-row">
-            <span className="info-label">Win Rate</span>
-            <span className={`info-value ${winRate >= 50 ? "text-success" : winRate > 0 ? "text-warning" : ""}`}>{winRate.toFixed(1)}%</span>
-          </div>
         </div>
 
         {/* Capital Card */}
         <div className="info-card">
           <div className="info-card-header">Capital</div>
-          <div className="info-row"><span className="info-label">Paper Starting</span><span className="info-value">{startingCapital > 0 ? fmt(startingCapital) : "\u2014"}</span></div>
-          <div className="info-row"><span className="info-label">Paper Current</span><span className={`info-value ${pnlClass(currentCapital - startingCapital)}`}>{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
-          <div className="info-row"><span className="info-label">Upstox Funds</span><span className="info-value">{brokerFunds > 0 ? fmt(brokerFunds) : "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Starting</span><span className="info-value">{startingCapital > 0 ? fmt(startingCapital) : "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Current</span><span className={`info-value ${pnlClass(currentCapital - startingCapital)}`}>{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Broker Funds</span><span className="info-value">{brokerFunds > 0 ? fmt(brokerFunds) : "\u2014"}</span></div>
           <div className="info-row"><span className="info-label">Charges</span><span className="info-value text-warning">{charges > 0 ? fmt(charges) : "\u2014"}</span></div>
         </div>
 
@@ -384,7 +385,9 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
             <span className="info-label">Auto-Continue</span>
             <span className={`info-value ${status?.auto_continue_daily ? "text-success" : "text-muted"}`}>{status?.auto_continue_daily ? "ON" : "OFF"}</span>
           </div>
-          <div className="info-row"><span className="info-label">Total Signals</span><span className="info-value">{signals}</span></div>
+          <div className="info-row"><span className="info-label">Win Rate</span>
+            <span className={`info-value ${winRate >= 50 ? "text-success" : winRate > 0 ? "text-warning" : ""}`}>{winRate.toFixed(1)}%</span>
+          </div>
         </div>
       </section>
 
@@ -406,7 +409,7 @@ export function DashboardPage({ status, activePositions, closedPositions, onCont
           <div className="info-row"><span className="info-label">Total Signals</span><span className="info-value">{signals + rejected}</span></div>
           <div className="info-row"><span className="info-label">Accepted</span><span className={`info-value ${signals > 0 ? "text-success" : ""}`}>{signals}</span></div>
           <div className="info-row"><span className="info-label">Rejected</span><span className={`info-value ${rejected > 0 ? "text-warning" : ""}`}>{rejected}</span></div>
-          <div className="info-row"><span className="info-label">Trades Closed</span><span className="info-value">{executed}</span></div>
+          <div className="info-row"><span className="info-label">Trades Closed</span><span className="info-value">{closedCount}</span></div>
         </div>
 
       </section>

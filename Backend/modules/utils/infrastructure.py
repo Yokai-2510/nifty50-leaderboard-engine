@@ -19,6 +19,9 @@ import os
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from loguru import logger
+
+_log = logger.bind(module="SYS")
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -75,5 +78,5 @@ def setup_daily_session(state: dict):
         return True
 
     except Exception as e:
-        print(f"[SYS] ERROR creating session dir: {e}")
+        _log.error(f"ERROR creating session dir: {e}")
         return False

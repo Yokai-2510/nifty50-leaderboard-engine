@@ -718,18 +718,18 @@ If using the production entry point, it handles path injection automatically.
 
 ## Quick Reference
 
-| Task | Command |
-|------|---------|
-| SSH to EC2 | `ssh rankmomentum` |
-| View live logs | `sudo journalctl -fu rankmomentum` |
-| Restart service | `sudo systemctl restart rankmomentum` |
-| Remote deploy (one-liner) | `ssh rankmomentum 'cd ~/trade_backend && git pull && sudo systemctl restart rankmomentum'` |
-| Check disk | `df -h /` |
-| Run maintenance | `bash scripts/maintenance.sh` |
-| Maintenance dry run | `bash scripts/maintenance.sh --dry-run` |
-| Emergency: clear syslog | `sudo truncate -s 0 /var/log/syslog` |
-| Emergency: compact journal | `sudo journalctl --vacuum-size=50M` |
-| Fix corrupted master.json | `rm -f data/cache/master.json* && restart` |
-| Fix corrupted system_status | `echo '{}' > system_status.json && restart` |
-| Test backend health | `curl http://localhost:8080/health` |
-| Run frontend locally | `cd Frontend/Tauri && npm run tauri dev` |
+| Task                        | Command                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------ |
+| SSH to EC2                  | `ssh rankmomentum`                                                                         |
+| View live logs              | `sudo journalctl -fu rankmomentum`                                                         |
+| Restart service             | `sudo systemctl restart rankmomentum`                                                      |
+| Remote deploy (one-liner)   | `ssh rankmomentum 'cd ~/trade_backend && git pull && sudo systemctl restart rankmomentum'` |
+| Check disk                  | `df -h /`                                                                                  |
+| Run maintenance             | `bash scripts/maintenance.sh`                                                              |
+| Maintenance dry run         | `bash scripts/maintenance.sh --dry-run`                                                    |
+| Emergency: clear syslog     | `sudo truncate -s 0 /var/log/syslog`                                                       |
+| Emergency: compact journal  | `sudo journalctl --vacuum-size=50M`                                                        |
+| Fix corrupted master.json   | `rm -f data/cache/master.json* && restart`                                                 |
+| Fix corrupted system_status | `echo '{}' > system_status.json && restart`                                                |
+| Test backend health         | `curl http://localhost:8080/health`                                                        |
+| Run frontend locally        | `cd Frontend/Tauri && npm run tauri dev`                                                   |

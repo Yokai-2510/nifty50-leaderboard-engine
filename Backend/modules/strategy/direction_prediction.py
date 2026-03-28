@@ -46,7 +46,8 @@ def predict_direction(
     symbol:   str,
     category: str,
 ) -> tuple:
-    # Returns (option_type, direction) e.g. ("CE", "BULLISH").
+    # Returns (option_type, direction, bias_details) e.g. ("CE", "BULLISH", {...}).
+    # bias_details contains the full calculation audit trail for post_settlement_bias mode.
     # direction_prediction config lives at state["config"]["strategy"]["direction_prediction"].
     cfg = state["config"]["strategy"]["direction_prediction"]
     mode = cfg.get("mode", "basic")
@@ -55,15 +56,21 @@ def predict_direction(
         metrics = state["strategy"]["market_metrics"]["symbol_metrics"].get(symbol, {})
         history = metrics.get("bias_history", [])
 
+    bias_details = {"mode": mode}
+
     if mode == "post_settlement_bias":
-        direction = _post_settlement_bias(state, symbol, cfg.get("post_settlement_bias", {}))
+        direction, calc = _post_settlement_bias(state, symbol, cfg.get("post_settlement_bias", {}))
+        bias_details.update(calc)
     else:
         direction = _basic_direction(category)
 
     direction = _apply_smoothing(direction, history, cfg)
     option_type = _resolve_to_option_type(direction, category, cfg)
 
-    return option_type, direction
+    bias_details["direction_raw"] = direction
+    bias_details["option_type"] = option_type
+
+    return option_type, direction, bias_details
 
 
 # ---------------------------------------------------------------------------
@@ -78,29 +85,25 @@ def _basic_direction(category: str) -> str:
 # Mode 2 — Post-settlement option premium bias (multi-strike summation)
 # ---------------------------------------------------------------------------
 
-def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> str:
+def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> tuple:
     """
     Compare the sum of CE premiums vs PE premiums across multiple strikes.
-
-    For bucket="ATM": single ATM strike only.
-    For bucket="OTM": strike_count OTM strikes going outward from ATM.
-    For bucket="ITM": strike_count ITM strikes going inward from ATM.
-
-    Compares the % change from the 09:10 snapshot for CE sum vs PE sum.
-    If CE total rose more than PE total -> BULLISH. PE rose more -> BEARISH.
+    Returns (direction, calculation_details) for audit trail.
     """
+    _empty_calc = {}
+
     with state["locks"]["market_data"]:
         snapshot = state["market_data"].get("pre_settlement_option_premiums", {}).get(symbol)
         if not snapshot:
-            _log.warning(f"post_settlement_bias: no 09:10 snapshot for {symbol} — falling back to NEUTRAL (basic direction)")
-            return "NEUTRAL"
+            _log.warning(f"post_settlement_bias: no 09:10 snapshot for {symbol} — falling back to NEUTRAL")
+            return "NEUTRAL", {"reason": "no_snapshot"}
 
         options = state["market_data"]["options"].get(symbol, {})
         ltp = state["market_data"]["stocks"].get(symbol, {}).get("ltp", 0.0)
 
     if ltp <= 0:
         _log.warning(f"post_settlement_bias: {symbol} LTP=0, returning NEUTRAL")
-        return "NEUTRAL"
+        return "NEUTRAL", {"reason": "no_ltp"}
 
     bucket        = bias_cfg.get("bucket", "ATM")
     strike_count  = bias_cfg.get("strike_count", 3) if bucket != "ATM" else 1
@@ -113,8 +116,8 @@ def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> str:
     pe_strikes = _collect_strikes_for_bucket(pe_chain, ltp, bucket, strike_count, "PE")
 
     if not ce_strikes or not pe_strikes:
-        _log.warning(f"post_settlement_bias: {symbol} empty strikes — CE={len(ce_strikes)}, PE={len(pe_strikes)}, bucket={bucket}, chain CE={len(ce_chain)} PE={len(pe_chain)}")
-        return "NEUTRAL"
+        _log.warning(f"post_settlement_bias: {symbol} empty strikes — CE={len(ce_strikes)}, PE={len(pe_strikes)}, bucket={bucket}")
+        return "NEUTRAL", {"reason": "empty_strikes", "bucket": bucket}
 
     snap_ce_dict = snapshot.get("CE", {})
     snap_pe_dict = snapshot.get("PE", {})
@@ -124,21 +127,39 @@ def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> str:
     snap_ce_sum = sum(snap_ce_dict.get(strike, 0.0) for strike, _ in ce_strikes)
     snap_pe_sum = sum(snap_pe_dict.get(strike, 0.0) for strike, _ in pe_strikes)
 
+    calc = {
+        "bucket": bucket,
+        "strike_count": strike_count,
+        "threshold_pct": threshold_pct,
+        "spot_ltp": round(ltp, 2),
+        "ce_strikes_used": [s for s, _ in ce_strikes],
+        "pe_strikes_used": [s for s, _ in pe_strikes],
+        "snap_ce_sum": round(snap_ce_sum, 2),
+        "snap_pe_sum": round(snap_pe_sum, 2),
+        "curr_ce_sum": round(curr_ce_sum, 2),
+        "curr_pe_sum": round(curr_pe_sum, 2),
+    }
+
     if snap_ce_sum <= 0 or snap_pe_sum <= 0 or curr_ce_sum <= 0 or curr_pe_sum <= 0:
         _log.warning(f"post_settlement_bias: {symbol} zero sums — snapCE={snap_ce_sum:.1f} snapPE={snap_pe_sum:.1f} currCE={curr_ce_sum:.1f} currPE={curr_pe_sum:.1f}")
-        return "NEUTRAL"
+        calc["reason"] = "zero_sums"
+        return "NEUTRAL", calc
 
     ce_change_pct = ((curr_ce_sum - snap_ce_sum) / snap_ce_sum) * 100
     pe_change_pct = ((curr_pe_sum - snap_pe_sum) / snap_pe_sum) * 100
     diff = ce_change_pct - pe_change_pct
 
+    calc["ce_change_pct"] = round(ce_change_pct, 4)
+    calc["pe_change_pct"] = round(pe_change_pct, 4)
+    calc["diff"] = round(diff, 4)
+
     _log.debug(f"post_settlement_bias: {symbol} CE_chg={ce_change_pct:+.2f}% PE_chg={pe_change_pct:+.2f}% diff={diff:+.2f}% threshold={threshold_pct}%")
 
     if diff >= threshold_pct:
-        return "BULLISH"
+        return "BULLISH", calc
     if -diff >= threshold_pct:
-        return "BEARISH"
-    return "NEUTRAL"
+        return "BEARISH", calc
+    return "NEUTRAL", calc
 
 
 # ---------------------------------------------------------------------------
@@ -290,7 +311,7 @@ def update_direction_metrics(state: dict) -> None:
                 continue
             try:
                 history   = symbol_metrics.get(symbol, {}).get("bias_history", [])
-                option_type, direction = predict_direction(
+                option_type, direction, _bias_details = predict_direction(
                     state, symbol, "GAINER"
                 )
                 if symbol not in symbol_metrics:

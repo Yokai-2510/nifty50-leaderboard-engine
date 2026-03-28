@@ -171,7 +171,7 @@ def _update_system_status(state: Dict[str, Any], csv_path: Path, success: bool) 
         # Update nifty_50 section
         nifty_section = {
             "last_fetch": last_fetch,
-            "last_fetch_ist": datetime.fromtimestamp(last_fetch, tz=_IST).strftime("%Y-%m-%d %H:%M:%S"),
+            "last_fetch_ist": datetime.fromtimestamp(last_fetch, tz=_IST).isoformat(timespec="seconds"),
             "symbols_count": len(state["config"].get("nifty_50_symbols", [])),
             "status": "SUCCESS" if success else "FAILED"
         }

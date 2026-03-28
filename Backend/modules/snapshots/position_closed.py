@@ -16,6 +16,9 @@ import json
 import csv
 from pathlib import Path
 from typing import Dict, Any
+from loguru import logger
+
+_log = logger.bind(module="SNAP")
 
 
 def save_position_closed_snapshot(state: Dict[str, Any], position: Dict[str, Any]) -> None:
@@ -24,11 +27,11 @@ def save_position_closed_snapshot(state: Dict[str, Any], position: Dict[str, Any
         _append_to_summary_csv(state, position)
 
         pos_id = position.get("position_details", {}).get("id", "UNKNOWN")
-        print(f"[SNAP] position saved: {pos_id}")
+        _log.info(f"position saved: {pos_id}")
 
     except Exception as e:
         pos_id = position.get("position_details", {}).get("id", "UNKNOWN")
-        print(f"[SNAP] ERROR saving position {pos_id}: {e}")
+        _log.error(f"ERROR saving position {pos_id}: {e}")
 
 
 def _save_position_json(state: Dict[str, Any], position: Dict[str, Any]) -> None:

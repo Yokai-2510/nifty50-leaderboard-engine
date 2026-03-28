@@ -4,6 +4,7 @@ import type {
   ConfigName,
   ConnectivityResult,
   ControlResult,
+  DaySummary,
   LogFileMeta,
   PositionListResponse,
 } from "../types";
@@ -245,6 +246,18 @@ export class ApiClient {
 
   getOvertakeLogs() {
     return this.request<{ overtakes: Record<string, unknown>[] }>("GET", "/analytics/overtakes");
+  }
+
+  getTodaySummary() {
+    return this.request<DaySummary>("GET", "/today/summary");
+  }
+
+  getTodayClosedPositions() {
+    return this.request<PositionListResponse>("GET", "/today/positions/closed");
+  }
+
+  getTodayOvertakes() {
+    return this.request<{ overtakes: Record<string, unknown>[] }>("GET", "/today/overtakes");
   }
 
   getReportDates() {

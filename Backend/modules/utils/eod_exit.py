@@ -10,8 +10,10 @@ import time
 from datetime import datetime
 from typing import Dict, Any
 from zoneinfo import ZoneInfo
+from loguru import logger
 
 _IST = ZoneInfo("Asia/Kolkata")
+_log = logger.bind(module="EOD")
 
 
 def exit_all_positions_eod(state: Dict[str, Any]) -> int:
@@ -38,7 +40,7 @@ def exit_all_positions_eod(state: Dict[str, Any]) -> int:
     closed_count = _close_active_positions(state)
 
     if closed_count > 0:
-        print(f"[EOD] Closed {closed_count} positions")
+        _log.info(f"Closed {closed_count} positions")
 
     return closed_count
 
@@ -55,12 +57,12 @@ def _broker_exit_all(state: Dict[str, Any]) -> None:
         result = exit_all_positions(api_cfg, headers, api_state)
 
         if result["success"]:
-            print(f"[EOD] Broker exit_all: {result['successful']}/{result['total']} successful")
+            _log.info(f"Broker exit_all: {result['successful']}/{result['total']} successful")
         else:
-            print(f"[EOD] Broker exit_all failed: {result.get('error', 'unknown')}")
+            _log.error(f"Broker exit_all failed: {result.get('error', 'unknown')}")
 
     except Exception as e:
-        print(f"[EOD] Broker exit_all error: {e}")
+        _log.error(f"Broker exit_all error: {e}")
 
 
 def _close_active_positions(state: Dict[str, Any]) -> int:
@@ -68,7 +70,7 @@ def _close_active_positions(state: Dict[str, Any]) -> int:
     from strategy.strategy_utils import calculate_paper_charges
 
     now     = time.time()
-    now_ist = datetime.fromtimestamp(now, tz=_IST).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    now_ist = datetime.fromtimestamp(now, tz=_IST).isoformat(timespec="milliseconds")
     closed  = 0
 
     with state["locks"]["positions"]:

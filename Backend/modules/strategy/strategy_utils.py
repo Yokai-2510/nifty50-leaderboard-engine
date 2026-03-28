@@ -124,11 +124,11 @@ def calculate_paper_charges(entry_price: float, exit_price: float, quantity: int
 # ---------------------------------------------------------------------------
 
 def epoch_to_ist(epoch: float) -> str:
-    # Convert epoch timestamp to IST datetime string (ms precision).
-    # Explicitly uses IST timezone so output is correct regardless of server locale.
+    # Convert epoch timestamp to IST ISO 8601 string (ms precision, with +05:30 offset).
+    # Unambiguous for frontend parsing — no GMT/IST confusion.
     if epoch <= 0:
         return ""
-    return datetime.fromtimestamp(epoch, tz=_IST).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return datetime.fromtimestamp(epoch, tz=_IST).isoformat(timespec="milliseconds")
 
 
 # ---------------------------------------------------------------------------

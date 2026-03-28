@@ -57,14 +57,7 @@ function heartbeatAge(heartbeatEpoch: number | undefined): string {
   return "Stale";
 }
 
-function formatRupee(value: number): string {
-  const v = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(v);
-}
 
-function pnlClass(value: number): string {
-  return value >= 0 ? "text-success" : "text-danger";
-}
 
 function pollAge(isoStr: string | null): string {
   if (!isoStr) return "-";
@@ -226,23 +219,16 @@ export function StatusPage({ status, connected, lastStatusAt, lastPositionsAt }:
             <SectionLabel>Performance</SectionLabel>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 16, marginTop: 12 }}>
               <RuntimeCard
-                label="Positions"
-                value={`${status?.active_positions ?? 0} active / ${status?.closed_positions ?? 0} closed`}
+                label="Active Positions"
+                value={String(status?.active_positions ?? 0)}
               />
               <RuntimeCard
-                label="Total PnL"
-                value={formatRupee(status?.pnl?.total ?? 0)}
-                className={pnlClass(status?.pnl?.total ?? 0)}
+                label="Mode"
+                value={(status?.mode ?? "paper").toUpperCase()}
               />
               <RuntimeCard
-                label="Realized"
-                value={formatRupee(status?.pnl?.realized ?? 0)}
-                className={pnlClass(status?.pnl?.realized ?? 0)}
-              />
-              <RuntimeCard
-                label="Unrealized"
-                value={formatRupee(status?.pnl?.unrealized ?? 0)}
-                className={pnlClass(status?.pnl?.unrealized ?? 0)}
+                label="Scheduler"
+                value={status?.scheduler_phase ?? "N/A"}
               />
             </div>
           </div>

@@ -32,8 +32,10 @@ from pathlib import Path
 from datetime import datetime, time as dt_time
 from typing import Dict, Any
 from zoneinfo import ZoneInfo
+from loguru import logger
 
 _IST = ZoneInfo("Asia/Kolkata")
+_log = logger.bind(module="SNAP")
 
 
 def start_snapshot_service(state: Dict[str, Any]) -> bool:
@@ -121,9 +123,7 @@ def monitor_snapshots(state: Dict[str, Any]) -> None:
             time.sleep(_calculate_dynamic_sleep(current_time))
 
         except Exception as e:
-            print(f"[SNAP] ERROR: {e}")
-            import traceback
-            traceback.print_exc()
+            _log.opt(exception=True).error(f"ERROR: {e}")
             time.sleep(5)
 
 
@@ -180,7 +180,7 @@ def _check_time_based_snapshots(
             target     = cfg.get("time", "09:05:00")
             window_sec = cfg.get("window_seconds", 300)
             if _in_window(target, window_sec):
-                print("[SNAP] pre_market_09_08")
+                _log.info("pre_market_09_08")
                 save_pre_market_snapshot(state, "09_08")
                 snapshots_taken["pre_market_09_08"] = True
 
@@ -194,7 +194,7 @@ def _check_time_based_snapshots(
             h, m, s    = map(int, target.split(":"))
             past_target = current_t >= dt_time(h, m, s)
             if _in_window(target, window_sec) or (past_target and _is_nse_open(current_time)):
-                print("[SNAP] pre_market_settlement_09_10")
+                _log.info("pre_market_settlement_09_10")
                 save_pre_market_settlement_snapshot(state)
                 snapshots_taken["pre_market_settlement_09_10"] = True
 
@@ -205,7 +205,7 @@ def _check_time_based_snapshots(
             target     = cfg.get("time", "09:15:10")
             window_sec = cfg.get("window_seconds", 120)
             if _in_window(target, window_sec):
-                print("[SNAP] market_open_09_15")
+                _log.info("market_open_09_15")
                 save_market_open_snapshot(state)
                 snapshots_taken["market_open_09_15"] = True
 
@@ -216,7 +216,7 @@ def _check_time_based_snapshots(
             target     = cfg.get("time", "15:30:15")
             window_sec = cfg.get("window_seconds", 600)
             if _in_window(target, window_sec):
-                print("[SNAP] eod_15_30")
+                _log.info("eod_15_30")
                 save_eod_snapshot(state)
                 snapshots_taken["eod_15_30"] = True
 
@@ -248,7 +248,7 @@ def _process_snapshot_queues(state: Dict[str, Any]) -> None:
         try:
             save_position_closed_snapshot(state, position_data)
         except Exception as e:
-            print(f"[SNAP] ERROR saving position {position_data.get('id', 'UNKNOWN')}: {e}")
+            _log.error(f"ERROR saving position {position_data.get('id', 'UNKNOWN')}: {e}")
 
 
 def _update_live_leaderboard(
@@ -306,7 +306,7 @@ def _update_live_leaderboard(
             writer.writerows(stock_data)
 
     except Exception as e:
-        print(f"[SNAP] ERROR updating live leaderboard: {e}")
+        _log.error(f"ERROR updating live leaderboard: {e}")
 
 
 def _calculate_dynamic_sleep(current_time: datetime) -> float:

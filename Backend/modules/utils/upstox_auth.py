@@ -108,7 +108,7 @@ def _write_system_status(state: Dict[str, Any], success: bool) -> None:
         now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
         auth_section = {
             "last_token_fetch":     int(time.time()),
-            "last_token_fetch_ist": now_ist.strftime("%Y-%m-%d %H:%M:%S"),
+            "last_token_fetch_ist": now_ist.isoformat(timespec="seconds"),
             "status":               "VALID" if success else "FAILED",
         }
 

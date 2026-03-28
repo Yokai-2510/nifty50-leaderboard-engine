@@ -16,10 +16,12 @@ from datetime import datetime, time as dt_time
 from zoneinfo import ZoneInfo
 from typing import Dict, Any, Tuple
 
+from loguru import logger
 from utils.eod_exit import exit_all_positions_eod
 from utils.market_calendar import is_trading_day, get_market_timings
 
 IST = ZoneInfo("Asia/Kolkata")
+_log = logger.bind(module="SCHED")
 
 
 def start_schedule_service(state: Dict[str, Any]) -> bool:
@@ -32,7 +34,7 @@ def start_schedule_service(state: Dict[str, Any]) -> bool:
         args=(state,),
         daemon=True,
     ).start()
-    print("[SCHED] Schedule service started")
+    _log.info("Schedule service started")
     return True
 
 
@@ -48,7 +50,7 @@ def _schedule_loop(state: Dict[str, Any]) -> None:
             status, trading_active = _apply_market_window(state, now)
 
             if status != last_status or trading_active != last_trading_active:
-                print(f"[SCHED] {status} | trading_active={trading_active}")
+                _log.info(f"{status} | trading_active={trading_active}")
                 last_status = status
                 last_trading_active = trading_active
 
@@ -68,22 +70,22 @@ def _schedule_loop(state: Dict[str, Any]) -> None:
             if is_trading_day(state) and now_t >= square_off_time and last_squareoff_date != today:
                 closed = exit_all_positions_eod(state)
                 last_squareoff_date = today
-                print(f"[SCHED] Square-off pass completed | closed_positions={closed}")
+                _log.info(f"Square-off pass completed | closed_positions={closed}")
 
             if now_t >= auto_shutdown_time and last_shutdown_date != today:
                 _set_system_field(state, "trading_active", False)
                 last_shutdown_date = today
-                print(f"[SCHED] Auto-shutdown window reached ({auto_shutdown_time}) — trading paused")
+                _log.info(f"Auto-shutdown window reached ({auto_shutdown_time}) — trading paused")
                 # End the session so daily_scheduler can reset for the next day
                 ds_cfg = state.get("config", {}).get("daily_scheduler", {})
                 if ds_cfg.get("enabled", False):
                     _set_system_field(state, "is_running", False)
-                    print("[SCHED] Daily scheduler mode — setting is_running=False for end-of-day reset")
+                    _log.info("Daily scheduler mode — setting is_running=False for end-of-day reset")
 
             state["system"]["heartbeats"]["schedule"] = time.time()
 
         except Exception as e:
-            print(f"[SCHED] ERROR: {e}")
+            _log.error(f"ERROR: {e}")
 
         time.sleep(1.0)
 

@@ -21,9 +21,12 @@ Notes:
 import threading
 import time
 from typing import Dict, Any
+from loguru import logger
 
 from data_management import leaderboard
 from strategy        import signal_generator, position_evaluation
+
+_log = logger.bind(module="SYS")
 
 
 def start_strategy_service(state: Dict[str, Any]) -> bool:
@@ -43,7 +46,7 @@ def start_strategy_service(state: Dict[str, Any]) -> bool:
     time.sleep(0.2)
     trading_mode_cfg = state["config"]["strategy"]["trading_mode"]
     mode_label = trading_mode_cfg.get("mode", "paper").upper()
-    print(f"[SYS] Strategy started — Leaderboard + SignalGen + {max_positions}x PosEval | Mode: {mode_label}")
+    _log.info(f"Strategy started — Leaderboard + SignalGen + {max_positions}x PosEval | Mode: {mode_label}")
     return True
 
 

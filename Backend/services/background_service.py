@@ -13,8 +13,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Dict, Any
+from loguru import logger
 
 _IST = ZoneInfo("Asia/Kolkata")
+_log = logger.bind(module="BG")
 
 from brokers.upstox.capital   import get_capital
 from brokers.upstox.positions import get_positions
@@ -41,7 +43,7 @@ def start_background_service(state: Dict[str, Any]) -> None:
             args=(state,),
             daemon=True
         ).start()
-        print("[BG] LivePositions thread started (live mode, 1s positions poll)")
+        _log.info("LivePositions thread started (live mode, 1s positions poll)")
 
 
 # ---------------------------------------------------------------------------
@@ -57,10 +59,12 @@ def _background_loop(state: Dict[str, Any]) -> None:
     cap_interval     = bg_cfg.get("capital_sync_interval_seconds", 300)
     ss_interval      = ss_cfg.get("update_interval_seconds", 10) if ss_cfg.get("enabled", False) else 0
     session_interval = 60  # Save session state every 60s for crash recovery
+    summary_interval = 3   # Write day_summary.json every 3s
 
     last_capital_fetch  = 0.0
     last_status_write   = 0.0
     last_session_save   = 0.0
+    last_summary_write  = 0.0
 
     # Fetch capital once at startup
     _fetch_capital(state)
@@ -86,8 +90,13 @@ def _background_loop(state: Dict[str, Any]) -> None:
                 save_session_state(state)
                 last_session_save = now
 
+            # Day summary (PnL, capital, stats) — available to frontend post-market
+            if now - last_summary_write >= summary_interval:
+                _save_day_summary(state)
+                last_summary_write = now
+
         except Exception as e:
-            print(f"[BG] ERROR: {e}")
+            _log.error(f"ERROR: {e}")
 
         time.sleep(10)
 
@@ -118,7 +127,7 @@ def _live_positions_loop(state: Dict[str, Any]) -> None:
                 _fetch_and_sync_positions(state, api_cfg, headers, manual_detect)
                 state["system"]["heartbeats"]["broker_sync"] = time.time()
         except Exception as e:
-            print(f"[BG] LivePositions ERROR: {e}")
+            _log.error(f"LivePositions ERROR: {e}")
 
         time.sleep(poll_interval)
 
@@ -145,7 +154,7 @@ def _fetch_and_sync_positions(
     try:
         broker_positions = get_positions(headers, timeout=timeout)
     except Exception as e:
-        print(f"[BG] positions fetch failed: {e}")
+        _log.error(f"positions fetch failed: {e}")
         return
 
     if broker_positions is None:
@@ -241,8 +250,8 @@ def _detect_manual_close(position: dict, broker_p: dict) -> None:
     position["position_stats"]["broker_realised"]    = broker_p.get("realised", 0.0)
     position["position_stats"]["broker_last_price"]  = broker_p.get("last_price", 0.0)
 
-    print(
-        f"[BG] MANUAL CLOSE detected: {symbol} ({pos_id})"
+    _log.info(
+        f"MANUAL CLOSE detected: {symbol} ({pos_id})"
         f" | broker qty=0 | last_price={broker_p.get('last_price', 'N/A')}"
         f" | pnl={broker_p.get('pnl', 'N/A')}"
     )
@@ -270,7 +279,7 @@ def _fetch_capital(state: Dict[str, Any]) -> None:
                 state["capital"]["last_updated"] = time.time()
 
     except Exception as e:
-        print(f"[BG] Capital fetch failed: {e}")
+        _log.error(f"Capital fetch failed: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +298,7 @@ def _update_system_status(state: Dict[str, Any]) -> None:
             pnl     = dict(state["positions"]["pnl"])
 
         now     = time.time()
-        now_ist = datetime.fromtimestamp(now, tz=_IST).strftime("%Y-%m-%d %H:%M:%S")
+        now_ist = datetime.fromtimestamp(now, tz=_IST).isoformat(timespec="seconds")
 
         status = {
             "is_running":          state["system"]["is_running"],
@@ -309,4 +318,88 @@ def _update_system_status(state: Dict[str, Any]) -> None:
             json.dump(status, f, indent=2)
 
     except Exception as e:
-        print(f"[BG] Status write error: {e}")
+        _log.error(f"Status write error: {e}")
+
+
+# ---------------------------------------------------------------------------
+# Day summary — PnL, capital, stats for frontend / post-market review
+# ---------------------------------------------------------------------------
+
+def _save_day_summary(state: Dict[str, Any]) -> None:
+    """Write day_summary.json to today's strategy_root every 5s."""
+    try:
+        strategy_root = Path(state["config"]["paths"].get("strategy_root", ""))
+        if not strategy_root or not strategy_root.exists():
+            return
+
+        now       = time.time()
+        now_ist   = datetime.fromtimestamp(now, tz=_IST).isoformat(timespec="seconds")
+        sess_date = state["system"].get("session_date", "")
+        mode      = state["config"].get("strategy", {}).get("trading_mode", {}).get("mode", "paper")
+
+        # Gather position counts and PnL under lock
+        with state["locks"]["positions"]:
+            all_pos = state["positions"]["positions"]
+            active_count = sum(1 for p in all_pos
+                               if p.get("position_details", {}).get("status") == "ACTIVE")
+            closed_count = sum(1 for p in all_pos
+                               if p.get("position_details", {}).get("status") == "CLOSED")
+            failed_count = sum(1 for p in all_pos
+                               if p.get("position_details", {}).get("status") == "FAILED")
+            pnl   = dict(state["positions"]["pnl"])
+            stats = dict(state["positions"]["stats"])
+
+        # Compute realistic PnL total from individual positions
+        total_realistic = 0.0
+        charges_simulated = 0.0
+        with state["locks"]["positions"]:
+            for p in state["positions"]["positions"]:
+                ps = p.get("position_stats", {})
+                total_realistic += ps.get("pnl_realistic", ps.get("pnl", 0.0))
+                charges_simulated += ps.get("charges_simulated", 0.0)
+
+        # Capital snapshot
+        with state["locks"]["capital"]:
+            if mode == "live":
+                equity = state["capital"].get("equity", {})
+                cap_data = {
+                    "starting":                equity.get("available_margin", 0.0),
+                    "current":                 equity.get("available_margin", 0.0),
+                    "broker_available_margin":  equity.get("available_margin", 0.0),
+                    "used_margin":             equity.get("used_margin", 0.0),
+                }
+            else:
+                paper = state["capital"].get("paper", {})
+                cap_data = {
+                    "starting":                paper.get("starting_capital", 0.0),
+                    "current":                 paper.get("current_capital", 0.0),
+                    "broker_available_margin":  0.0,
+                    "used_margin":             0.0,
+                }
+
+        summary = {
+            "date":             sess_date,
+            "mode":             mode,
+            "updated_at_epoch": now,
+            "updated_at_ist":   now_ist,
+            "positions": {
+                "active_count": active_count,
+                "closed_count": closed_count,
+                "failed_count": failed_count,
+            },
+            "pnl": {
+                "realized":          pnl.get("realized", 0.0),
+                "unrealized":        pnl.get("unrealized", 0.0),
+                "total":             pnl.get("total", 0.0),
+                "total_realistic":   total_realistic,
+                "charges_simulated": charges_simulated,
+            },
+            "capital": cap_data,
+            "stats":   stats,
+        }
+
+        with open(strategy_root / "day_summary.json", "w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=2)
+
+    except Exception as e:
+        _log.error(f"Day summary write error: {e}")

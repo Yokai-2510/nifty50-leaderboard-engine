@@ -12,6 +12,7 @@ export type NavPage =
 
 export type ConfigName = "strategy" | "system" | "credentials";
 
+/** Slim /status — system state + active positions only. */
 export interface BackendStatus {
   is_running?: boolean;
   trading_active?: boolean;
@@ -22,40 +23,43 @@ export interface BackendStatus {
   instance_id?: string;
   heartbeats?: Record<string, number>;
   active_positions?: number;
-  closed_positions?: number;
-  pnl?: {
-    realized?: number;
-    unrealized?: number;
-    total?: number;
-  };
-  capital?: Record<string, unknown>;
-  paper_capital?: {
-    starting_capital?: number;
-    current_capital?: number;
-    total_pnl?: number;
-    total_charges?: number;
-    total_pnl_net?: number;
-    trades_count?: number;
-    wins?: number;
-    losses?: number;
-  };
-  metrics?: {
-    total_signals_generated?: number;
-    total_signals_rejected?: number;
-    total_trades_executed?: number;
-  };
+  positions_active?: PositionRecord[];
   scheduler_phase?: string;
   auto_continue_daily?: boolean;
   preflight_result?: {
     passed: boolean;
     checks: { name: string; ok: boolean; detail: string }[];
   } | null;
-  positions_version?: number;
-  positions_active?: PositionRecord[];
-  positions_closed?: PositionRecord[];
   broker_name?: string;
   broker_email?: string;
   last_updated?: string;
+}
+
+/** /today/summary — disk-based day summary updated every 5s. */
+export interface DaySummary {
+  date?: string;
+  mode?: string;
+  updated_at_epoch?: number;
+  updated_at_ist?: string;
+  positions?: {
+    active_count?: number;
+    closed_count?: number;
+    failed_count?: number;
+  };
+  pnl?: {
+    realized?: number;
+    unrealized?: number;
+    total?: number;
+    total_realistic?: number;
+    charges_simulated?: number;
+  };
+  capital?: {
+    starting?: number;
+    current?: number;
+    broker_available_margin?: number;
+    used_margin?: number;
+  };
+  stats?: Record<string, unknown>;
 }
 
 export interface PositionListResponse {
@@ -156,11 +160,11 @@ export interface RuntimeState {
   authenticated: boolean;
   authError: string | null;
   status: BackendStatus | null;
+  daySummary: DaySummary | null;
   activePositions: PositionRecord[];
   closedPositions: PositionRecord[];
   connectivity: ConnectivityResult | null;
   lastStatusAt: string | null;
-  lastPositionsAt: string | null;
   lastError: string | null;
   initialLoadComplete: boolean;
 }

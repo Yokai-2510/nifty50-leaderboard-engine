@@ -17,8 +17,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Dict, Any
+from loguru import logger
 
 _IST = ZoneInfo("Asia/Kolkata")
+_log = logger.bind(module="SYS")
 
 
 def register_signal_handlers(state: Dict[str, Any]) -> None:
@@ -33,18 +35,25 @@ def register_signal_handlers(state: Dict[str, Any]) -> None:
 def graceful_shutdown(state: Dict[str, Any], deadline_sec: int = 25) -> None:
     """Graceful shutdown with a hard deadline to avoid systemd SIGKILL."""
     start = time.time()
-    print(f"\n[SYS] Shutting down (deadline={deadline_sec}s)...")
+    _log.info(f"Shutting down (deadline={deadline_sec}s)...")
 
     def _time_left() -> float:
         return max(0, deadline_sec - (time.time() - start))
 
-    # 1. Save session state first (fast, critical)
+    # 1. Save session state + final day summary (fast, critical)
     try:
         from utils.session_restore import save_session_state
         save_session_state(state)
-        print("[SYS] Session state saved")
+        _log.info("Session state saved")
     except Exception as e:
-        print(f"[SYS] Save session error: {e}")
+        _log.error(f"Save session error: {e}")
+
+    try:
+        from services.background_service import _save_day_summary
+        _save_day_summary(state)
+        _log.info("Final day summary saved")
+    except Exception as e:
+        _log.error(f"Day summary save error: {e}")
 
     # 2. Exit all active positions (if time permits)
     if _time_left() > 3:
@@ -54,32 +63,32 @@ def graceful_shutdown(state: Dict[str, Any], deadline_sec: int = 25) -> None:
             if closed:
                 time.sleep(min(1, _time_left()))
         except Exception as e:
-            print(f"[SYS] Exit positions error: {e}")
+            _log.error(f"Exit positions error: {e}")
 
     # 3. Prepare downloadable artifacts (if time permits)
     if _time_left() > 5:
         try:
             from utils.artifacts import prepare_session_artifacts
             artifacts = prepare_session_artifacts(state, reason="shutdown")
-            print(
-                f"[SYS] Artifacts ready: {artifacts.get('artifacts_dir')} "
+            _log.info(
+                f"Artifacts ready: {artifacts.get('artifacts_dir')} "
                 f"(manifest={artifacts.get('manifest')})"
             )
         except Exception as e:
-            print(f"[SYS] Artifacts error: {e}")
+            _log.error(f"Artifacts error: {e}")
     else:
-        print("[SYS] Skipping artifacts (deadline)")
+        _log.warning("Skipping artifacts (deadline)")
 
     # 4. Final system status file
     if _time_left() > 1:
         try:
             _write_final_status(state)
         except Exception as e:
-            print(f"[SYS] Status write error: {e}")
+            _log.error(f"Status write error: {e}")
 
     # 5. Runtime summary
     _print_summary(state)
-    print(f"[SYS] Shutdown completed in {time.time() - start:.1f}s")
+    _log.info(f"Shutdown completed in {time.time() - start:.1f}s")
 
 
 def _write_final_status(state: Dict[str, Any]) -> None:
@@ -92,7 +101,7 @@ def _write_final_status(state: Dict[str, Any]) -> None:
         pnl     = dict(state["positions"]["pnl"])
 
     now     = time.time()
-    now_ist = datetime.fromtimestamp(now, tz=_IST).strftime("%Y-%m-%d %H:%M:%S")
+    now_ist = datetime.fromtimestamp(now, tz=_IST).isoformat(timespec="seconds")
     started = state["system"].get("session_started_at", now)
 
     status = {
@@ -127,11 +136,11 @@ def _print_summary(state: Dict[str, Any]) -> None:
     win_rate   = stats.get("win_rate", 0.0)
     mode       = state["config"].get("strategy", {}).get("trading_mode", {}).get("mode", "paper")
 
-    print(
+    _log.info(
         f"\n  Runtime    : {runtime // 60}m {runtime % 60}s"
         f"\n  Mode       : {mode.upper()}"
         f"\n  Closed     : {closed}  |  Remaining: {active}"
-        f"\n  Total PnL  : ₹{total_pnl:,.2f}"
+        f"\n  Total PnL  : \u20b9{total_pnl:,.2f}"
         f"\n  Win Rate   : {win_rate:.1f}%"
         f"\n  Shutdown   : {datetime.now().strftime('%H:%M:%S')}"
     )

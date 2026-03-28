@@ -299,7 +299,7 @@ def _update_system_status(state: Dict[str, Any], stocks_mapped: int, options_und
             full_status = {}
         
         now_ts = int(time.time())
-        now_ist = datetime.fromtimestamp(now_ts, tz=_IST).strftime("%Y-%m-%d %H:%M:%S")
+        now_ist = datetime.fromtimestamp(now_ts, tz=_IST).isoformat(timespec="seconds")
         
         instruments_section = {
             "last_fetch": now_ts,

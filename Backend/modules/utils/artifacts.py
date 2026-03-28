@@ -16,6 +16,9 @@ import time
 from pathlib import Path
 from datetime import datetime
 from typing import Any, Dict, List
+from zoneinfo import ZoneInfo
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 def prepare_session_artifacts(state: Dict[str, Any], reason: str = "shutdown") -> Dict[str, Any]:
@@ -25,7 +28,7 @@ def prepare_session_artifacts(state: Dict[str, Any], reason: str = "shutdown") -
     """
     artifacts_dir = _artifacts_dir(state)
     session_date = state.get("system", {}).get("session_date", datetime.now().strftime("%Y-%m-%d"))
-    generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    generated_at = datetime.now(_IST).isoformat(timespec="seconds")
 
     with state["locks"]["positions"]:
         positions = list(state.get("positions", {}).get("positions", []))

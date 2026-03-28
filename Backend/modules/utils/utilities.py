@@ -6,6 +6,9 @@ from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, Optional
+from loguru import logger
+
+_log = logger.bind(module="SYS")
 
 # Constants
 IST = ZoneInfo("Asia/Kolkata")
@@ -35,7 +38,7 @@ def safe_read_json(filepath: str, default: Optional[Any] = None) -> Any:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
     except (json.JSONDecodeError, OSError) as e:
-        print(f"Error reading {filepath}: {e}")
+        _log.error(f"Error reading {filepath}: {e}")
         return default if default is not None else {}
 
 def safe_write_json(filepath: str, data: Any) -> None:
@@ -50,7 +53,7 @@ def safe_write_json(filepath: str, data: Any) -> None:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
     except Exception as e:
-        print(f"Error writing to {filepath}: {e}")
+        _log.error(f"Error writing to {filepath}: {e}")
 
 def check_file_exists(filepath: str) -> bool:
     """Checks if a file exists."""

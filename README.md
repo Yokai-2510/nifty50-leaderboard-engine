@@ -205,11 +205,11 @@ IDLE → PHASE_1 → PHASE_1_DONE → PHASE_2 → STOPPED
 
 Relevant API endpoints:
 
-| Endpoint | Description |
-|---|---|
-| `GET /scheduler/status` | Current phase, preflight result, auto_continue flag |
-| `POST /control/start_day` | Manually trigger Phase 1 |
-| `POST /control/auto_continue` | Toggle auto_continue_daily |
+| Endpoint                      | Description                                         |
+| ----------------------------- | --------------------------------------------------- |
+| `GET /scheduler/status`       | Current phase, preflight result, auto_continue flag |
+| `POST /control/start_day`     | Manually trigger Phase 1                            |
+| `POST /control/auto_continue` | Toggle auto_continue_daily                          |
 
 ---
 

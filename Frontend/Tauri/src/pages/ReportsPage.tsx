@@ -89,6 +89,8 @@ function OverviewPanel({ overview }: { overview: Record<string, unknown> | null 
   const sigTotal = Number(overview.signals_total ?? 0);
   const best = overview.best_trade as { symbol: string; pnl: number } | null;
   const worst = overview.worst_trade as { symbol: string; pnl: number } | null;
+  const totalBuyAmount = Number(overview.total_buy_amount ?? 0);
+  const totalSellAmount = Number(overview.total_sell_amount ?? 0);
 
   const formatHold = (s: number) => {
     if (s < 60) return `${s.toFixed(0)}s`;
@@ -100,6 +102,8 @@ function OverviewPanel({ overview }: { overview: Record<string, unknown> | null 
     { label: "Total Trades", value: String(totalTrades) },
     { label: "Win Rate", value: `${winRate}%`, className: winRate >= 50 ? "text-success" : winRate > 0 ? "text-danger" : "" },
     { label: "Wins / Losses", value: `${wins} / ${losses}` },
+    { label: "Total Buy Amount", value: formatRupee(totalBuyAmount) },
+    { label: "Total Sell Amount", value: formatRupee(totalSellAmount) },
     { label: "Avg Win", value: formatRupee(avgWin), className: "text-success" },
     { label: "Avg Loss", value: formatRupee(avgLoss), className: "text-danger" },
     { label: "Best Trade", value: best ? `${best.symbol} ${formatRupee(best.pnl)}` : "-", className: "text-success" },

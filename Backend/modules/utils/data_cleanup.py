@@ -12,6 +12,9 @@ import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, Any
+from loguru import logger
+
+_log = logger.bind(module="CLEANUP")
 
 
 def cleanup_old_data(state: Dict[str, Any]) -> int:
@@ -53,6 +56,6 @@ def cleanup_old_data(state: Dict[str, Any]) -> int:
             deleted += 1
 
     if deleted > 0:
-        print(f"[CLEANUP] Deleted {deleted} data folders older than {retention} days")
+        _log.info(f"Deleted {deleted} data folders older than {retention} days")
 
     return deleted

@@ -138,6 +138,7 @@ function renderPage(
       return (
         <DashboardPage
           status={state.status}
+          daySummary={state.daySummary}
           activePositions={state.activePositions}
           closedPositions={state.closedPositions}
           onControl={(action) => actions.runControl(action)}
@@ -156,7 +157,7 @@ function renderPage(
           status={state.status}
           connected={state.connected}
           lastStatusAt={state.lastStatusAt}
-          lastPositionsAt={state.lastPositionsAt}
+          lastPositionsAt={state.lastStatusAt}
         />
       );
     case "strategy":

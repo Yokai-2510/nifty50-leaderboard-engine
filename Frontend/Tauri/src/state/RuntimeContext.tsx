@@ -15,6 +15,7 @@ import type {
   ConfigName,
   ConnectivityResult,
   ControlResult,
+  DaySummary,
   LogFileMeta,
   PositionRecord,
   RuntimeState,
@@ -61,11 +62,11 @@ const RuntimeStateContext = createContext<RuntimeState>({
   authenticated: false,
   authError: null,
   status: null,
+  daySummary: null,
   activePositions: [],
   closedPositions: [],
   connectivity: null,
   lastStatusAt: null,
-  lastPositionsAt: null,
   lastError: null,
   initialLoadComplete: false,
 });
@@ -90,6 +91,11 @@ function positionsFingerprint(rows: PositionRecord[]): string {
     .join("|");
 }
 
+function summaryFingerprint(s: DaySummary | null): string {
+  if (!s) return "";
+  return `${s.updated_at_epoch ?? 0}`;
+}
+
 function configCacheKey(name: ConfigName): "strategyConfig" | "systemConfig" | "credentialsConfig" {
   if (name === "strategy") return "strategyConfig";
   if (name === "system") return "systemConfig";
@@ -107,21 +113,21 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     authenticated: false,
     authError: null,
     status: null,
+    daySummary: null,
     activePositions: [],
     closedPositions: [],
     connectivity: null,
     lastStatusAt: null,
-    lastPositionsAt: null,
     lastError: null,
     initialLoadComplete: false,
   });
 
   const statusInFlightRef = useRef(false);
-  const positionsInFlightRef = useRef(false);
+  const diskInFlightRef = useRef(false);
   const statusFpRef = useRef("");
   const activeFpRef = useRef("");
   const closedFpRef = useRef("");
-  const positionsVersionRef = useRef<number>(-1);
+  const summaryFpRef = useRef("");
   const client = useMemo(
     () => new ApiClient(() => config.backend.baseUrl, 7000),
     [config.backend.baseUrl],
@@ -133,6 +139,8 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   }, [ready]);
 
   /* ── Polling callbacks ──────────────────────────────────────── */
+
+  /** Poll /status — active positions from memory SSOT. */
   const refreshStatus = useCallback(async () => {
     if (statusInFlightRef.current) return;
     statusInFlightRef.current = true;
@@ -140,30 +148,21 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
       const status = await client.getStatus();
       const nextFp = statusFingerprint(status);
 
-      // Extract positions embedded in /status (bypasses broken /positions fetch in Tauri)
+      // Extract active positions embedded in /status
       const raw = status as Record<string, unknown>;
       const nextActive = (Array.isArray(raw?.positions_active) ? raw.positions_active : []) as PositionRecord[];
-      const nextClosed = (Array.isArray(raw?.positions_closed) ? raw.positions_closed : []) as PositionRecord[];
-      // Debug: log on first successful load or when count changes
-      if (nextClosed.length > 0 && closedFpRef.current === "") {
-        console.log(`[RT] positions_closed received: ${nextClosed.length} items`);
-      }
       const activeFp = positionsFingerprint(nextActive);
-      const closedFp = positionsFingerprint(nextClosed);
 
       setState((prev) => ({
         ...prev,
         connected: true,
         status: nextFp && nextFp === statusFpRef.current ? prev.status : status,
         activePositions: activeFp === activeFpRef.current ? prev.activePositions : nextActive,
-        closedPositions: closedFp === closedFpRef.current ? prev.closedPositions : nextClosed,
         lastStatusAt: new Date().toISOString(),
-        lastPositionsAt: new Date().toISOString(),
         lastError: null,
       }));
       if (nextFp && nextFp !== statusFpRef.current) statusFpRef.current = nextFp;
       activeFpRef.current = activeFp;
-      closedFpRef.current = closedFp;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setState((prev) => ({ ...prev, connected: false, lastError: message }));
@@ -172,60 +171,37 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     }
   }, [client]);
 
-  const refreshPositions = useCallback(async (force?: boolean) => {
-    if (positionsInFlightRef.current) return;
-
-    // Skip fetch if backend version hasn't changed (version-based polling)
-    // Also force-fetch when /status count disagrees with local fingerprints
-    if (!force) {
-      const currentVersion = state.status?.positions_version;
-      const countChanged = (state.status?.active_positions ?? 0) > 0 && activeFpRef.current === ""
-                        || (state.status?.closed_positions ?? 0) > 0 && closedFpRef.current === "";
-      if (currentVersion !== undefined && currentVersion === positionsVersionRef.current && !countChanged) {
-        return; // No position mutations since last fetch
-      }
-    }
-
-    positionsInFlightRef.current = true;
+  /** Poll /today/summary + /today/positions/closed — disk-based data. */
+  const refreshDiskData = useCallback(async () => {
+    if (diskInFlightRef.current) return;
+    diskInFlightRef.current = true;
     try {
-      const [active, closed] = await Promise.all([
-        client.getPositions("ACTIVE"),
-        client.getPositions("CLOSED"),
+      const [summary, closedResult] = await Promise.all([
+        client.getTodaySummary(),
+        client.getTodayClosedPositions(),
       ]);
-      const nextActive = active?.positions ?? [];
-      const nextClosed = closed?.positions ?? [];
-      const activeFp = positionsFingerprint(nextActive);
-      const closedFp = positionsFingerprint(nextClosed);
 
-      // Update the version ref from latest status
-      const ver = state.status?.positions_version;
-      if (ver !== undefined) positionsVersionRef.current = ver;
+      const nextSummaryFp = summaryFingerprint(summary);
+      const nextClosed = closedResult?.positions ?? [];
+      const closedFp = positionsFingerprint(nextClosed);
 
       setState((prev) => ({
         ...prev,
-        connected: true,
-        activePositions: activeFp === activeFpRef.current ? prev.activePositions : nextActive,
+        daySummary: nextSummaryFp === summaryFpRef.current ? prev.daySummary : summary,
         closedPositions: closedFp === closedFpRef.current ? prev.closedPositions : nextClosed,
-        lastPositionsAt: new Date().toISOString(),
-        lastError: null,
       }));
-
-      activeFpRef.current = activeFp;
+      summaryFpRef.current = nextSummaryFp;
       closedFpRef.current = closedFp;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setState((prev) => ({ ...prev, connected: false, lastError: message }));
+    } catch {
+      // Disk endpoints may 404 before first write — silently ignore
     } finally {
-      positionsInFlightRef.current = false;
+      diskInFlightRef.current = false;
     }
-  }, [client, state.status?.positions_version]);
+  }, [client]);
 
   const refreshNow = useCallback(async () => {
-    // Only call refreshStatus — positions are embedded in /status.
-    // Do NOT call refreshPositions: Tauri HTTP breaks on /positions endpoint
-    // and overwrites the good position data with empty arrays.
-    await refreshStatus();
-  }, [refreshStatus]);
+    await Promise.all([refreshStatus(), refreshDiskData()]);
+  }, [refreshStatus, refreshDiskData]);
 
   /* ── Status polling loop ────────────────────────────────────── */
   useEffect(() => {
@@ -247,11 +223,20 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     return () => { cancelled = true; if (timerId) window.clearTimeout(timerId); };
   }, [state.authenticated, config.preferences.autoRefresh, config.polling.statusMs, refreshStatus]);
 
-  /* ── Positions polling loop — DISABLED ──────────────────────── */
-  /* Positions are now embedded in /status response (positions_active, positions_closed).
-     The separate /positions endpoint is broken in Tauri's HTTP layer, and its polling
-     loop was overwriting the good data extracted from /status with empty arrays.
-     All position data now flows through refreshStatus() above. */
+  /* ── Disk data polling loop (every 3s — summary + closed positions) ── */
+  useEffect(() => {
+    if (!state.authenticated || !config.preferences.autoRefresh) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    const run = async () => {
+      try { await refreshDiskData(); } catch { /* ignore */ }
+      if (!cancelled) {
+        timerId = window.setTimeout(run, 3000);
+      }
+    };
+    void run();
+    return () => { cancelled = true; if (timerId) window.clearTimeout(timerId); };
+  }, [state.authenticated, config.preferences.autoRefresh, refreshDiskData]);
 
   /* ── Action implementations ─────────────────────────────────── */
   const login = useCallback(

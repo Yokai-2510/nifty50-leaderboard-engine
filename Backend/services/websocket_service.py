@@ -16,6 +16,9 @@ Notes:
 
 import time
 from typing import Dict, Any
+from loguru import logger
+
+_log = logger.bind(module="WS")
 
 
 def start_websocket_service(state: Dict[str, Any]) -> bool:
@@ -25,13 +28,13 @@ def start_websocket_service(state: Dict[str, Any]) -> bool:
 
     # Start data processor first
     if not start_data_processor(state):
-        print("[WS] ERROR: data processor failed to start")
+        _log.error("data processor failed to start")
         return False
 
     time.sleep(0.5)
 
     if not start_io_thread(state):
-        print("[WS] ERROR: IO thread failed to start")
+        _log.error("IO thread failed to start")
         return False
 
     time.sleep(1.0)

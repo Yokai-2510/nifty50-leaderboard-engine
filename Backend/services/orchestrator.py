@@ -80,9 +80,10 @@ def _initialize_system(state: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def main() -> None:
-    print("=" * 60)
-    print("  RANK MOMENTUM — HFT v2")
-    print("=" * 60)
+    _sys_log = logger.bind(module="SYS")
+    _sys_log.info("=" * 60)
+    _sys_log.info("  RANK MOMENTUM — HFT v2")
+    _sys_log.info("=" * 60)
 
     log = logger.bind(module="MAIN")
     state = initialize_state()         # Build SSOT dict with all sections and runtime locks
@@ -153,6 +154,7 @@ def start_trading_session(state: dict) -> None:
     log = logger.bind(module="MAIN")
 
     restore_session(state)
+    _reload_option_premiums_if_needed(state)
     cleanup_old_data(state)
 
     log.success("Phase 2 -- starting trading session (data already fetched)")
@@ -180,6 +182,53 @@ def start_trading_session(state: dict) -> None:
         time.sleep(1)
 
     graceful_shutdown(state)
+
+
+def _reload_option_premiums_if_needed(state: dict) -> None:
+    """Reload pre-settlement option premiums from disk if memory is empty.
+    This handles process restarts after 09:10 where the snapshot was taken
+    but is no longer in memory."""
+    log = logger.bind(module="MAIN")
+    with state["locks"]["market_data"]:
+        if state["market_data"].get("pre_settlement_option_premiums"):
+            return  # already in memory
+
+    snapshots_dir = Path(state["config"]["paths"].get("snapshots", ""))
+    premiums_path = snapshots_dir / "pre_market_option_premiums.json"
+    if not premiums_path.exists():
+        return
+
+    try:
+        import json as _json
+        raw = _json.loads(premiums_path.read_text(encoding="utf-8"))
+        premiums = raw.get("premiums", {})
+        thresholds = raw.get("leaderboard_thresholds", {})
+
+        # Convert string strike keys back to the type used at capture time
+        option_premiums = {}
+        for sym, data in premiums.items():
+            option_premiums[sym] = {}
+            for ot, strikes in data.items():
+                option_premiums[sym][ot] = {}
+                for strike_str, ltp in strikes.items():
+                    try:
+                        strike_key = int(float(strike_str))
+                    except (ValueError, TypeError):
+                        strike_key = strike_str
+                    option_premiums[sym][ot][strike_key] = ltp
+
+        with state["locks"]["market_data"]:
+            state["market_data"]["pre_settlement_option_premiums"] = option_premiums
+            state["market_data"]["pre_settlement_leaderboard"] = {
+                "top_gainer_pct": thresholds.get("top_gainer_pct", 0.0),
+                "top_loser_pct":  thresholds.get("top_loser_pct", 0.0),
+                "timestamp_epoch": raw.get("metadata", {}).get("timestamp_epoch", 0.0),
+                "timestamp_ist":   raw.get("metadata", {}).get("timestamp_ist", ""),
+            }
+
+        log.info(f"Reloaded option premiums from disk — {len(option_premiums)} symbols")
+    except Exception as e:
+        log.warning(f"Could not reload option premiums: {e}")
 
 
 if __name__ == "__main__":

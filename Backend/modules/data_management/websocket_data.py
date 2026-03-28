@@ -15,8 +15,10 @@ Notes:
 
 import time
 import threading
+from loguru import logger
 
 _NIFTY_INSTRUMENT_KEY = "NSE_INDEX|Nifty 50"
+_log = logger.bind(module="WS")
 
 
 def start_data_processor(state):
@@ -42,8 +44,8 @@ def _process_loop(state):
     stock_map  = build_stock_token_map(state)
     option_map = build_option_token_map(state)
 
-    print(
-        f"[WS] Data processor ready — {len(stock_map)} stocks | {len(option_map)} options"
+    _log.info(
+        f"Data processor ready — {len(stock_map)} stocks | {len(option_map)} options"
     )
 
     while state["system"]["is_running"]:
@@ -55,7 +57,7 @@ def _process_loop(state):
             time.sleep(0.001)
 
         except Exception as e:
-            print(f"[WS] DATA ERROR: {e}")
+            _log.error(f"DATA ERROR: {e}")
             time.sleep(0.1)
 
 

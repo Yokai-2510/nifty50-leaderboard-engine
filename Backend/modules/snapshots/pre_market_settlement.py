@@ -25,8 +25,10 @@ from pathlib import Path
 from typing import Dict, Any
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from loguru import logger
 
 _IST = ZoneInfo("Asia/Kolkata")
+_log = logger.bind(module="SNAP")
 
 
 def save_pre_market_settlement_snapshot(state: Dict[str, Any]) -> None:
@@ -39,7 +41,7 @@ def save_pre_market_settlement_snapshot(state: Dict[str, Any]) -> None:
         filepath = snapshots_dir / filename
 
         current_time  = time.time()
-        ist_timestamp = datetime.fromtimestamp(current_time, tz=_IST).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        ist_timestamp = datetime.fromtimestamp(current_time, tz=_IST).isoformat(timespec="milliseconds")
 
         with state["locks"]["market_data"]:
             stocks  = state["market_data"]["stocks"]
@@ -98,11 +100,29 @@ def save_pre_market_settlement_snapshot(state: Dict[str, Any]) -> None:
             writer.writeheader()
             writer.writerows(stock_data)
 
-        print(f"[SNAP] pre_market_settlement saved: {filepath.name} "
-              f"| gainer_pct={top_gainer_pct:+.2f}% loser_pct={top_loser_pct:.2f}% "
-              f"| option_premiums={len(option_premiums)} symbols")
+        # Persist option premiums to JSON for crash recovery and audit trail
+        premiums_path = snapshots_dir / "pre_market_option_premiums.json"
+        import json
+        premiums_payload = {
+            "metadata": {
+                "timestamp_epoch": current_time,
+                "timestamp_ist": ist_timestamp,
+                "symbols_count": len(option_premiums),
+            },
+            "leaderboard_thresholds": {
+                "top_gainer_pct": top_gainer_pct,
+                "top_loser_pct": top_loser_pct,
+            },
+            "premiums": {sym: {ot: {str(k): v for k, v in strikes.items()}
+                               for ot, strikes in data.items()}
+                         for sym, data in option_premiums.items()},
+        }
+        with open(premiums_path, "w", encoding="utf-8") as f:
+            json.dump(premiums_payload, f, indent=2)
+
+        _log.info(f"pre_market_settlement saved: {filepath.name} "
+                  f"| gainer_pct={top_gainer_pct:+.2f}% loser_pct={top_loser_pct:.2f}% "
+                  f"| option_premiums={len(option_premiums)} symbols (JSON persisted)")
 
     except Exception as e:
-        print(f"[SNAP] ERROR saving pre-market settlement snapshot: {e}")
-        import traceback
-        traceback.print_exc()
+        _log.opt(exception=True).error(f"ERROR saving pre-market settlement snapshot: {e}")

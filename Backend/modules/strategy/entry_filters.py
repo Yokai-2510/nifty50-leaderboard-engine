@@ -38,13 +38,15 @@ from typing import Optional
 
 class EntryDecision:
     def __init__(self, passed: bool, option_type: str, strike: int,
-                 option: dict, reject_reason: str, direction: str = ""):
+                 option: dict, reject_reason: str, direction: str = "",
+                 bias_details: dict = None):
         self.passed        = passed
         self.option_type   = option_type   # "CE" or "PE"
         self.strike        = strike
         self.option        = option
         self.reject_reason = reject_reason
         self.direction     = direction     # "BULLISH" / "BEARISH" / "NEUTRAL"
+        self.bias_details  = bias_details or {}  # Full bias calculation audit trail
 
 
 # ---------------------------------------------------------------------------
@@ -85,24 +87,24 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict) -> E
         return EntryDecision(False, "", 0, {}, reason)
 
     # 4. Direction prediction -> CE or PE
-    option_type, direction     = predict_direction(state, symbol, category)
+    option_type, direction, bias_details = predict_direction(state, symbol, category)
 
     # 5. Direction conflict check
     passed, reason = check_direction_conflict(direction, category, dir_cfg)
     if not passed:
-        return EntryDecision(False, option_type, 0, {}, reason, direction)
+        return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
     # 6. Instrument selection (picks the strike)
     option, strike, reason = select_instrument(state, symbol, option_type, ltp)
     if option is None:
-        return EntryDecision(False, option_type, 0, {}, reason, direction)
+        return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
     # 7. Option-level filters
     passed, reason = check_option_filters(option, filters_cfg)
     if not passed:
-        return EntryDecision(False, option_type, strike, {}, reason, direction)
+        return EntryDecision(False, option_type, strike, {}, reason, direction, bias_details)
 
-    return EntryDecision(True, option_type, strike, option, "", direction)
+    return EntryDecision(True, option_type, strike, option, "", direction, bias_details)
 
 
 def evaluate_bootstrap_entry(state: dict, symbol: str, category: str) -> EntryDecision:
@@ -120,21 +122,21 @@ def evaluate_bootstrap_entry(state: dict, symbol: str, category: str) -> EntryDe
     if ltp <= 0:
         return EntryDecision(False, "", 0, {}, "NO_LTP")
 
-    option_type, direction = predict_direction(state, symbol, category)
+    option_type, direction, bias_details = predict_direction(state, symbol, category)
 
     passed, reason = check_direction_conflict(direction, category, dir_cfg)
     if not passed:
-        return EntryDecision(False, option_type, 0, {}, reason, direction)
+        return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
     option, strike, reason = select_instrument(state, symbol, option_type, ltp)
     if option is None:
-        return EntryDecision(False, option_type, 0, {}, reason, direction)
+        return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
     passed, reason = check_option_filters(option, filters_cfg)
     if not passed:
-        return EntryDecision(False, option_type, strike, {}, reason, direction)
+        return EntryDecision(False, option_type, strike, {}, reason, direction, bias_details)
 
-    return EntryDecision(True, option_type, strike, option, "", direction)
+    return EntryDecision(True, option_type, strike, option, "", direction, bias_details)
 
 
 # ---------------------------------------------------------------------------

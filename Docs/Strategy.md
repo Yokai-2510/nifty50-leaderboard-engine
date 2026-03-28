@@ -1,3 +1,4 @@
+
 # Strategy Documentation
 ## Rank Momentum v3 — HFT Options Strategy
 

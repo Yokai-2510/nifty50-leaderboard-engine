@@ -113,7 +113,7 @@ def save_session_state(state: Dict[str, Any]) -> None:
 
         payload = {
             "date":         state["system"]["session_date"],
-            "saved_at":     datetime.now(_IST).strftime("%Y-%m-%d %H:%M:%S"),
+            "saved_at":     datetime.now(_IST).isoformat(timespec="seconds"),
             "positions":    positions,
             "pnl":          pnl,
             "stats":        stats,

@@ -226,21 +226,17 @@ def _run_phase_2(state: Dict[str, Any]) -> None:
 
 def _reset_for_next_day(state: Dict[str, Any]) -> None:
     """
-    Minimal state reset between trading days.
-    is_running stays True so the GUI can connect at any time (overnight, Phase 1, etc.).
-    It only goes False at end-of-day (schedule_service) to end the Phase 2 session,
-    or on explicit shutdown. We restore it to True here so the API stays alive.
-
-    Preserves: positions, capital, market_data (leaderboard, instruments), signals,
-    config — so the frontend can display yesterday's data during IDLE.
-    market_day is kept but marked as SESSION_ENDED; Phase 1 re-fetches it next morning.
+    Full state reset between trading days.
+    Clears positions, PnL, overtakes, signals so next day starts clean.
+    is_running stays True so the GUI can connect at any time.
     """
+    log = logger.bind(module="SCHED_DAILY")
+
     with state["locks"]["system"]:
         state["system"]["is_running"]                = True   # keep GUI reachable
         state["system"]["trading_active"]            = False
         state["system"]["manual_pause"]              = False
         state["system"]["market_status"]             = "CLOSED"
-        # Preserve market_day structure — mark session ended, Phase 1 re-fetches
         mkt = state["system"].get("market_day", {})
         mkt["is_trading_day"] = False
         mkt["reason"] = "SESSION_ENDED"
@@ -249,6 +245,47 @@ def _reset_for_next_day(state: Dict[str, Any]) -> None:
         state["system"]["session_started_at"]        = 0.0
         state["system"]["preflight_result"]          = None
         state["system"]["explicit_shutdown_requested"] = False
+
+    # Clear positions (all closed by EOD squareoff; active=0)
+    with state["locks"]["positions"]:
+        state["positions"]["positions"] = []
+        state["positions"]["pnl"] = {"realized": 0.0, "unrealized": 0.0, "total": 0.0}
+        state["positions"]["stats"] = {
+            "win_rate": 0.0, "avg_win_pct": 0.0, "avg_loss_pct": 0.0,
+            "largest_win": 0.0, "largest_loss": 0.0,
+        }
+
+    # Clear overtake history (today only)
+    with state["locks"]["strategy"]:
+        state["strategy"]["overtake_history"] = []
+        state["strategy"]["evaluation_queue"] = []
+        state["strategy"]["state"]["market_open_bootstrap_done"] = False
+        if "overtake_churn_tracker" in state["strategy"]["state"]:
+            state["strategy"]["state"]["overtake_churn_tracker"] = {
+                "last_by_category": {}, "last_pair_ts": {}, "last_symbol_ts": {}
+            }
+
+    # Clear signals
+    with state["locks"]["signals"]:
+        state["signals"]["stats"] = {"total_generated": 0, "total_rejected": 0}
+        state["signals"]["summary_rows"] = []
+
+    # Reset paper capital for new day
+    with state["locks"]["capital"]:
+        starting = state["config"].get("paper_trading", {}).get("starting_capital", 500000.0)
+        state["capital"]["paper"] = {
+            "starting_capital": float(starting),
+            "current_capital": float(starting),
+            "total_pnl": 0.0, "total_charges": 0.0, "total_pnl_net": 0.0,
+            "trades_count": 0, "wins": 0, "losses": 0,
+        }
+
+    # Clear pre-settlement option premiums (re-captured at 09:10)
+    with state["locks"]["market_data"]:
+        state["market_data"]["pre_settlement_option_premiums"] = {}
+        state["market_data"]["pre_settlement_leaderboard"] = {}
+
+    log.info("State reset for next trading day — positions, PnL, overtakes, signals cleared")
 
 
 # ---------------------------------------------------------------------------

@@ -22,6 +22,9 @@ Notes:
 """
 
 import time
+from loguru import logger
+
+_log = logger.bind(module="LEADERBOARD")
 
 
 def check_and_queue_overtakes(
@@ -79,8 +82,8 @@ def detect_overtakes(
         "previous_rank_1": prev_rank1
     }
 
-    print(f"[LB] OVERTAKE {curr_rank1} ({category}) "
-          f"#{prev_rank_of_new}\u2192#1 | {curr_ranking[0]['change_pct']:+.2f}%")
+    _log.debug(f"OVERTAKE {curr_rank1} ({category}) "
+               f"#{prev_rank_of_new}\u2192#1 | {curr_ranking[0]['change_pct']:+.2f}%")
 
     return [overtake]
 

@@ -14,6 +14,9 @@ import requests
 from pathlib import Path
 from datetime import datetime
 from typing import Optional
+from zoneinfo import ZoneInfo
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 from brokers.upstox.rate_limiter import increment_rate_counter
 
@@ -213,7 +216,7 @@ def save_api_log(api_logs_path: str, log_type: str, response: dict, identifier: 
             "log_type":        log_type,
             "identifier":      identifier,
             "timestamp_epoch": time.time(),
-            "timestamp_ist":   datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            "timestamp_ist":   datetime.now(_IST).isoformat(timespec="milliseconds"),
             "response":        response,
         }
 

@@ -20,6 +20,11 @@ import time
 from pathlib import Path
 from typing import Dict, Any
 from datetime import datetime
+from zoneinfo import ZoneInfo
+from loguru import logger
+
+_IST = ZoneInfo("Asia/Kolkata")
+_log = logger.bind(module="SNAP")
 
 
 def save_market_open_snapshot(state: Dict[str, Any]) -> None:
@@ -32,7 +37,7 @@ def save_market_open_snapshot(state: Dict[str, Any]) -> None:
         filepath = snapshots_dir / filename
         
         current_time = time.time()
-        ist_timestamp = datetime.fromtimestamp(current_time).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        ist_timestamp = datetime.fromtimestamp(current_time, tz=_IST).isoformat(timespec="milliseconds")
         
         # Get all stocks with complete data
         with state["locks"]["market_data"]:
@@ -72,9 +77,7 @@ def save_market_open_snapshot(state: Dict[str, Any]) -> None:
             writer.writeheader()
             writer.writerows(stock_data)
         
-        print(f"[SNAP] market_open saved: {filepath.name}")
+        _log.info(f"market_open saved: {filepath.name}")
 
     except Exception as e:
-        print(f"[SNAP] ERROR saving market open snapshot: {e}")
-        import traceback
-        traceback.print_exc()
+        _log.opt(exception=True).error(f"ERROR saving market open snapshot: {e}")

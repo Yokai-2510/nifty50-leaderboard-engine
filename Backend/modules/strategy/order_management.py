@@ -520,8 +520,9 @@ def _create_position(
     adv = position["advanced_details"]
     adv["overtake_event"]   = signal.get("overtake_data", {})
     adv["option_snapshot"]  = signal.get("option_snapshot", {})
-    adv["direction_mode"]   = signal.get("bias_data", {}).get("mode", "")
-    adv["direction_raw"]    = signal.get("bias_data", {}).get("direction", "")
+    adv["direction_mode"]       = signal.get("bias_data", {}).get("mode", "")
+    adv["direction_raw"]        = signal.get("bias_data", {}).get("direction", "")
+    adv["bias_calculation"]     = signal.get("bias_data", {}).get("bias_calculation", {})
     lat = adv["latency"]
     lat["overtake_detect_epoch"] = signal.get("overtake_detect_epoch", 0.0)
     lat["overtake_detect_ist"]   = epoch_to_ist(signal.get("overtake_detect_epoch", 0.0))

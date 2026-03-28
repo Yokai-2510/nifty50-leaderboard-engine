@@ -703,7 +703,7 @@ Before going live with real money, confirm every item in this checklist:
 1. Go to **System** page — review frontend polling interval settings
 2. Decrease polling intervals for faster updates (increases server load slightly)
 3. Check EC2 instance CPU utilization in AWS Console — sustained high CPU may require upgrading the instance type
-
+	
 ---
 
 *Guide version: Rank Momentum v3 | Last updated: March 2026*

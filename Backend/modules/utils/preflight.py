@@ -20,6 +20,9 @@ Functions:
 import time
 from typing import Dict, Any
 import requests
+from loguru import logger
+
+_log = logger.bind(module="SYS")
 
 
 def run_preflight_checks(state: Dict[str, Any]) -> None:
@@ -37,7 +40,7 @@ def run_preflight_checks(state: Dict[str, Any]) -> None:
     total  = len(results)
     lines  = [f"{'OK' if ok else 'WARN'} {name}" for name, ok in results]
 
-    print(f"[SYS] Preflight {passed}/{total} — " + " | ".join(lines))
+    _log.info(f"Preflight {passed}/{total} — " + " | ".join(lines))
 
 
 # ---------------------------------------------------------------------------

@@ -26,9 +26,11 @@ Notes:
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from loguru import logger
 from utils.utilities import is_market_active
 
 _IST = ZoneInfo("Asia/Kolkata")
+_log = logger.bind(module="LEADERBOARD")
 
 
 def rank_stocks(state: dict) -> None:
@@ -47,9 +49,7 @@ def rank_stocks(state: dict) -> None:
             update_leaderboard(state)
             time.sleep(update_interval)
         except Exception as e:
-            print(f"[LB] LEADERBOARD ERROR: {e}")
-            import traceback
-            traceback.print_exc()
+            _log.opt(exception=True).error(f"LEADERBOARD ERROR: {e}")
             time.sleep(1)
 
 
@@ -61,7 +61,7 @@ def update_leaderboard(state: dict) -> None:
         return
 
     current_time  = time.time()
-    ist_timestamp = datetime.fromtimestamp(current_time).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    ist_timestamp = datetime.fromtimestamp(current_time, tz=_IST).isoformat(timespec="milliseconds")
 
     with state["locks"]["market_data"]:
         stocks      = state["market_data"]["stocks"]

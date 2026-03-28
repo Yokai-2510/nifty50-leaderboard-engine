@@ -111,8 +111,8 @@ def save_token_cache(cache_path: Path, token: str, reset_time: str = "03:30") ->
     with open(cache_path, "w") as f:
         json.dump({
             "access_token":    token,
-            "created_at_ist":  now_ist.strftime("%Y-%m-%d %H:%M:%S"),
-            "valid_until_ist": valid_until.strftime("%Y-%m-%d %H:%M:%S"),
+            "created_at_ist":  now_ist.isoformat(timespec="seconds"),
+            "valid_until_ist": valid_until.isoformat(timespec="seconds"),
         }, f, indent=2)
 
 

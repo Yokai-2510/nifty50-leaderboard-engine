@@ -18,8 +18,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, Dict
+from loguru import logger
 
 _IST = ZoneInfo("Asia/Kolkata")
+_log = logger.bind(module="API")
 
 ROOT = Path(__file__).parent.parent
 
@@ -33,7 +35,7 @@ _state_ref: Dict[str, Any] = {}
 def start_api_server(state: Dict[str, Any]) -> bool:
     cfg = state.get("config", {}).get("api_server", {})
     if not cfg.get("enabled", False):
-        print("[API] Disabled")
+        _log.info("Disabled")
         return False
 
     _state_ref.update(state)
@@ -46,8 +48,8 @@ def start_api_server(state: Dict[str, Any]) -> bool:
         args=(host, port), daemon=True,
     ).start()
 
-    print(f"[API] Started on {host}:{port} "
-          f"| instance={cfg.get('instance_id', 'local')}")
+    _log.info(f"Started on {host}:{port} "
+              f"| instance={cfg.get('instance_id', 'local')}")
     return True
 
 
@@ -56,9 +58,9 @@ def _run_server(host: str, port: int) -> None:
         import uvicorn
         uvicorn.run(_build_app(), host=host, port=port, log_level="error")
     except ImportError:
-        print("[API] uvicorn/fastapi not installed — API server disabled")
+        _log.warning("uvicorn/fastapi not installed — API server disabled")
     except Exception as e:
-        print(f"[API] Server error: {e}")
+        _log.error(f"Server error: {e}")
 
 
 def _slim_position(p: dict) -> dict:
@@ -215,128 +217,76 @@ def _build_app():
 
     @app.get("/status")
     def status():
+        """Slim status: system state + active positions only (from memory SSOT).
+        All other data (closed positions, PnL, capital) comes from /today/* disk endpoints."""
         state  = _state_ref
         system = state.get("system", {})
 
-        # Positions + PnL (safe for early startup)
-        active_cnt = closed_cnt = 0
+        # Active positions only (safe for early startup)
+        active_cnt = 0
         active_pos_list = []
-        closed_pos_list = []
-        all_pos = []
-        pnl = {}
-        pnl_actual = {"realized": 0.0, "unrealized": 0.0, "total": 0.0}
         try:
             with state["locks"]["positions"]:
-                all_pos    = list(state["positions"]["positions"])
+                all_pos = state["positions"]["positions"]
                 active_pos_list = [p for p in all_pos
                                    if p.get("position_details", {}).get("status") == "ACTIVE"]
-                closed_pos_list = [p for p in all_pos
-                                   if p.get("position_details", {}).get("status") == "CLOSED"]
                 active_cnt = len(active_pos_list)
-                closed_cnt = len(closed_pos_list)
-                pnl = dict(state["positions"]["pnl"])
         except (KeyError, TypeError):
             pass
 
-        # Fallback: if no closed positions in memory, load from today's disk files
-        if not closed_pos_list:
-            closed_pos_list = _load_closed_positions_from_disk(state)
-            closed_cnt = len(closed_pos_list)
-
-        # Slim down positions for /status (strip advanced_details to reduce payload)
+        # Slim down for payload size
         active_pos_list = [_slim_position(p) for p in active_pos_list]
-        closed_pos_list = [_slim_position(p) for p in closed_pos_list]
-
-        if all_pos:
-            try:
-                closed_pos = [p for p in all_pos
-                              if p.get("position_details", {}).get("status") == "CLOSED"]
-                active_pos = [p for p in all_pos
-                              if p.get("position_details", {}).get("status") == "ACTIVE"]
-                pnl_actual["realized"] = round(sum(
-                    float(p.get("position_stats", {}).get("final_pnl_realistic",
-                          p.get("position_stats", {}).get("final_pnl", 0.0)))
-                    for p in closed_pos
-                ), 2)
-                pnl_actual["unrealized"] = round(sum(
-                    float(p.get("position_stats", {}).get("pnl_realistic",
-                          p.get("position_stats", {}).get("pnl", 0.0)))
-                    for p in active_pos
-                ), 2)
-                pnl_actual["total"] = round(
-                    pnl_actual["realized"] + pnl_actual["unrealized"], 2
-                )
-            except Exception:
-                pass
-
-        # Capital (safe for early startup)
-        capital = {}
-        paper_capital = {}
-        try:
-            with state["locks"]["capital"]:
-                eq = state["capital"].get("equity", {})
-                capital = {
-                    "available_margin": eq.get("available_margin", 0),
-                    "used_margin":      eq.get("used_margin", 0),
-                    "payin_amount":     eq.get("payin_amount", 0),
-                    "notional_cash":    eq.get("notional_cash", 0),
-                    "last_updated":     state["capital"].get("last_updated", 0),
-                }
-                pc = state["capital"].get("paper", {})
-                paper_capital = {
-                    "starting_capital": pc.get("starting_capital", 0),
-                    "current_capital":  pc.get("current_capital",  0),
-                    "total_pnl":        pc.get("total_pnl",        0),
-                    "total_charges":    pc.get("total_charges",    0),
-                    "total_pnl_net":    pc.get("total_pnl_net",    0),
-                    "trades_count":     pc.get("trades_count",     0),
-                    "wins":             pc.get("wins",             0),
-                    "losses":           pc.get("losses",           0),
-                }
-        except (KeyError, TypeError):
-            pass
-
-        # Signals / trades metrics (safe for early startup)
-        metrics = {}
-        try:
-            with state["locks"]["signals"]:
-                sig_stats = state["signals"]["stats"]
-                metrics = {
-                    "total_signals_generated": sig_stats.get("total_generated", 0),
-                    "total_signals_rejected":  sig_stats.get("total_rejected",  0),
-                    # total_trades_executed ≈ number of closed positions
-                    "total_trades_executed":   closed_cnt,
-                }
-        except (KeyError, TypeError):
-            pass
 
         return {
-            "is_running":       system.get("is_running", False),
-            "trading_active":   system.get("trading_active", True),
-            "manual_pause":     system.get("manual_pause", False),
-            "session_date":     system.get("session_date", ""),
-            "market_status":    system.get("market_status", "CLOSED"),
-            "mode":             state.get("config", {}).get("strategy", {})
-                                     .get("trading_mode", {}).get("mode", "paper"),
-            "instance_id":      instance_id,
-            "heartbeats":       dict(system.get("heartbeats", {})),
-            "active_positions": active_cnt,
-            "closed_positions": closed_cnt,
-            "positions_active": active_pos_list,
-            "positions_closed": closed_pos_list,
-            "pnl":              pnl,
-            "pnl_actual":       pnl_actual,
-            "capital":          capital,
-            "paper_capital":    paper_capital,
-            "metrics":          metrics,
+            "is_running":           system.get("is_running", False),
+            "trading_active":       system.get("trading_active", True),
+            "manual_pause":         system.get("manual_pause", False),
+            "session_date":         system.get("session_date", ""),
+            "market_status":        system.get("market_status", "CLOSED"),
+            "mode":                 state.get("config", {}).get("strategy", {})
+                                         .get("trading_mode", {}).get("mode", "paper"),
+            "instance_id":          instance_id,
+            "heartbeats":           dict(system.get("heartbeats", {})),
+            "active_positions":     active_cnt,
+            "positions_active":     active_pos_list,
             "scheduler_phase":      system.get("scheduler_phase", "N/A"),
             "preflight_result":     _summarize_preflight(system.get("preflight_result")),
             "auto_continue_daily":  state.get("config", {}).get("daily_scheduler", {}).get("auto_continue_daily", False),
-            "positions_version":    state.get("positions", {}).get("version", 0),
             "broker_name":          state.get("system", {}).get("broker_profile", {}).get("user_name", ""),
             "broker_email":         state.get("system", {}).get("broker_profile", {}).get("email", ""),
-            "last_updated":         datetime.now().isoformat(),
+            "last_updated":         datetime.now(_IST).isoformat(timespec="seconds"),
         }
+
+    # ── Today endpoints (disk-based, always available post-market) ────────
+
+    def _today_date() -> str:
+        sd = _state_ref.get("system", {}).get("session_date", "")
+        return sd if sd else datetime.now(_IST).strftime("%Y-%m-%d")
+
+    @app.get("/today/summary")
+    def today_summary():
+        """Read day_summary.json from today's date folder."""
+        date = _today_date()
+        for strat_dir in _strategy_dirs(date):
+            summary_path = strat_dir / "day_summary.json"
+            if summary_path.exists():
+                try:
+                    return json.loads(summary_path.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+        return {"date": date, "positions": {}, "pnl": {}, "capital": {}, "stats": {}}
+
+    @app.get("/today/positions/closed")
+    def today_closed_positions():
+        """Read closed position JSONs from today's date folder."""
+        positions = _load_closed_positions_from_disk(_state_ref)
+        return {"positions": [_slim_position(p) for p in positions], "count": len(positions)}
+
+    @app.get("/today/overtakes")
+    def today_overtakes():
+        """Read overtake events from today's signals CSV (disk only)."""
+        overtakes = _load_overtakes_from_disk(_state_ref)
+        return {"overtakes": overtakes}
 
     # ── Market Data ─────────────────────────────────────────────────────────
 
@@ -881,29 +831,8 @@ def _build_app():
 
     @app.get("/analytics/overtakes")
     def get_overtakes():
-        """Return all overtake events — from memory first, disk fallback."""
-        overtakes = []
-        try:
-            with _state_ref["locks"]["strategy"]:
-                history = _state_ref.get("strategy", {}).get("overtake_history", [])
-                for ot in history:
-                    overtakes.append({
-                        "timestamp_ist":   ot.get("timestamp_ist", ""),
-                        "category":        ot.get("category", ""),
-                        "symbol":          ot.get("symbol", ""),
-                        "prev_rank":       ot.get("old_rank"),
-                        "new_rank":        ot.get("new_rank", 1),
-                        "change_pct":      ot.get("change_pct"),
-                        "ltp":             ot.get("ltp"),
-                        "previous_rank_1": ot.get("previous_rank_1", ""),
-                    })
-        except (KeyError, TypeError):
-            pass
-
-        # Fallback: reconstruct overtakes from today's signals CSV on disk
-        if not overtakes:
-            overtakes = _load_overtakes_from_disk(_state_ref)
-
+        """Return today's overtake events from disk (signals CSV)."""
+        overtakes = _load_overtakes_from_disk(_state_ref)
         return {"overtakes": overtakes}
 
     # ── Reports ──────────────────────────────────────────────────────────
@@ -1045,14 +974,19 @@ def _build_app():
                     with open(csv_path, "r", encoding="utf-8") as f:
                         for row in _csv.DictReader(f):
                             pnl = float(row["pnl"]) if row.get("pnl") else 0
+                            entry_price = float(row["entry_filled_price"]) if row.get("entry_filled_price") else 0
+                            exit_price  = float(row["exit_filled_price"]) if row.get("exit_filled_price") else 0
+                            quantity    = int(row["quantity"]) if row.get("quantity") else 0
                             trades.append({
-                                "symbol":     row.get("symbol", ""),
-                                "pnl":        pnl,
-                                "pnl_pct":    float(row["pnl_pct"]) if row.get("pnl_pct") else 0,
-                                "outcome":    row.get("outcome", ""),
-                                "hold_secs":  float(row.get("holding_seconds", 0)),
-                                "category":   row.get("category", ""),
+                                "symbol":      row.get("symbol", ""),
+                                "pnl":         pnl,
+                                "pnl_pct":     float(row["pnl_pct"]) if row.get("pnl_pct") else 0,
+                                "outcome":     row.get("outcome", ""),
+                                "hold_secs":   float(row.get("holding_seconds", 0)),
+                                "category":    row.get("category", ""),
                                 "option_type": row.get("option_type", ""),
+                                "buy_amount":  round(entry_price * quantity, 2),
+                                "sell_amount": round(exit_price * quantity, 2),
                             })
                 except Exception:
                     pass
@@ -1080,6 +1014,9 @@ def _build_app():
         worst_trade = min(trades, key=lambda t: t["pnl"]) if trades else None
         avg_hold    = round(sum(t["hold_secs"] for t in trades) / total_trades, 1) if total_trades else 0
 
+        total_buy_amount  = round(sum(t.get("buy_amount", 0) for t in trades), 2)
+        total_sell_amount = round(sum(t.get("sell_amount", 0) for t in trades), 2)
+
         return {
             "date":              date,
             "total_trades":      total_trades,
@@ -1095,6 +1032,8 @@ def _build_app():
             "signals_accepted":  signals_accepted,
             "signals_rejected":  signals_rejected,
             "signals_total":     signals_accepted + signals_rejected,
+            "total_buy_amount":  total_buy_amount,
+            "total_sell_amount": total_sell_amount,
         }
 
     @app.get("/reports/{date}/download")
