@@ -66,7 +66,9 @@
       "entry_slippage_buffer_pct": 0.1,
       "exit_price_source": "bid",
       "exit_slippage_buffer_pct": 0.1,
-      "disable_slippage_when_no_orderbook": true
+      "disable_slippage_when_no_orderbook": true,
+      "entry_validity": "IOC",
+      "exit_validity": "DAY"
     },
     "strike_reference": "ITM"
   },
@@ -118,6 +120,7 @@
     "monitor_interval_ms": 25,
     "confirmation_timeout_seconds": 3,
     "exit_retry_attempts": 3,
+    "exit_accept_timeout_seconds": 5,
     "exit_timeout_seconds": 30,
     "broker_sync": {
       "_doc": "Live-mode background positions API poll. poll_interval_seconds: 1 for real-time live PnL; increase for lower API load. manual_detection_enabled: detect positions closed via broker platform (quantity=0 in API response with no exit_order_id from us).",

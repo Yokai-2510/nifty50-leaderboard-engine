@@ -44,6 +44,7 @@ def place_order(
     price:            float,
     transaction_type: str,
     tag:              str,
+    validity:         Optional[str] = None,
 ) -> dict:
     """
     Place a LIMIT order on Upstox.
@@ -71,7 +72,7 @@ def place_order(
         "instrument_token":   instrument_token,
         "quantity":           quantity,
         "product":            order_cfg.get("product",            "D"),
-        "validity":           order_cfg.get("validity",           "DAY"),
+        "validity":           validity or order_cfg.get("validity", "DAY"),
         "price":              price,
         "order_type":         order_cfg.get("order_type",         "LIMIT"),
         "transaction_type":   transaction_type,

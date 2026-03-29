@@ -110,6 +110,7 @@ def place_entry_order(state: dict, signal: dict, worker_id: int) -> Optional[dic
 
     # ── Live mode ─────────────────────────────────────────────────────────────
     instr = position["instrument_details"]
+    entry_validity = order_cfg.get("entry_validity", "IOC")
     order_result = place_order(
         api_cfg          = api_cfg,
         order_cfg        = order_cfg,
@@ -119,7 +120,8 @@ def place_entry_order(state: dict, signal: dict, worker_id: int) -> Optional[dic
         quantity         = instr["quantity"],
         price            = entry_limit_price,
         transaction_type = "BUY",
-        tag              = position["position_details"]["id"]
+        tag              = position["position_details"]["id"],
+        validity         = entry_validity,
     )
 
     order_end = time.time()
@@ -306,35 +308,59 @@ def confirm_exit(
     headers:       dict,
     worker_id:     int
 ) -> bool:
-    # Polls broker for exit fill. Retries with a fresh exit order on timeout/rejection.
-    timeout     = positions_cfg.get("exit_timeout_seconds", 30)
-    max_retries = positions_cfg.get("exit_retry_attempts", 3)
-    deadline    = time.time() + timeout
-    attempts    = 0
-    lat         = position["advanced_details"]["latency"]
-    order_cfg   = state["config"]["strategy"]["instrument_selection"]["order_placement"]
+    """
+    Verify the exit order was accepted by the exchange (not immediately rejected).
+    Does NOT wait for fill — the DAY LIMIT order sits on the exchange until filled.
+    Position is marked CLOSED by the caller once this returns True.
+
+    Retries with a fresh order if the initial order is rejected.
+    """
+    max_retries    = positions_cfg.get("exit_retry_attempts", 3)
+    accept_timeout = positions_cfg.get("exit_accept_timeout_seconds", 5)
+    deadline       = time.time() + accept_timeout
+    attempts       = 0
+    lat            = position["advanced_details"]["latency"]
+    order_cfg      = state["config"]["strategy"]["instrument_selection"]["order_placement"]
 
     while time.time() < deadline and attempts <= max_retries:
         status = get_order_status(api_cfg, headers, state["positions"]["api_state"],
                                   position["exit_details"]["order_id"])
         if status["success"]:
             data = status.get("data") or {}
-            if data.get("status") == "complete":
-                fill_epoch = time.time()
-                position["exit_details"]["status"]          = "FILLED"
-                position["exit_details"]["filled_price"]    = data.get("average_price",
-                                                             position["exit_details"]["order_price"])
-                position["exit_details"]["filled_quantity"] = data.get("filled_quantity", 0)
-                position["exit_details"]["fill_time_epoch"] = fill_epoch
-                position["exit_details"]["fill_time_ist"]  = epoch_to_ist(fill_epoch)
-                position["exit_details"]["broker_confirmed"] = True
+            order_status = data.get("status", "")
 
-                lat["exit_fill_epoch"]          = fill_epoch
-                lat["exit_fill_ist"]            = epoch_to_ist(fill_epoch)
-                lat["trigger_to_exit_fill_ms"]  = (fill_epoch - lat["exit_trigger_epoch"]) * 1000
+            # Order accepted or already filling/filled — success
+            if order_status in ("open", "pending", "trigger pending",
+                                "complete", "partially_filled", "after market order req received"):
+                now = time.time()
+                # If already complete, record actual fill data
+                if order_status == "complete":
+                    position["exit_details"]["status"]          = "FILLED"
+                    position["exit_details"]["filled_price"]    = data.get("average_price",
+                                                                 position["exit_details"]["order_price"])
+                    position["exit_details"]["filled_quantity"] = data.get("filled_quantity", 0)
+                    position["exit_details"]["fill_time_epoch"] = now
+                    position["exit_details"]["fill_time_ist"]   = epoch_to_ist(now)
+                    position["exit_details"]["broker_confirmed"] = True
+                else:
+                    # Order accepted but not yet filled — mark as accepted, position will close
+                    position["exit_details"]["status"]          = "ORDER_PLACED"
+                    position["exit_details"]["filled_price"]    = position["exit_details"]["order_price"]
+                    position["exit_details"]["filled_quantity"] = position["instrument_details"]["quantity"]
+                    position["exit_details"]["broker_confirmed"] = False
+
+                lat["exit_fill_epoch"]         = now
+                lat["exit_fill_ist"]           = epoch_to_ist(now)
+                lat["trigger_to_exit_fill_ms"] = (now - lat["exit_trigger_epoch"]) * 1000
+
+                _log.info(
+                    f"EXIT ACCEPTED {position['instrument_details']['symbol']}"
+                    f" | order_status={order_status} | order_id={position['exit_details']['order_id']}"
+                )
                 return True
 
-            if data.get("status") == "rejected":
+            # Order rejected — retry with fresh price
+            if order_status == "rejected":
                 attempts += 1
                 position["exit_details"]["retry_count"] = attempts
                 _log.warning(f"EXIT REJECTED {position['instrument_details']['symbol']} — retry {attempts}")
@@ -348,6 +374,7 @@ def confirm_exit(
                     )
                     if not ok:
                         break
+                    deadline = time.time() + accept_timeout  # reset deadline for new order
                 continue
 
         position["exit_details"]["confirmation_attempts"] += 1
@@ -390,6 +417,7 @@ def _place_live_exit(
     exit_start: float,
     confirm_required: bool,
 ) -> bool:
+    exit_validity = order_cfg.get("exit_validity", "DAY")
     order_result = place_order(
         api_cfg          = api_cfg,
         order_cfg        = order_cfg,
@@ -399,7 +427,8 @@ def _place_live_exit(
         quantity         = instr["quantity"],
         price            = order_price,
         transaction_type = "SELL",
-        tag              = exit_tag
+        tag              = exit_tag,
+        validity         = exit_validity,
     )
 
     exit_end = time.time()
@@ -686,6 +715,7 @@ def _replace_live_exit_order(
         except (KeyError, TypeError):
             pass
 
+    exit_validity = order_cfg.get("exit_validity", "DAY")
     order_result = place_order(
         api_cfg=api_cfg,
         order_cfg=order_cfg,
@@ -696,6 +726,7 @@ def _replace_live_exit_order(
         price=exd["order_price"],
         transaction_type="SELL",
         tag=f"{position['position_details']['id']}_EXIT_RETRY",
+        validity=exit_validity,
     )
     exd["order_placed"] = True
     exd["order_time_epoch"] = time.time()

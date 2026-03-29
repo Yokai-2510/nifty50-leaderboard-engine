@@ -151,6 +151,10 @@ def _try_bootstrap(state: dict) -> None:
 
 def _process_overtake_queue(state: dict) -> None:
     # Drains all PENDING overtake events and creates signals for valid ones.
+    # Gate: if leaderboard is disabled, skip overtake trading (bootstrap-only mode).
+    if not state["config"]["strategy"]["leaderboard"].get("enabled", True):
+        return
+
     with state["locks"]["strategy"]:
         pending = [item for item in state["strategy"]["evaluation_queue"]
                    if item["status"] == "PENDING"]
