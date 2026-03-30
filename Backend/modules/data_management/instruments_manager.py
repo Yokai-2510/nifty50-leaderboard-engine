@@ -223,10 +223,16 @@ def _map_options(state: Dict[str, Any], df: pd.DataFrame, nifty_symbols: List[st
             
             strikes = sorted(exp_df["strike_price"].unique())
             atm_strike = min(strikes, key=lambda x: abs(x - spot))
-            
-            atm_range = state["config"]["instruments"].get("atm_strike_range", 5)
-            step = stock_data.get("strike_step", 50)
-            
+
+            atm_range = state["config"]["instruments"].get("atm_strike_range", 10)
+
+            # Compute actual option strike step from the available strikes
+            if len(strikes) >= 2:
+                diffs = [strikes[i+1] - strikes[i] for i in range(min(len(strikes)-1, 10))]
+                step = min(diffs) if diffs else 50
+            else:
+                step = 50
+
             min_strike = atm_strike - (atm_range * step)
             max_strike = atm_strike + (atm_range * step)
             
