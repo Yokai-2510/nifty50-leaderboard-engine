@@ -98,8 +98,16 @@ export class ApiClient {
     if (!response.ok) {
       throw new Error(response.data || `HTTP ${response.status}`);
     }
-    const contentType = (response.headers as Record<string, string>)["content-type"] || "";
-    if (contentType.includes("application/json")) return JSON.parse(response.data) as T;
+    // Tauri v1 on Windows may return header keys in original casing (Content-Type vs content-type)
+    const headers = response.headers as Record<string, string>;
+    const contentType = headers["content-type"] || headers["Content-Type"] || "";
+    if (contentType.includes("application/json")) {
+      return (typeof response.data === "string" ? JSON.parse(response.data) : response.data) as T;
+    }
+    // Fallback: try JSON.parse even without content-type header
+    if (typeof response.data === "string" && response.data.startsWith("{")) {
+      try { return JSON.parse(response.data) as T; } catch { /* fall through */ }
+    }
     return response.data as unknown as T;
   }
 

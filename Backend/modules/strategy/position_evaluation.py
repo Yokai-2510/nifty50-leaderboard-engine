@@ -115,6 +115,23 @@ def monitor_position(state: dict, position: dict, worker_id: int) -> bool:
     monitor_ms = state["config"]["strategy"]["positions"].get("monitor_interval_ms", 25) / 1000.0
 
     while state["system"]["is_running"]:
+        # Manual exit must be checked FIRST — before any market data or tick guards.
+        # Otherwise positions with no ticks (price_updates_count < 2) can never exit.
+        trigger = position["exit_details"]["trigger"]
+        if trigger == "MANUAL":
+            # External broker/manual-close detection may already carry a filled exit.
+            if (position["exit_details"].get("status") == "FILLED" and
+                    position["exit_details"].get("fill_time_epoch", 0.0) > 0):
+                return True
+
+            # MANUAL trigger without filled exit -> place order now.
+            _set_exit_trigger(position, "MANUAL")
+            success = order_management.place_exit_order(state, position, worker_id)
+            if success:
+                return True
+            time.sleep(monitor_ms)
+            continue
+
         # Snapshot market data in one lock acquire, then work lock-free.
         options_snap, stocks_snap = _snapshot_market_data(state, position["instrument_details"]["symbol"])
 
@@ -130,22 +147,6 @@ def monitor_position(state: dict, position: dict, worker_id: int) -> bool:
         # carry the previous day's closing price (stale pre-market data) before any
         # real trade happens. Waiting for a second fresh tick prevents false triggers.
         if position["position_stats"]["price_updates_count"] < 2:
-            time.sleep(monitor_ms)
-            continue
-
-        # Check if a manual exit was detected externally (background_service sets trigger)
-        trigger = position["exit_details"]["trigger"]
-        if trigger == "MANUAL":
-            # External broker/manual-close detection may already carry a filled exit.
-            if (position["exit_details"].get("status") == "FILLED" and
-                    position["exit_details"].get("fill_time_epoch", 0.0) > 0):
-                return True
-
-            # MANUAL trigger without filled exit -> place order now.
-            _set_exit_trigger(position, "MANUAL")
-            success = order_management.place_exit_order(state, position, worker_id)
-            if success:
-                return True
             time.sleep(monitor_ms)
             continue
 

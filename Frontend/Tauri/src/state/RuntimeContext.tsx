@@ -125,7 +125,6 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   const statusInFlightRef = useRef(false);
   const diskInFlightRef = useRef(false);
   const statusFpRef = useRef("");
-  const activeFpRef = useRef("");
   const closedFpRef = useRef("");
   const summaryFpRef = useRef("");
   const client = useMemo(
@@ -151,18 +150,16 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
       // Extract active positions embedded in /status
       const raw = status as Record<string, unknown>;
       const nextActive = (Array.isArray(raw?.positions_active) ? raw.positions_active : []) as PositionRecord[];
-      const activeFp = positionsFingerprint(nextActive);
 
       setState((prev) => ({
         ...prev,
         connected: true,
         status: nextFp && nextFp === statusFpRef.current ? prev.status : status,
-        activePositions: activeFp === activeFpRef.current ? prev.activePositions : nextActive,
+        activePositions: nextActive,
         lastStatusAt: new Date().toISOString(),
         lastError: null,
       }));
       if (nextFp && nextFp !== statusFpRef.current) statusFpRef.current = nextFp;
-      activeFpRef.current = activeFp;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setState((prev) => ({ ...prev, connected: false, lastError: message }));
