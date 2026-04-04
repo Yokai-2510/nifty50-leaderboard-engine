@@ -6,7 +6,11 @@ Automated high-frequency options trading for Nifty 50 via Upstox.
 
 ## What It Is
 
+<<<<<<< HEAD
 Rank Momentum v3 is a fully automated intraday options trading system for the Indian equity derivatives market. It monitors all 50 Nifty 50 stocks in real time via the Upstox WebSocket feed, detects when a stock displaces another from the #1 gainer or #1 loser position on the live leaderboard, and uses that overtake event as a momentum signal to enter ATM call or put options. Positions are managed autonomously with configurabl  e stop-loss, target, trailing stop, time exit, and EOD square-off conditions.
+=======
+Rank Momentum v3 is a fully automated intraday options trading system for the Indian equity derivatives market. It monitors all 50 Nifty 50 stocks in real time via the Upstox WebSocket feed, detects when a stock displaces another from the #1 gainer or #1 loser position on the live leaderboard, and uses that overtake event as a momentum signal to enter ATM call or put options. Positions are managed autonomously with configurable stop-loss, target, trailing stop, time exit, and EOD square-off conditions.
+>>>>>>> bf6a8ba680f610776b6af40a20ccd903d1d59779
 
 The system runs on a Python backend deployed on AWS EC2. A Tauri desktop application (React + TypeScript) serves as the control and monitoring interface, communicating with the backend over a FastAPI REST server on port 8080.
 
