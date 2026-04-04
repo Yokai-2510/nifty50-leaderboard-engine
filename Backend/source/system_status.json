@@ -1,0 +1,43 @@
+{
+  "session": {
+    "session_id": "TEST_1770957577",
+    "date": "2026-02-13",
+    "mode": "PAPER",
+    "system_start_time": 1770957565
+  },
+  "authentication": {
+    "last_token_fetch": 1772710651,
+    "last_token_fetch_ist": "2026-03-05 17:07:31",
+    "status": "FAILED"
+  },
+  "data_fetches": {
+    "nifty_50": {
+      "last_fetch": 1772544204,
+      "last_fetch_ist": "2026-03-03 18:53:24",
+      "symbols_count": 50,
+      "status": "SUCCESS"
+    },
+    "instruments": {
+      "last_fetch": 1772545795,
+      "last_fetch_ist": "2026-03-03 19:19:55",
+      "stocks_mapped": 50,
+      "options_underlyings": 50,
+      "total_ce_strikes": 637,
+      "total_pe_strikes": 646,
+      "status": "SUCCESS"
+    }
+  },
+  "snapshots": {
+    "pre_market_09_08": null,
+    "pre_market_09_12": null,
+    "eod_15_30": null
+  },
+  "daily_summary": {
+    "total_trades": 0,
+    "open_positions": 0,
+    "closed_positions": 0,
+    "total_pnl": 0.0,
+    "overtakes_detected": 0,
+    "max_drawdown": 0.0
+  }
+}

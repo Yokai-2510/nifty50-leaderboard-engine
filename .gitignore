@@ -1,0 +1,67 @@
+# ===========================================
+# Vijay Trading Setup - .gitignore
+# ===========================================
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Data
+data/
+# Ignore snapshot data output folders, but NOT the source code module
+Backend/data/**/snapshots/
+Frontend/**/snapshots/
+*.csv
+*.json.gz
+*.xlsx
+
+# Credentials (CRITICAL - never commit these)
+*_credentials.json
+Backend/source/credentials.json
+Backend/source/telegram_credentials.json
+Backend/source/gsheets_credentials.json
+Backend/source/access_token.json
+*.pem
+*.key
+Frontend/GUI/app_config.enc
+Frontend/GUI/gui_preferences.json
+
+# Logs
+*.log
+logs/
+
+# Tests & Coverage
+tests/
+.pytest_cache/
+.coverage
+htmlcov/
+test_results/
+
+# Notes & Personal Files
+notes.txt
+notes/
+TODO.txt
+*.md.bak
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.obsidian/
+claude/
+.claude/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,1158 @@
+"""
+api_server — FastAPI REST server for GUI / frontend integration.
+
+Starts EARLY in orchestrator.py (step 3, right after config loads) so the
+frontend can connect even while the rest of the backend is still
+initialising (auth, instruments, websocket, etc.).
+
+All lock access is wrapped in try/except so endpoints work even
+during early startup when state is sparse.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from pathlib import Path
+from typing import Any, Dict
+from loguru import logger
+
+_IST = ZoneInfo("Asia/Kolkata")
+_log = logger.bind(module="API")
+
+ROOT = Path(__file__).parent.parent
+
+_state_ref: Dict[str, Any] = {}
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+def start_api_server(state: Dict[str, Any]) -> bool:
+    cfg = state.get("config", {}).get("api_server", {})
+    if not cfg.get("enabled", False):
+        _log.info("Disabled")
+        return False
+
+    _state_ref.update(state)
+
+    host = cfg.get("host", "0.0.0.0")
+    port = cfg.get("port", 8080)
+
+    threading.Thread(
+        target=_run_server, name="APIServer",
+        args=(host, port), daemon=True,
+    ).start()
+
+    _log.info(f"Started on {host}:{port} "
+              f"| instance={cfg.get('instance_id', 'local')}")
+    return True
+
+
+def _run_server(host: str, port: int) -> None:
+    try:
+        import uvicorn
+        uvicorn.run(_build_app(), host=host, port=port, log_level="error")
+    except ImportError:
+        _log.warning("uvicorn/fastapi not installed — API server disabled")
+    except Exception as e:
+        _log.error(f"Server error: {e}")
+
+
+def _slim_position(p: dict) -> dict:
+    """Return a lightweight copy of a position dict for the /status response.
+
+    Strips advanced_details (latency, API responses, filter evidence) to keep
+    the JSON payload small.  Frontend only needs position_details, instrument_details,
+    entry_details, exit_details, and position_stats.
+    """
+    adv = p.get("advanced_details", {})
+    ot  = adv.get("overtake_event", {})
+    return {
+        "position_details":   p.get("position_details", {}),
+        "instrument_details": p.get("instrument_details", {}),
+        "entry_details":      p.get("entry_details", {}),
+        "exit_details":       p.get("exit_details", {}),
+        "position_stats":     p.get("position_stats", {}),
+        "signal_details": {
+            "direction_mode":   adv.get("direction_mode", ""),
+            "direction_raw":    adv.get("direction_raw", ""),
+            "is_bootstrap":     bool(not ot),
+            "overtake_event": {
+                "old_rank":        ot.get("old_rank"),
+                "new_rank":        ot.get("new_rank"),
+                "change_pct":      ot.get("change_pct"),
+                "previous_rank_1": ot.get("previous_rank_1", ""),
+            } if ot else {},
+        },
+    }
+
+
+def _load_overtakes_from_disk(state: dict) -> list:
+    """Fallback: reconstruct unique overtake events from today's signals CSV.
+
+    Each signal (accepted or rejected) originates from an overtake. We
+    deduplicate by (timestamp_ist, symbol) to get unique overtake events.
+    """
+    try:
+        import csv as _csv
+        session_date = state.get("system", {}).get("session_date", "")
+        if not session_date:
+            session_date = datetime.now(_IST).strftime("%Y-%m-%d")
+        seen = set()
+        overtakes = []
+        strats = ROOT / "data" / session_date / "strategies"
+        if not strats.exists():
+            return []
+        for strat_dir in sorted(strats.iterdir()):
+            csv_path = strat_dir / "snapshots" / "signals_summary.csv"
+            if not csv_path.exists():
+                continue
+            try:
+                with open(csv_path, "r", encoding="utf-8") as f:
+                    for row in _csv.DictReader(f):
+                        ts = row.get("overtake_detect_epoch", "")
+                        sym = row.get("symbol", "")
+                        key = f"{ts}_{sym}"
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        raw_pct = row.get("change_pct", "").strip()
+                        raw_ltp = row.get("overtake_ltp", "").strip()
+                        overtakes.append({
+                            "timestamp_ist":   row.get("timestamp_ist", ""),
+                            "category":        row.get("category", ""),
+                            "symbol":          sym,
+                            "prev_rank":       int(row["old_rank"]) if row.get("old_rank", "").strip() else None,
+                            "new_rank":        1,
+                            "change_pct":      float(raw_pct) if raw_pct else None,
+                            "ltp":             float(raw_ltp) if raw_ltp else None,
+                            "previous_rank_1": row.get("previous_rank_1", ""),
+                        })
+            except Exception:
+                continue
+        return overtakes
+    except Exception:
+        return []
+
+
+def _load_closed_positions_from_disk(state: dict) -> list:
+    """Fallback: read today's closed position JSON files from disk.
+
+    Used when in-memory positions are empty (e.g. after service restart).
+    Returns positions in the categorical schema the frontend expects.
+    """
+    try:
+        session_date = state.get("system", {}).get("session_date", "")
+        if not session_date:
+            session_date = datetime.now(_IST).strftime("%Y-%m-%d")
+        positions = []
+        for strat_dir in (ROOT / "data" / session_date / "strategies").iterdir():
+            pos_dir = strat_dir / "orders" / "positions"
+            if not pos_dir.exists():
+                continue
+            for fp in sorted(pos_dir.glob("*.json")):
+                try:
+                    raw = json.loads(fp.read_text(encoding="utf-8"))
+                    pos = raw.get("position_data", raw)
+                    if pos.get("position_details", {}).get("status") == "CLOSED":
+                        positions.append(pos)
+                except Exception:
+                    continue
+        return positions
+    except Exception:
+        return []
+
+
+# ---------------------------------------------------------------------------
+# FastAPI app factory
+# ---------------------------------------------------------------------------
+
+def _build_app():
+    from fastapi import FastAPI, HTTPException
+    from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.responses import FileResponse
+
+    cfg         = _state_ref.get("config", {}).get("api_server", {})
+    instance_id = cfg.get("instance_id", "local")
+
+    app = FastAPI(title="Rank Momentum API", version="2.0", docs_url="/docs")
+    cors_origins = cfg.get("cors_origins", ["*"])
+    if not cors_origins:
+        cors_origins = ["*"]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins, allow_methods=["*"], allow_headers=["*"],
+    )
+
+    # ── Auth ──────────────────────────────────────────────────────────────
+
+    @app.post("/auth/login")
+    def auth_login(body: dict):
+        gui_auth = _state_ref.get("config", {}).get("gui_auth", {})
+        stored_user = gui_auth.get("username", "admin")
+        stored_pass = gui_auth.get("password", "trading123")
+
+        if (body.get("username") == stored_user
+                and body.get("password") == stored_pass):
+            return {"ok": True, "message": "Authenticated"}
+        raise HTTPException(401, "Invalid credentials")
+
+    # ── Health ────────────────────────────────────────────────────────────
+
+    @app.get("/health")
+    def health():
+        return {
+            "status":      "ok",
+            "is_running":  _state_ref.get("system", {}).get("is_running", False),
+            "instance_id": instance_id,
+            "timestamp":   datetime.now().isoformat(),
+        }
+
+    # ── Status ────────────────────────────────────────────────────────────
+
+    @app.get("/status")
+    def status():
+        """Slim status: system state + active positions only (from memory SSOT).
+        All other data (closed positions, PnL, capital) comes from /today/* disk endpoints."""
+        state  = _state_ref
+        system = state.get("system", {})
+
+        # Active positions only (safe for early startup)
+        active_cnt = 0
+        active_pos_list = []
+        try:
+            with state["locks"]["positions"]:
+                all_pos = state["positions"]["positions"]
+                active_pos_list = [p for p in all_pos
+                                   if p.get("position_details", {}).get("status") == "ACTIVE"]
+                active_cnt = len(active_pos_list)
+        except (KeyError, TypeError):
+            pass
+
+        # Slim down for payload size
+        active_pos_list = [_slim_position(p) for p in active_pos_list]
+
+        return {
+            "is_running":           system.get("is_running", False),
+            "trading_active":       system.get("trading_active", True),
+            "manual_pause":         system.get("manual_pause", False),
+            "session_date":         system.get("session_date", ""),
+            "market_status":        system.get("market_status", "CLOSED"),
+            "mode":                 state.get("config", {}).get("strategy", {})
+                                         .get("trading_mode", {}).get("mode", "paper"),
+            "instance_id":          instance_id,
+            "heartbeats":           dict(system.get("heartbeats", {})),
+            "active_positions":     active_cnt,
+            "positions_active":     active_pos_list,
+            "scheduler_phase":      system.get("scheduler_phase", "N/A"),
+            "preflight_result":     _summarize_preflight(system.get("preflight_result")),
+            "auto_continue_daily":  state.get("config", {}).get("daily_scheduler", {}).get("auto_continue_daily", False),
+            "broker_name":          state.get("system", {}).get("broker_profile", {}).get("user_name", ""),
+            "broker_email":         state.get("system", {}).get("broker_profile", {}).get("email", ""),
+            "last_updated":         datetime.now(_IST).isoformat(timespec="seconds"),
+        }
+
+    # ── Today endpoints (disk-based, always available post-market) ────────
+
+    def _today_date() -> str:
+        sd = _state_ref.get("system", {}).get("session_date", "")
+        return sd if sd else datetime.now(_IST).strftime("%Y-%m-%d")
+
+    @app.get("/today/summary")
+    def today_summary():
+        """Read day_summary.json from today's date folder."""
+        date = _today_date()
+        for strat_dir in _strategy_dirs(date):
+            summary_path = strat_dir / "day_summary.json"
+            if summary_path.exists():
+                try:
+                    return json.loads(summary_path.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+        return {"date": date, "positions": {}, "pnl": {}, "capital": {}, "stats": {}}
+
+    @app.get("/today/positions/closed")
+    def today_closed_positions():
+        """Read closed position JSONs from today's date folder."""
+        positions = _load_closed_positions_from_disk(_state_ref)
+        return {"positions": [_slim_position(p) for p in positions], "count": len(positions)}
+
+    @app.get("/today/overtakes")
+    def today_overtakes():
+        """Read overtake events from today's signals CSV (disk only)."""
+        overtakes = _load_overtakes_from_disk(_state_ref)
+        return {"overtakes": overtakes}
+
+    # ── Market Data ─────────────────────────────────────────────────────────
+
+    @app.get("/market/data")
+    def market_data():
+        """Leaderboard, Nifty index, and market day info — available 24/7."""
+        state = _state_ref
+        md = {}
+        try:
+            with state["locks"]["market_data"]:
+                lb = state["market_data"].get("leaderboard", {})
+                md["leaderboard"] = {
+                    "top_gainers":  list(lb.get("top_gainers", [])),
+                    "top_losers":   list(lb.get("top_losers", [])),
+                    "most_active":  list(lb.get("most_active", [])),
+                    "last_updated": lb.get("last_updated", 0.0),
+                }
+                ni = state["market_data"].get("nifty_index", {})
+                md["nifty_index"] = dict(ni)
+        except (KeyError, TypeError):
+            md["leaderboard"] = {"top_gainers": [], "top_losers": [], "most_active": [], "last_updated": 0.0}
+            md["nifty_index"] = {}
+
+        try:
+            with state["locks"]["system"]:
+                md["market_day"] = dict(state["system"].get("market_day", {}))
+        except (KeyError, TypeError):
+            md["market_day"] = {}
+
+        md["market_status"] = state.get("system", {}).get("market_status", "CLOSED")
+        return md
+
+    # ── Positions ─────────────────────────────────────────────────────────
+
+    @app.get("/positions")
+    def positions(status_filter: str = "all"):
+        from loguru import logger
+        try:
+            with _state_ref["locks"]["positions"]:
+                raw_list = _state_ref["positions"]["positions"]
+                all_pos = list(raw_list)
+        except (KeyError, TypeError) as exc:
+            all_pos = []
+            logger.error(f"[/positions] ERROR reading: {exc}")
+
+        total_before = len(all_pos)
+        if status_filter != "all":
+            all_pos = [p for p in all_pos
+                       if p.get("position_details", {}).get("status", "").upper()
+                       == status_filter.upper()]
+        statuses = [p.get("position_details", {}).get("status", "?") for p in all_pos] if all_pos else []
+        logger.info(f"[/positions] filter={status_filter} raw={total_before} result={len(all_pos)} statuses={statuses}")
+        return {"positions": all_pos, "count": len(all_pos)}
+
+    # ── Config file R/W ───────────────────────────────────────────────────
+
+    _CFG_MAP = {
+        "strategy":    ROOT / "source" / "strategy_configs.json",
+        "system":      ROOT / "source" / "system_configs.json",
+        "credentials": ROOT / "source" / "credentials.json",
+    }
+
+    @app.get("/config/file/{name}")
+    def get_config_file(name: str):
+        path = _CFG_MAP.get(name)
+        if path is None:
+            raise HTTPException(404, f"Unknown config: {name}")
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise HTTPException(404, f"Not found: {path.name}")
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.post("/config/file/{name}")
+    def save_config_file(name: str, body: dict):
+        """Write config → update SSOT first, then JSON file."""
+        path = _CFG_MAP.get(name)
+        if path is None:
+            raise HTTPException(404, f"Unknown config: {name}")
+        try:
+            if name == "strategy":
+                from utils.config_loader import normalize_strategy_config
+                body = normalize_strategy_config(body)
+
+            # 1. SSOT update
+            state = _state_ref
+            if state.get("config"):
+                try:
+                    with state["locks"]["config"]:
+                        if name == "strategy":
+                            state["config"].setdefault("strategy", {}).update(body)
+                            from utils.config_loader import normalize_strategy_config
+                            normalize_strategy_config(state["config"]["strategy"])
+                            state["config"]["mode"] = (
+                                state["config"]["strategy"]
+                                .get("trading_mode", {})
+                                .get("mode", "paper")
+                                .upper()
+                            )
+                        elif name == "system":
+                            _apply_system_to_ssot(state, body)
+                except Exception:
+                    pass
+
+            # 2. Disk write
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(body, indent=2), encoding="utf-8")
+            return {"ok": True, "file": path.name}
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.patch("/config/live/{name}")
+    def patch_config_live(name: str, body: dict):
+        """Update a single dot-path key → SSOT first, then JSON file.
+        Body: {"key_path": "exit_conditions.stop_loss.percentage", "value": -8.0}
+        """
+        path = _CFG_MAP.get(name)
+        if path is None:
+            raise HTTPException(404, f"Unknown config: {name}")
+
+        key_path = body.get("key_path", "")
+        value    = body.get("value")
+        if not key_path:
+            raise HTTPException(400, "key_path required")
+
+        state = _state_ref
+
+        # 1. Disk update (read -> patch -> normalize -> write)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            _set_nested(data, key_path, value)
+
+            if name == "strategy":
+                from utils.config_loader import normalize_strategy_config
+                normalize_strategy_config(data)
+
+            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except Exception as e:
+            raise HTTPException(500, f"Disk write failed: {e}")
+
+        # 2. SSOT update from normalized file data
+        if name == "strategy" and state.get("config"):
+            try:
+                with state["locks"]["config"]:
+                    state["config"]["strategy"] = data
+                    state["config"]["paper_trading"] = data.get("paper_trading", {})
+                    state["config"]["mode"] = (
+                        data.get("trading_mode", {}).get("mode", "paper").upper()
+                    )
+            except Exception:
+                pass
+
+        # 3. System: reload full SSOT from patched JSON (fixes categorical->flat mismatch)
+        if name == "system" and state.get("config"):
+            try:
+                from utils.config_loader import apply_system_config_to_ssot
+                with state["locks"]["config"]:
+                    apply_system_config_to_ssot(state, data)
+            except Exception:
+                pass
+
+        return {"ok": True, "key_path": key_path}
+
+    # ── Credential testing ────────────────────────────────────────────────
+
+    @app.post("/test/credentials")
+    def test_credentials(body: dict):
+        """
+        Test Upstox API key by hitting the profile endpoint.
+        Body: {api_key: str}   — only api_key is used for this check.
+        Returns: {ok: true, profile_name} or {ok: false, error}
+        Does NOT save credentials.
+        """
+        import requests as _req
+
+        api_key = (body.get("api_key") or "").strip()
+        if not api_key:
+            return {"ok": False, "error": "api_key is required"}
+
+        try:
+            resp = _req.get(
+                "https://api.upstox.com/v2/user/profile",
+                headers={"Authorization": f"Bearer {api_key}",
+                         "Accept":        "application/json",
+                         "Content-Type":  "application/json"},
+                timeout=5,
+            )
+            if resp.status_code == 200:
+                udata = resp.json().get("data", {})
+                name  = (udata.get("name") or udata.get("user_name") or "Verified")
+                return {"ok": True, "profile_name": name}
+            return {"ok": False, "error": f"HTTP {resp.status_code}"}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # ── Connectivity tests ────────────────────────────────────────────────
+
+    @app.get("/test/connectivity")
+    def test_connectivity():
+        """Test Upstox API and backend state in one call."""
+        results = {"backend": False, "upstox": False}
+
+        # Backend state
+        try:
+            results["backend"] = bool(
+                _state_ref.get("config") and _state_ref.get("system"))
+        except Exception:
+            pass
+
+        # Upstox API — test with profile endpoint
+        try:
+            headers = _state_ref.get("config", {}).get("headers")
+            if headers:
+                import requests as _req
+                auth_header = headers.get("Authorization", "")
+                resp = _req.get(
+                    "https://api.upstox.com/v2/user/profile",
+                    headers={"Authorization": auth_header, "Accept": "application/json",
+                            "Content-Type": "application/json"},
+                    timeout=5,
+                )
+                if resp.status_code == 200:
+                    results["upstox"] = True
+                    profile = resp.json()
+                    results["profile_name"] = profile.get("data", {}).get("user_name", "")
+        except Exception:
+            pass
+
+        return results
+
+    # ── Control ───────────────────────────────────────────────────────────
+
+    @app.post("/control/start")
+    def control_start():
+        system = _state_ref.get("system", {})
+        system["manual_pause"] = False
+
+        try:
+            from utils.utilities import is_market_active
+            active_now = bool(is_market_active(_state_ref))
+        except Exception:
+            active_now = False
+
+        system["trading_active"] = active_now
+        if active_now:
+            msg = "Trading resumed"
+        else:
+            msg = "Manual pause cleared. Trading resumes automatically at market open."
+        return {"ok": True, "message": msg}
+
+    @app.post("/control/stop")
+    def control_stop():
+        system = _state_ref.get("system", {})
+        system["manual_pause"] = True
+        system["trading_active"] = False
+        return {"ok": True, "message": "Trading paused"}
+
+    @app.post("/control/shutdown")
+    def control_shutdown():
+        system = _state_ref.get("system", {})
+        system["is_running"]                = False
+        system["explicit_shutdown_requested"] = True
+        return {"ok": True, "message": "Shutdown initiated"}
+
+    @app.post("/control/restart")
+    def control_restart():
+        try:
+            from trading_automation_service import run_loop_state
+            run_loop_state["restart_requested"] = True
+        except ImportError:
+            pass
+        _state_ref.get("system", {})["is_running"] = False
+        return {"ok": True, "message": "Restart initiated"}
+
+    @app.post("/control/start_day")
+    def control_start_day():
+        """Manually trigger Phase 1 pre-market checks (for testing or late start)."""
+        phase = _state_ref.get("system", {}).get("scheduler_phase", "N/A")
+        if phase == "PHASE_2":
+            raise HTTPException(400, "Trading session already running")
+        if phase in ("PHASE_1",):
+            raise HTTPException(400, "Phase 1 already in progress")
+        _state_ref.get("system", {})["scheduler_phase"] = "PHASE_1"
+        return {"ok": True, "message": "Phase 1 triggered manually"}
+
+    @app.post("/control/validate_creds")
+    def control_validate_creds():
+        """Test Upstox auth with current credentials. On success, transition SETUP→IDLE."""
+        # Reload credentials from disk (user may have just saved via /config/file/credentials)
+        try:
+            from utils.config_loader import load_configs
+            load_configs(_state_ref)
+        except Exception as e:
+            return {"ok": False, "message": f"Failed to reload configs: {e}"}
+
+        # Attempt Upstox authentication
+        try:
+            from utils.upstox_auth import authenticate_upstox
+            ok = authenticate_upstox(_state_ref)
+        except Exception as e:
+            return {"ok": False, "message": f"Auth error: {e}"}
+
+        if not ok:
+            return {"ok": False, "message": "Authentication failed — check API key, secret, TOTP, and PIN"}
+
+        # Also fetch broker profile on success
+        try:
+            from utils.premarket_checks import _fetch_broker_profile
+            _fetch_broker_profile(_state_ref)
+        except Exception:
+            pass
+
+        # If scheduler is in SETUP, transition to IDLE (creds are now valid)
+        phase = _state_ref.get("system", {}).get("scheduler_phase", "")
+        if phase == "SETUP":
+            _state_ref["system"]["scheduler_phase"] = "IDLE"
+
+        profile = _state_ref.get("system", {}).get("broker_profile", {})
+        name = profile.get("user_name", "")
+        return {
+            "ok": True,
+            "message": f"Upstox connected — {name}" if name else "Upstox connected",
+            "broker_name": name,
+        }
+
+    @app.post("/control/retry_phase1")
+    def control_retry_phase1():
+        """Retry Phase 1 after a failure. Only works from PHASE_1_FAIL state."""
+        phase = _state_ref.get("system", {}).get("scheduler_phase", "N/A")
+        if phase != "PHASE_1_FAIL":
+            raise HTTPException(400, f"Can only retry from PHASE_1_FAIL, current: {phase}")
+        _state_ref["system"]["scheduler_phase"] = "PHASE_1"
+        return {"ok": True, "message": "Retrying Phase 1"}
+
+    @app.post("/control/auto_continue")
+    def control_auto_continue(body: dict):
+        """Toggle auto_continue_daily. Body: {"enabled": true/false}"""
+        enabled = body.get("enabled", True)
+        try:
+            with _state_ref["locks"]["config"]:
+                _state_ref["config"].setdefault("daily_scheduler", {})["auto_continue_daily"] = enabled
+        except (KeyError, TypeError):
+            pass
+        return {"ok": True, "auto_continue_daily": enabled}
+
+    @app.get("/scheduler/status")
+    def scheduler_status():
+        """Detailed scheduler status."""
+        system = _state_ref.get("system", {})
+        ds_cfg = _state_ref.get("config", {}).get("daily_scheduler", {})
+        return {
+            "enabled":              ds_cfg.get("enabled", False),
+            "phase":                system.get("scheduler_phase", "N/A"),
+            "auto_continue_daily":  ds_cfg.get("auto_continue_daily", False),
+            "use_manual_timings":   ds_cfg.get("use_manual_timings", False),
+            "premarket_check_time": ds_cfg.get("premarket_check_time", "08:00:00"),
+            "preflight_result":     _summarize_preflight(system.get("preflight_result")),
+        }
+
+    @app.post("/control/exit_position/{position_id}")
+    def control_exit_position(position_id: str):
+        """Set exit trigger on a single position by ID. The monitor loop executes the exit."""
+        try:
+            with _state_ref["locks"]["positions"]:
+                all_pos = _state_ref["positions"]["positions"]
+                for p in all_pos:
+                    if p.get("position_details", {}).get("id") == position_id:
+                        status = p.get("position_details", {}).get("status", "")
+                        if status == "ACTIVE":
+                            trigger = p.get("exit_details", {}).get("trigger")
+                            if trigger:
+                                return {"ok": True, "message": f"Exit already in progress ({trigger})"}
+                            p["exit_details"]["trigger"] = "MANUAL"
+                            p["exit_details"]["manual_source"] = "gui_single"
+                            p["exit_details"]["manual_already_closed"] = False
+                            return {"ok": True, "message": f"Manual exit set for {position_id}"}
+                        if status == "CLOSED":
+                            return {"ok": True, "message": "Position already closed"}
+                        return {"ok": False, "message": f"Position status: {status}"}
+            return {"ok": False, "message": f"Position not found: {position_id}"}
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.post("/control/exit_positions")
+    def control_exit_positions():
+        try:
+            marked = 0
+            with _state_ref["locks"]["positions"]:
+                all_pos = _state_ref["positions"]["positions"]
+                for p in all_pos:
+                    if p.get("position_details", {}).get("status") == "ACTIVE":
+                        p["exit_details"]["trigger"] = "MANUAL"
+                        p["exit_details"]["manual_source"] = "gui_bulk"
+                        p["exit_details"]["manual_already_closed"] = False
+                        marked += 1
+            return {"ok": True, "message": f"Manual exit set for {marked} active position(s)"}
+        except Exception as e:
+            return {"ok": False, "message": str(e)}
+
+    # ── Artifacts ─────────────────────────────────────────────────────────
+
+    @app.get("/artifacts/list")
+    def list_artifacts():
+        try:
+            analysis_dir = Path(_state_ref.get("config", {}).get("paths", {}).get("analysis", ""))
+            artifacts_dir = analysis_dir / "artifacts"
+            if not artifacts_dir.exists():
+                return []
+
+            files = sorted(
+                [p for p in artifacts_dir.iterdir() if p.is_file()],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            out = []
+            for fp in files[:100]:
+                st = fp.stat()
+                out.append({
+                    "name": fp.name,
+                    "size": st.st_size,
+                    "mtime": st.st_mtime,
+                    "updated_at": datetime.fromtimestamp(st.st_mtime, tz=_IST).isoformat(),
+                })
+            return out
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.post("/artifacts/generate")
+    def generate_artifacts():
+        try:
+            from utils.artifacts import prepare_session_artifacts
+            result = prepare_session_artifacts(_state_ref, reason="manual")
+            return {"ok": True, "result": result}
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    @app.get("/artifacts/download")
+    def download_artifact(filename: str):
+        try:
+            if not filename or "/" in filename or "\\" in filename:
+                raise HTTPException(400, "Invalid filename")
+
+            analysis_dir = Path(_state_ref.get("config", {}).get("paths", {}).get("analysis", ""))
+            artifacts_dir = analysis_dir / "artifacts"
+            file_path = artifacts_dir / filename
+
+            if not file_path.exists() or not file_path.is_file():
+                raise HTTPException(404, f"Artifact not found: {filename}")
+
+            return FileResponse(
+                path=str(file_path),
+                filename=file_path.name,
+                media_type="application/octet-stream",
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    # ── Kill Switch ─────────────────────────────────────────────────────
+
+    @app.post("/control/kill_switch")
+    def control_kill_switch():
+        """Emergency kill: pause trading, exit all active positions, prevent re-entry."""
+        system = _state_ref.get("system", {})
+        system["manual_pause"] = True
+        system["trading_active"] = False
+        system["kill_switch_active"] = True
+
+        # Exit all active positions
+        marked = 0
+        try:
+            with _state_ref["locks"]["positions"]:
+                for p in _state_ref["positions"]["positions"]:
+                    if p.get("position_details", {}).get("status") == "ACTIVE":
+                        p["exit_details"]["trigger"] = "KILL_SWITCH"
+                        p["exit_details"]["manual_source"] = "gui_kill_switch"
+                        p["exit_details"]["manual_already_closed"] = False
+                        marked += 1
+        except (KeyError, TypeError):
+            pass
+
+        return {"ok": True, "message": f"Kill switch activated. Exiting {marked} position(s)."}
+
+    # ── Snapshots ────────────────────────────────────────────────────────
+
+    @app.get("/snapshots/{name}")
+    def get_snapshot(name: str):
+        """Read a snapshot CSV and return as leaderboard JSON.
+
+        Returns {top_gainers: [...], top_losers: [...]} split by change_pct.
+        Frontend AnalyticsPage expects this structure for all snapshot tabs.
+        """
+        import csv as _csv
+
+        name_map = {
+            "pre_market":            "pre_market_09_08.csv",
+            "pre_market_leaderboard": "pre_market_09_08.csv",
+            "post_settlement":       "pre_market_settlement_09_10.csv",
+            "market_open":           "market_open_09_15.csv",
+            "eod":                   "eod_15_30.csv",
+            "live_leaderboard":      "live_leaderboard.csv",
+        }
+        filename = name_map.get(name)
+        if not filename:
+            raise HTTPException(404, f"Unknown snapshot: {name}")
+
+        snapshots_dir = Path(
+            _state_ref.get("config", {}).get("paths", {}).get("snapshots", "data/snapshots")
+        )
+        filepath = snapshots_dir / filename
+        if not filepath.exists():
+            return {"top_gainers": [], "top_losers": [], "file": filename, "exists": False}
+
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                reader = _csv.DictReader(f)
+                rows = list(reader)
+            # Convert numeric fields
+            for row in rows:
+                for key in ("ltp", "prev_close", "open", "high", "low", "change_pct", "volume"):
+                    if key in row:
+                        try:
+                            row[key] = float(row[key])
+                        except (ValueError, TypeError):
+                            pass
+            # Sort all stocks for gainers (desc) and losers (asc) views
+            # Both lists contain ALL stocks, just sorted differently
+            top_gainers = sorted(rows, key=lambda r: r.get("change_pct", 0), reverse=True)
+            top_losers  = sorted(rows, key=lambda r: r.get("change_pct", 0))
+            return {
+                "top_gainers": top_gainers,
+                "top_losers":  top_losers,
+                "file": filename,
+                "exists": True,
+            }
+        except Exception as e:
+            raise HTTPException(500, str(e))
+
+    # ── Analytics ────────────────────────────────────────────────────────
+
+    @app.get("/analytics/overtakes")
+    def get_overtakes():
+        """Return today's overtake events from disk (signals CSV)."""
+        overtakes = _load_overtakes_from_disk(_state_ref)
+        return {"overtakes": overtakes}
+
+    # ── Reports ──────────────────────────────────────────────────────────
+
+    @app.get("/reports/dates")
+    def report_dates():
+        """List available report dates (subdirs in data/)."""
+        data_dir = ROOT / "data"
+        if not data_dir.exists():
+            return {"dates": []}
+        dates = sorted(
+            [d.name for d in data_dir.iterdir()
+             if d.is_dir() and len(d.name) == 10 and d.name[4] == "-"],
+            reverse=True,
+        )
+        return {"dates": dates}
+
+    def _strategy_dirs(date: str):
+        """Yield all strategy dirs for a date: data/{date}/strategies/*/"""
+        strats = ROOT / "data" / date / "strategies"
+        if strats.exists():
+            for d in sorted(strats.iterdir()):
+                if d.is_dir():
+                    yield d
+
+    @app.get("/reports/{date}/positions")
+    def report_positions(date: str):
+        """Return closed position snapshots for a given date (flattened for frontend)."""
+        positions = []
+        for strat_dir in _strategy_dirs(date):
+            positions_dir = strat_dir / "orders" / "positions"
+            if not positions_dir.exists():
+                continue
+            for fp in sorted(positions_dir.glob("*.json")):
+                try:
+                    raw = json.loads(fp.read_text(encoding="utf-8"))
+                    pos = raw.get("position_data", raw)
+                    inst = pos.get("instrument_details", {})
+                    ent  = pos.get("entry_details", {})
+                    ext  = pos.get("exit_details", {})
+                    stat = pos.get("position_stats", {})
+                    pd   = pos.get("position_details", {})
+                    positions.append({
+                        "position_id":  pd.get("id", ""),
+                        "symbol":       inst.get("symbol", ""),
+                        "option_type":  inst.get("option_type", ""),
+                        "strike":       inst.get("strike", 0),
+                        "entry_price":  ent.get("filled_price", 0),
+                        "exit_price":   ext.get("filled_price", 0),
+                        "pnl":          stat.get("final_pnl", 0),
+                        "pnl_pct":      stat.get("final_pnl_pct", 0),
+                        "trigger":      ext.get("trigger", ""),
+                        "hold_time":    f"{stat.get('holding_time_seconds', 0):.0f}s",
+                        "mode":         pd.get("mode", ""),
+                        "outcome":      pd.get("outcome", ""),
+                        "direction":    pd.get("direction", ""),
+                        "category":     pd.get("category", ""),
+                        "quantity":     inst.get("quantity", 0),
+                        "entry_time":   ent.get("fill_time_ist", ""),
+                        "exit_time":    ext.get("fill_time_ist", ""),
+                    })
+                except Exception:
+                    continue
+        return {"positions": positions}
+
+    @app.get("/reports/{date}/trades")
+    def report_trades(date: str):
+        """Return closed trades for a given date (from positions_summary.csv)."""
+        import csv as _csv
+        trades = []
+        for strat_dir in _strategy_dirs(date):
+            csv_path = strat_dir / "orders" / "positions_summary.csv"
+            if not csv_path.exists():
+                continue
+            try:
+                with open(csv_path, "r", encoding="utf-8") as f:
+                    for row in _csv.DictReader(f):
+                        opt = row.get("option_type", "")
+                        trades.append({
+                            "symbol":      row.get("symbol", ""),
+                            "category":    row.get("category", ""),
+                            "option_type": opt,
+                            "strike":      row.get("strike", ""),
+                            "direction":   row.get("direction", ""),
+                            "entry_price": float(row["entry_filled_price"]) if row.get("entry_filled_price") else 0,
+                            "exit_price":  float(row["exit_filled_price"])  if row.get("exit_filled_price")  else 0,
+                            "entry_time":  row.get("entry_fill_time_ist", ""),
+                            "exit_time":   row.get("exit_fill_time_ist",  ""),
+                            "quantity":    int(row["quantity"]) if row.get("quantity") else 0,
+                            "pnl":         float(row["pnl"]) if row.get("pnl") else 0,
+                            "pnl_pct":     float(row["pnl_pct"]) if row.get("pnl_pct") else 0,
+                            "trigger":     row.get("exit_trigger", ""),
+                            "outcome":     row.get("outcome", ""),
+                            "hold_time":   f"{float(row.get('holding_seconds', 0)):.0f}s",
+                        })
+            except Exception:
+                continue
+        return {"trades": trades}
+
+    @app.get("/reports/{date}/signals")
+    def report_signals(date: str):
+        """Return signal log for a given date, mapped to frontend column names."""
+        import csv as _csv
+        signals = []
+        for strat_dir in _strategy_dirs(date):
+            csv_path = strat_dir / "snapshots" / "signals_summary.csv"
+            if not csv_path.exists():
+                continue
+            try:
+                with open(csv_path, "r", encoding="utf-8") as f:
+                    for row in _csv.DictReader(f):
+                        reject = row.get("reject_reason", "").strip()
+                        opt = row.get("option_type", "")
+                        signals.append({
+                            "time":           row.get("timestamp_ist", ""),
+                            "symbol":         row.get("symbol", ""),
+                            "category":       row.get("category", ""),
+                            "direction":      "BULLISH" if opt == "CE" else "BEARISH" if opt == "PE" else "-",
+                            "filters_result": reject if reject else "PASSED",
+                            "status":         "REJECTED" if reject else "ACCEPTED",
+                        })
+            except Exception:
+                continue
+        return {"signals": signals}
+
+    @app.get("/reports/{date}/overview")
+    def report_overview(date: str):
+        """Return summary stats for a given date."""
+        import csv as _csv
+        trades = []
+        signals_accepted = 0
+        signals_rejected = 0
+
+        # Collect trades from positions_summary.csv
+        for strat_dir in _strategy_dirs(date):
+            csv_path = strat_dir / "orders" / "positions_summary.csv"
+            if csv_path.exists():
+                try:
+                    with open(csv_path, "r", encoding="utf-8") as f:
+                        for row in _csv.DictReader(f):
+                            pnl = float(row["pnl"]) if row.get("pnl") else 0
+                            entry_price = float(row["entry_filled_price"]) if row.get("entry_filled_price") else 0
+                            exit_price  = float(row["exit_filled_price"]) if row.get("exit_filled_price") else 0
+                            quantity    = int(row["quantity"]) if row.get("quantity") else 0
+                            trades.append({
+                                "symbol":      row.get("symbol", ""),
+                                "pnl":         pnl,
+                                "pnl_pct":     float(row["pnl_pct"]) if row.get("pnl_pct") else 0,
+                                "outcome":     row.get("outcome", ""),
+                                "hold_secs":   float(row.get("holding_seconds", 0)),
+                                "category":    row.get("category", ""),
+                                "option_type": row.get("option_type", ""),
+                                "buy_amount":  round(entry_price * quantity, 2),
+                                "sell_amount": round(exit_price * quantity, 2),
+                            })
+                except Exception:
+                    pass
+
+            # Count signals
+            sig_path = strat_dir / "snapshots" / "signals_summary.csv"
+            if sig_path.exists():
+                try:
+                    with open(sig_path, "r", encoding="utf-8") as f:
+                        for row in _csv.DictReader(f):
+                            if row.get("reject_reason", "").strip():
+                                signals_rejected += 1
+                            else:
+                                signals_accepted += 1
+                except Exception:
+                    pass
+
+        total_trades = len(trades)
+        wins   = [t for t in trades if t["outcome"] == "WIN"]
+        losses = [t for t in trades if t["outcome"] == "LOSS"]
+        total_pnl = sum(t["pnl"] for t in trades)
+        win_rate  = round(len(wins) / total_trades * 100, 1) if total_trades > 0 else 0
+
+        best_trade  = max(trades, key=lambda t: t["pnl"]) if trades else None
+        worst_trade = min(trades, key=lambda t: t["pnl"]) if trades else None
+        avg_hold    = round(sum(t["hold_secs"] for t in trades) / total_trades, 1) if total_trades else 0
+
+        total_buy_amount  = round(sum(t.get("buy_amount", 0) for t in trades), 2)
+        total_sell_amount = round(sum(t.get("sell_amount", 0) for t in trades), 2)
+
+        return {
+            "date":              date,
+            "total_trades":      total_trades,
+            "wins":              len(wins),
+            "losses":            len(losses),
+            "total_pnl":         round(total_pnl, 2),
+            "win_rate":          win_rate,
+            "avg_win":           round(sum(t["pnl"] for t in wins) / len(wins), 2) if wins else 0,
+            "avg_loss":          round(sum(t["pnl"] for t in losses) / len(losses), 2) if losses else 0,
+            "best_trade":        {"symbol": best_trade["symbol"], "pnl": best_trade["pnl"]} if best_trade else None,
+            "worst_trade":       {"symbol": worst_trade["symbol"], "pnl": worst_trade["pnl"]} if worst_trade else None,
+            "avg_hold_seconds":  avg_hold,
+            "signals_accepted":  signals_accepted,
+            "signals_rejected":  signals_rejected,
+            "signals_total":     signals_accepted + signals_rejected,
+            "total_buy_amount":  total_buy_amount,
+            "total_sell_amount": total_sell_amount,
+        }
+
+    @app.get("/reports/{date}/download")
+    def report_download(date: str):
+        """Download all report data for a date as a ZIP or Excel file."""
+        import io
+        import zipfile
+
+        data_dir = ROOT / "data" / date
+        if not data_dir.exists():
+            raise HTTPException(404, f"No data for {date}")
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for fp in sorted(data_dir.rglob("*")):
+                if fp.is_file() and fp.suffix in (".csv", ".json", ".log"):
+                    zf.write(fp, fp.relative_to(data_dir))
+
+        buf.seek(0)
+        from fastapi.responses import StreamingResponse
+        return StreamingResponse(
+            buf,
+            media_type="application/zip",
+            headers={"Content-Disposition": f"attachment; filename=report_{date}.zip"},
+        )
+
+    # ── Logs ──────────────────────────────────────────────────────────────
+
+    @app.get("/logs/files")
+    def list_log_files():
+        data_dir = ROOT / "data"
+        if not data_dir.exists():
+            return []
+        today = datetime.now().strftime("%Y-%m-%d")
+        today_dir = data_dir / today
+        # Only list today's log files; fall back to all if today dir missing
+        search_root = today_dir if today_dir.exists() else data_dir
+        files = sorted(search_root.rglob("*.log"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+        result = []
+        for fp in files[:20]:
+            try:
+                size = fp.stat().st_size
+                result.append({
+                    "path":     str(fp.relative_to(ROOT)),
+                    "name":     fp.name,
+                    "folder":   fp.parent.name,
+                    "size":     size,
+                    "size_str": (f"{size / 1024:.1f} KB" if size < 1_048_576
+                                 else f"{size / 1_048_576:.1f} MB"),
+                    "mtime":    fp.stat().st_mtime,
+                })
+            except Exception:
+                continue
+        return result
+
+    @app.get("/logs/content")
+    def get_log_content(filepath: str, level: str = "ALL",
+                        search: str = "", tags: str = ""):
+        full = ROOT / filepath
+        try:
+            lines = full.read_text(encoding="utf-8", errors="replace").splitlines(True)
+        except Exception as e:
+            raise HTTPException(404, str(e))
+
+        tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
+        out = []
+        for line in lines:
+            if level != "ALL" and level not in line:
+                continue
+            if search and search.lower() not in line.lower():
+                continue
+            if tag_list and not any(t.lower() in line.lower() for t in tag_list):
+                continue
+            out.append(line)
+        return out
+
+    return app
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _set_nested(d: dict, key_path: str, value) -> None:
+    keys = key_path.split(".")
+    for k in keys[:-1]:
+        if not isinstance(d.get(k), dict):
+            d[k] = {}
+        d = d[k]
+    d[keys[-1]] = value
+
+
+def _summarize_preflight(result):
+    """Compact summary of preflight result for API responses."""
+    if not result:
+        return None
+    return {
+        "passed": result.get("passed", False),
+        "checks": [
+            {"name": name, "ok": ok, "detail": detail}
+            for name, ok, detail in result.get("results", [])
+        ],
+    }
+
+
+def _apply_system_to_ssot(state: dict, sys_cfg: dict) -> None:
+    """Mirror relevant system_configs sections into the flat SSOT."""
+    try:
+        with state["locks"]["config"]:
+            cfg = state["config"]
+            for key in ("api_server", "gui_auth"):
+                if key in sys_cfg:
+                    cfg[key] = sys_cfg[key]
+            mkt = sys_cfg.get("market", {})
+            if mkt:
+                cfg["ignore_market_hours"] = mkt.get(
+                    "ignore_market_hours", cfg.get("ignore_market_hours", False))
+                if "timing" in mkt:
+                    cfg.setdefault("timing", {}).update(mkt["timing"])
+    except Exception:
+        pass
