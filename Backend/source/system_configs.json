@@ -15,7 +15,7 @@
   "auth": {
     "token_reset_time": "03:30",
     "token_expiry_buffer_min": 5,
-    "headless": false,
+    "headless": true,
     "login_timeout_sec": 60,
     "playwright_args": [
       "--disable-web-security",
