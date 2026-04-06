@@ -38,6 +38,7 @@ from strategy.strategy_utils     import (
     calculate_paper_charges,
     epoch_to_ist,
 )
+from utils.initialize_state      import create_positions_stats_template
 
 _log = _logger.bind(module="POSITION_WORKER")
 
@@ -142,7 +143,8 @@ def place_entry_order(state: dict, signal: dict, worker_id: int) -> Optional[dic
         position["position_details"]["status"] = "FAILED"
         _add_to_positions(state, position)
         with state["locks"]["positions"]:
-            state["positions"]["stats"]["total_entries_rejected"] += 1
+            stats = _ensure_positions_stats_schema(state)
+            stats["total_entries_rejected"] += 1
         return None
 
     position["entry_details"]["order_id"]     = order_result["order_id"]
@@ -211,7 +213,8 @@ def confirm_entry(
                 position["entry_details"]["rejection_reason"] = data.get("status_message", "BROKER_REJECT")
                 _add_to_positions(state, position)
                 with state["locks"]["positions"]:
-                    state["positions"]["stats"]["total_entries_rejected"] += 1
+                    stats = _ensure_positions_stats_schema(state)
+                    stats["total_entries_rejected"] += 1
                 return False
 
         position["entry_details"]["confirmation_attempts"] += 1
@@ -223,7 +226,8 @@ def confirm_entry(
     position["entry_details"]["confirmation_timeout"] = True
     _add_to_positions(state, position)
     with state["locks"]["positions"]:
-        state["positions"]["stats"]["total_entries_rejected"] += 1
+        stats = _ensure_positions_stats_schema(state)
+        stats["total_entries_rejected"] += 1
     return False
 
 
@@ -253,6 +257,10 @@ def place_exit_order(state: dict, position: dict, worker_id: int) -> bool:
     exd = position["exit_details"]
     if exd.get("status") == "FILLED" and exd.get("fill_time_epoch", 0.0) > 0:
         return True
+
+    with state["locks"]["positions"]:
+        stats = _ensure_positions_stats_schema(state)
+        stats["total_exits_attempted"] += 1
 
     # Snapshot live bid price for exit
     instr = position["instrument_details"]
@@ -384,7 +392,8 @@ def confirm_exit(
     position["exit_details"]["status"]              = "TIMEOUT"
     position["exit_details"]["confirmation_timeout"] = True
     with state["locks"]["positions"]:
-        state["positions"]["stats"]["total_exits_failed"] += 1
+        stats = _ensure_positions_stats_schema(state)
+        stats["total_exits_failed"] += 1
     return False
 
 
@@ -449,7 +458,8 @@ def _place_live_exit(
     if not order_result["success"]:
         _log.error(f"EXIT FAILED {instr['symbol']}: {order_result['error']}")
         with state["locks"]["positions"]:
-            state["positions"]["stats"]["total_exits_failed"] += 1
+            stats = _ensure_positions_stats_schema(state)
+            stats["total_exits_failed"] += 1
         return False
 
     position["exit_details"]["order_id"] = order_result["order_id"]
@@ -637,11 +647,23 @@ def _finalize_paper_charges(position: dict) -> None:
 def _add_to_positions(state: dict, position: dict) -> None:
     # Appends position to unified list and updates entry attempt counter.
     with state["locks"]["positions"]:
+        stats = _ensure_positions_stats_schema(state)
         state["positions"]["positions"].append(position)
         state["positions"]["version"] = state["positions"].get("version", 0) + 1
-        state["positions"]["stats"]["total_entries_attempted"] += 1
+        stats["total_entries_attempted"] += 1
         if position["position_details"]["status"] == "ACTIVE":
-            state["positions"]["stats"]["total_entries_confirmed"] += 1
+            stats["total_entries_confirmed"] += 1
+
+
+def _ensure_positions_stats_schema(state: dict) -> dict:
+    # Backfills missing counters if older reset/restore paths supplied a partial stats dict.
+    stats = state["positions"].get("stats", {})
+    if not isinstance(stats, dict):
+        stats = {}
+    merged = create_positions_stats_template()
+    merged.update(stats)
+    state["positions"]["stats"] = merged
+    return merged
 
 
 # ---------------------------------------------------------------------------
@@ -736,7 +758,8 @@ def _replace_live_exit_order(
     if not order_result["success"]:
         _log.error(f"EXIT RETRY FAILED {instr['symbol']}: {order_result['error']}")
         with state["locks"]["positions"]:
-            state["positions"]["stats"]["total_exits_failed"] += 1
+            stats = _ensure_positions_stats_schema(state)
+            stats["total_exits_failed"] += 1
         return False
 
     exd["order_id"] = order_result["order_id"]

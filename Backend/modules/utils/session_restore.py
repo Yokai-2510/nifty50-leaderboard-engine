@@ -26,6 +26,7 @@ Notes:
 """
 
 import json
+import queue
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -35,6 +36,7 @@ from typing import Dict, Any
 _IST = ZoneInfo("Asia/Kolkata")
 
 from loguru import logger
+from utils.initialize_state import create_positions_stats_template
 
 
 def restore_session(state: Dict[str, Any]) -> None:
@@ -69,10 +71,13 @@ def restore_session(state: Dict[str, Any]) -> None:
 
         with state["locks"]["positions"]:
             state["positions"]["positions"] = positions
+            state["positions"]["resume_queue"] = queue.Queue()
             if pnl:
                 state["positions"]["pnl"].update(pnl)
-            if stats:
-                state["positions"]["stats"].update(stats)
+            merged_stats = create_positions_stats_template()
+            if isinstance(stats, dict):
+                merged_stats.update(stats)
+            state["positions"]["stats"] = merged_stats
 
         with state["locks"]["signals"]:
             if sig_stats:
@@ -94,6 +99,9 @@ def restore_session(state: Dict[str, Any]) -> None:
         mode = state["config"].get("strategy", {}).get("trading_mode", {}).get("mode", "paper")
         if mode == "live" and active_count > 0:
             _reconcile_with_broker(state, log)
+        if active_count > 0:
+            _queue_active_positions_for_resume(state)
+            log.info(f"Queued {active_count} ACTIVE position(s) for monitoring resume")
 
     except Exception as e:
         log.warning(f"Could not restore session state: {e} — starting fresh")
@@ -140,18 +148,29 @@ def _rebuild_portfolio_stats(state: Dict[str, Any]) -> None:
     with state["locks"]["positions"]:
         all_pos = state["positions"]["positions"]
 
+        active = [p for p in all_pos if p.get("position_details", {}).get("status") == "ACTIVE"]
         closed = [p for p in all_pos if p.get("position_details", {}).get("status") == "CLOSED"]
 
         realized = sum(p.get("position_stats", {}).get("final_pnl", 0.0) for p in closed)
+        unrealized = sum(p.get("position_stats", {}).get("pnl", 0.0) for p in active)
         state["positions"]["pnl"]["realized"] = round(realized, 2)
-        state["positions"]["pnl"]["total"]    = round(realized, 2)  # unrealized starts at 0
+        state["positions"]["pnl"]["unrealized"] = round(unrealized, 2)
+        state["positions"]["pnl"]["total"]    = round(realized + unrealized, 2)
 
         wins   = [p for p in closed if p.get("position_details", {}).get("outcome") == "WIN"]
         losses = [p for p in closed if p.get("position_details", {}).get("outcome") == "LOSS"]
 
         total_closed = len(closed)
         stats = state["positions"]["stats"]
+        stats["avg_holding_time_seconds"] = round(
+            sum(p.get("position_stats", {}).get("holding_time_seconds", 0.0) for p in closed) / total_closed,
+            2,
+        ) if total_closed > 0 else 0.0
         stats["win_rate"] = round((len(wins) / total_closed * 100) if total_closed > 0 else 0.0, 2)
+        stats["avg_win_pct"] = 0.0
+        stats["avg_loss_pct"] = 0.0
+        stats["largest_win"] = 0.0
+        stats["largest_loss"] = 0.0
 
         if wins:
             stats["avg_win_pct"] = round(
@@ -164,6 +183,19 @@ def _rebuild_portfolio_stats(state: Dict[str, Any]) -> None:
                 sum(p.get("position_stats", {}).get("final_pnl_pct", 0.0) for p in losses) / len(losses), 2
             )
             stats["largest_loss"] = round(min(p.get("position_stats", {}).get("final_pnl", 0.0) for p in losses), 2)
+
+
+def _queue_active_positions_for_resume(state: Dict[str, Any]) -> None:
+    # ACTIVE positions are reattached to workers through a runtime-only queue.
+    with state["locks"]["positions"]:
+        resume_queue = queue.Queue()
+        active = [
+            p for p in state["positions"]["positions"]
+            if p.get("position_details", {}).get("status") == "ACTIVE"
+        ]
+        for position in active:
+            resume_queue.put(position)
+        state["positions"]["resume_queue"] = resume_queue
 
 
 def _reconcile_with_broker(state: Dict[str, Any], log) -> None:

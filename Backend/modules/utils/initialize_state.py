@@ -9,6 +9,7 @@ Functions:
   initialize_state          — creates full SSOT dict (config, system, market_data,
                               strategy, signals, positions, snapshot_flags,
                               snapshot_queues, locks).
+  create_positions_stats_template — returns a fresh default positions.stats dict.
   create_position_template  — returns blank position dict with categorical schema.
   start_session             — sets is_running=True and records session start time.
 
@@ -39,6 +40,26 @@ from zoneinfo import ZoneInfo
 from typing import Dict, Any
 
 _IST = ZoneInfo("Asia/Kolkata")
+
+
+def create_positions_stats_template() -> Dict[str, Any]:
+    # Returns a fresh positions.stats schema used everywhere in runtime resets / restores.
+    return {
+        "total_entries_attempted":  0,
+        "total_entries_confirmed":  0,
+        "total_entries_rejected":   0,
+        "total_exits_attempted":    0,
+        "total_exits_confirmed":    0,
+        "total_exits_failed":       0,
+        "avg_holding_time_seconds": 0.0,
+        "win_rate":                 0.0,
+        "avg_win_pct":              0.0,
+        "avg_loss_pct":             0.0,
+        "largest_win":              0.0,
+        "largest_loss":             0.0,
+        "consecutive_wins":         0,
+        "consecutive_losses":       0,
+    }
 
 
 def initialize_state() -> Dict[str, Any]:
@@ -196,6 +217,10 @@ def initialize_state() -> Dict[str, Any]:
             # Filter by position_details.status: "ACTIVE" | "CLOSED" | "FAILED"
             "positions": [],
 
+            # Runtime-only queue used on same-day restore so ACTIVE positions are
+            # immediately reattached to a monitoring worker before new signals.
+            "resume_queue": queue.Queue(),
+
             # Monotonic counter — incremented on every position mutation (add, status change, PnL update).
             # Frontend compares this to skip unnecessary full-list fetches.
             "version": 0,
@@ -206,22 +231,7 @@ def initialize_state() -> Dict[str, Any]:
                 "total":      0.0
             },
 
-            "stats": {
-                "total_entries_attempted":  0,
-                "total_entries_confirmed":  0,
-                "total_entries_rejected":   0,
-                "total_exits_attempted":    0,
-                "total_exits_confirmed":    0,
-                "total_exits_failed":       0,
-                "avg_holding_time_seconds": 0.0,
-                "win_rate":                 0.0,
-                "avg_win_pct":              0.0,
-                "avg_loss_pct":             0.0,
-                "largest_win":              0.0,
-                "largest_loss":             0.0,
-                "consecutive_wins":         0,
-                "consecutive_losses":       0
-            },
+            "stats": create_positions_stats_template(),
 
             "api_state": {
                 "last_request_second":           0,
