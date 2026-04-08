@@ -230,9 +230,6 @@ def _reset_for_next_day(state: Dict[str, Any]) -> None:
     Clears positions, PnL, overtakes, signals so next day starts clean.
     is_running stays True so the GUI can connect at any time.
     """
-    import queue as _queue
-    from utils.initialize_state import create_positions_stats_template
-
     log = logger.bind(module="SCHED_DAILY")
 
     with state["locks"]["system"]:
@@ -252,9 +249,11 @@ def _reset_for_next_day(state: Dict[str, Any]) -> None:
     # Clear positions (all closed by EOD squareoff; active=0)
     with state["locks"]["positions"]:
         state["positions"]["positions"] = []
-        state["positions"]["resume_queue"] = _queue.Queue()
         state["positions"]["pnl"] = {"realized": 0.0, "unrealized": 0.0, "total": 0.0}
-        state["positions"]["stats"] = create_positions_stats_template()
+        state["positions"]["stats"] = {
+            "win_rate": 0.0, "avg_win_pct": 0.0, "avg_loss_pct": 0.0,
+            "largest_win": 0.0, "largest_loss": 0.0,
+        }
 
     # Clear overtake history (today only)
     with state["locks"]["strategy"]:
