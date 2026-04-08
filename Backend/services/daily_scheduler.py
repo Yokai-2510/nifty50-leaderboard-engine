@@ -72,6 +72,10 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
     _last_idle_log = 0.0    # throttle IDLE status messages
 
     while _active:
+        if _scheduler_stop_requested(state, run_loop_state):
+            _active = False
+            break
+
         # Re-read config each cycle so live changes take effect
         ds_cfg = state.get("config", {}).get("daily_scheduler", {})
         now = datetime.now(IST)
@@ -166,8 +170,7 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
             # _run_phase_2 returns when is_running=False (end of session)
 
             # Explicit shutdown or restart -- propagate out to outer loop
-            if (state["system"].get("explicit_shutdown_requested", False)
-                    or run_loop_state.get("restart_requested", False)):
+            if _scheduler_stop_requested(state, run_loop_state):
                 _active = False
                 break
 
@@ -186,8 +189,7 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
 
         # ── PHASE 1 FAIL ──────────────────────────────────────────────────
         elif phase == "PHASE_1_FAIL":
-            if (state["system"].get("explicit_shutdown_requested", False)
-                    or run_loop_state.get("restart_requested", False)):
+            if _scheduler_stop_requested(state, run_loop_state):
                 _active = False
                 break
 
@@ -334,7 +336,8 @@ def _wait_until_next_day(
         if datetime.now(IST) >= tomorrow:
             break
         if (state["system"].get("explicit_shutdown_requested", False)
-                or run_loop_state.get("restart_requested", False)):
+                or run_loop_state.get("restart_requested", False)
+                or run_loop_state.get("stop_requested", False)):
             break
         time.sleep(30)
 
@@ -412,6 +415,14 @@ def _next_premarket_str(now: datetime, premarket_time: dt_time) -> str:
     if target <= now:
         target += timedelta(days=1)
     return target.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _scheduler_stop_requested(state: Dict[str, Any], run_loop_state: dict) -> bool:
+    return bool(
+        state.get("system", {}).get("explicit_shutdown_requested", False)
+        or run_loop_state.get("restart_requested", False)
+        or run_loop_state.get("stop_requested", False)
+    )
 
 
 def _needs_setup(state: Dict[str, Any]) -> bool:

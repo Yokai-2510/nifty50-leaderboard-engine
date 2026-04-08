@@ -46,6 +46,7 @@ sys.path.insert(0, str(_BACKEND))                   # services, brokers
 # without circular imports.  api_server imports this once at app-build time.
 run_loop_state: dict = {
     "restart_requested": False,
+    "stop_requested": False,
 }
 
 # ---------------------------------------------------------------------------
@@ -68,6 +69,7 @@ _stop_flag = False
 def _outer_signal_handler(sig, frame):
     global _stop_flag
     _stop_flag = True
+    run_loop_state["stop_requested"] = True
     print(f"\n[LOOP] Outer signal {sig} — will not restart after current session")
 
 
@@ -115,6 +117,7 @@ def _run_scheduler_loop() -> None:
 
     while not _stop_flag:
         run_loop_state["restart_requested"] = False
+        run_loop_state["stop_requested"] = False
 
         try:
             # Create fresh state and start API server early
