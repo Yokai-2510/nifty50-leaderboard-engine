@@ -78,7 +78,8 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
 
         premarket_time   = _get_premarket_time(ds_cfg, state)
         trading_start    = _get_trading_start_time(ds_cfg, state)
-        shutdown_time    = _get_shutdown_time(ds_cfg, state)
+        market_close     = _get_market_close_time(state)
+        entry_cutoff     = _get_entry_cutoff_time(state, market_close)
         phase            = state["system"].get("scheduler_phase", "IDLE")
 
         # ── SETUP (waiting for credentials) ──────────────────────────────
@@ -92,11 +93,11 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
         elif phase == "IDLE":
             now_t = now.time()
 
-            if now_t >= premarket_time and now_t < trading_start:
+            if premarket_time <= now_t < trading_start:
                 _set_phase(state, "PHASE_1")
                 log.info(f"Phase 1 triggered at {now.strftime('%H:%M:%S')}")
 
-            elif now_t >= trading_start and now_t < shutdown_time:
+            elif trading_start <= now_t < entry_cutoff:
                 # Missed the Phase 1 window -- run checks immediately
                 _set_phase(state, "PHASE_1")
                 log.warning("Missed Phase 1 window -- running checks immediately before trading")
@@ -105,21 +106,31 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
                 # Outside all windows -- log periodically so user sees it's alive
                 if time.time() - _last_idle_log >= _IDLE_LOG_INTERVAL:
                     _last_idle_log = time.time()
+                    reason = _idle_wait_reason(now_t, premarket_time, entry_cutoff)
                     next_window = _next_premarket_str(now, premarket_time)
-                    log.info(f"[IDLE] Waiting for next premarket window at {next_window} IST "
+                    log.info(f"[IDLE] {reason}; waiting for next premarket window at {next_window} IST "
                              f"| phase={phase} | auto_continue={ds_cfg.get('auto_continue_daily', True)}")
 
         # ── PHASE 1 ───────────────────────────────────────────────────────
         elif phase == "PHASE_1":
+            if now.time() >= entry_cutoff:
+                _set_phase(state, "IDLE")
+                log.warning("Trading entry window already closed -- skipping Phase 1/Phase 2")
+                continue
+
             log.info("=" * 55)
             log.info("  PHASE 1 -- PRE-MARKET CHECKS")
             log.info("=" * 55)
             result = _run_phase_1(state)
 
             if result["passed"]:
-                _set_phase(state, "PHASE_1_DONE")
                 state["system"]["preflight_result"] = result
-                log.success("Phase 1 PASSED -- waiting for trading start time")
+                if datetime.now(IST).time() >= entry_cutoff:
+                    _set_phase(state, "IDLE")
+                    log.warning("Phase 1 passed, but trading entry window closed -- skipping Phase 2")
+                else:
+                    _set_phase(state, "PHASE_1_DONE")
+                    log.success("Phase 1 PASSED -- waiting for trading start time")
             else:
                 _set_phase(state, "PHASE_1_FAIL")
                 state["system"]["preflight_result"] = result
@@ -127,12 +138,25 @@ def run_daily_scheduler(state: Dict[str, Any], run_loop_state: dict) -> None:
 
         # ── PHASE 1 DONE ──────────────────────────────────────────────────
         elif phase == "PHASE_1_DONE":
-            if now.time() >= trading_start:
+            if now.time() < trading_start:
+                if time.time() - _last_idle_log >= _IDLE_LOG_INTERVAL:
+                    _last_idle_log = time.time()
+                    log.info(f"[PHASE_1_DONE] Waiting for Phase 2 start at {trading_start} IST")
+
+            elif trading_start <= now.time() < entry_cutoff:
                 _set_phase(state, "PHASE_2")
                 log.info(f"Phase 2 triggered at {now.strftime('%H:%M:%S')}")
+            else:
+                _set_phase(state, "IDLE")
+                log.warning("Trading entry window already closed -- skipping Phase 2")
 
         # ── PHASE 2 ───────────────────────────────────────────────────────
         elif phase == "PHASE_2":
+            if datetime.now(IST).time() >= entry_cutoff:
+                _set_phase(state, "IDLE")
+                log.warning("Trading entry window already closed -- refusing to start Phase 2")
+                continue
+
             # Update session_date to today before starting the trading session
             state["system"]["session_date"] = datetime.now(IST).strftime("%Y-%m-%d")
             log.info("=" * 55)
@@ -321,13 +345,13 @@ def _wait_until_next_day(
 
 def _get_premarket_time(ds_cfg: dict, state: dict) -> dt_time:
     if ds_cfg.get("use_manual_timings", False):
-        return _parse_time(ds_cfg.get("manual_premarket_time", "08:00:00"))
-    return _parse_time(ds_cfg.get("premarket_check_time", "08:00:00"))
+        return _parse_time(ds_cfg.get("manual_premarket_time", "08:00:00"), dt_time(8, 0, 0))
+    return _parse_time(ds_cfg.get("premarket_check_time", "08:00:00"), dt_time(8, 0, 0))
 
 
 def _get_trading_start_time(ds_cfg: dict, state: dict) -> dt_time:
     if ds_cfg.get("use_manual_timings", False):
-        return _parse_time(ds_cfg.get("manual_trading_start_time", "08:45:00"))
+        return _parse_time(ds_cfg.get("manual_trading_start_time", "08:45:00"), dt_time(8, 45, 0))
 
     from utils.market_calendar import get_market_timings
     open_str, _ = get_market_timings(state)
@@ -341,30 +365,52 @@ def _get_trading_start_time(ds_cfg: dict, state: dict) -> dt_time:
         return dt_time(8, 45, 0)
 
 
-def _get_shutdown_time(ds_cfg: dict, state: dict) -> dt_time:
-    if ds_cfg.get("use_manual_timings", False):
-        return _parse_time(ds_cfg.get("manual_auto_shutdown_time", "15:45:00"))
-    return _parse_time(
-        state.get("config", {}).get("timing", {}).get("auto_shutdown_time", "15:45:00"))
+def _get_market_close_time(state: dict) -> dt_time:
+    from utils.market_calendar import get_market_timings
+    try:
+        _, close_str = get_market_timings(state)
+        return _parse_time(close_str, dt_time(15, 30, 0))
+    except Exception:
+        return _parse_time(
+            state.get("config", {}).get("timing", {}).get("market_close", "15:30:00"),
+            dt_time(15, 30, 0),
+        )
 
 
-def _parse_time(value: str) -> dt_time:
+def _get_entry_cutoff_time(state: dict, market_close: dt_time) -> dt_time:
+    square_off = _parse_time(
+        state.get("config", {}).get("timing", {}).get("square_off_time", "15:28:00"),
+        dt_time(15, 28, 0),
+    )
+    return min(square_off, market_close)
+
+
+def _idle_wait_reason(now_t: dt_time, premarket_time: dt_time, entry_cutoff: dt_time) -> str:
+    if now_t < premarket_time:
+        return "Before premarket window"
+    if now_t >= entry_cutoff:
+        return "Trading entry window closed"
+    return "Outside scheduler windows"
+
+
+def _parse_time(value: str, fallback: dt_time = dt_time(8, 0, 0)) -> dt_time:
     try:
         h, m, s = map(int, str(value).split(":"))
         return dt_time(h, m, s)
     except Exception:
-        return dt_time(8, 0, 0)
+        return fallback
 
 
 def _next_premarket_str(now: datetime, premarket_time: dt_time) -> str:
     """Return the next premarket window as a human-readable string."""
-    next_day = now + timedelta(days=1)
-    target   = next_day.replace(
+    target = now.replace(
         hour=premarket_time.hour,
         minute=premarket_time.minute,
         second=premarket_time.second,
         microsecond=0,
     )
+    if target <= now:
+        target += timedelta(days=1)
     return target.strftime("%Y-%m-%d %H:%M:%S")
 
 
