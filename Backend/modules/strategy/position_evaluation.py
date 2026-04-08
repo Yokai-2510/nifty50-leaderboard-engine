@@ -47,6 +47,7 @@ from strategy.strategy_utils import (
     calculate_paper_charges,
 )
 from strategy import order_management
+from utils.initialize_state import create_positions_stats_template
 from utils.utilities import is_market_active
 
 _log = _logger.bind(module="POSITION_WORKER")
@@ -58,9 +59,27 @@ def evaluate_position(state: dict, worker_id: int) -> None:
         try:
             state["system"]["heartbeats"]["position_workers"] = time.time()
 
-            signal = _wait_for_signal(state)
-            if signal is None:
+            work_type, payload = _wait_for_work_item(state)
+            if payload is None:
                 continue
+
+            if work_type == "resume":
+                position = payload
+                if not _should_resume_position(state, position):
+                    continue
+
+                position["position_details"]["worker_id"] = worker_id
+                _log.info(
+                    f"WORKER-{worker_id} Resuming ACTIVE position: "
+                    f"{position.get('instrument_details', {}).get('symbol', '?')}"
+                )
+
+                exited = monitor_position(state, position, worker_id)
+                if exited and position.get("position_details", {}).get("status") == "ACTIVE":
+                    cleanup_position(state, position)
+                continue
+
+            signal = payload
 
             # Reject new entries when paused or outside market hours
             if not state["system"].get("trading_active", True) or not is_market_active(state):
@@ -87,12 +106,35 @@ def evaluate_position(state: dict, worker_id: int) -> None:
 # Signal intake
 # ---------------------------------------------------------------------------
 
-def _wait_for_signal(state: dict) -> Optional[dict]:
-    # Blocks until a signal is available or the 0.5s timeout expires.
+def _wait_for_work_item(state: dict) -> tuple[str, Optional[dict]]:
+    # ACTIVE restored positions are always resumed before consuming new signals.
     try:
-        return state["signals"]["signal_queue"].get(timeout=0.5)
+        resume_queue = state["positions"].get("resume_queue")
+        if resume_queue is not None:
+            try:
+                return "resume", resume_queue.get_nowait()
+            except queue.Empty:
+                pass
+    except Exception:
+        pass
+
+    try:
+        return "signal", state["signals"]["signal_queue"].get(timeout=0.5)
     except queue.Empty:
-        return None
+        return "", None
+
+
+def _should_resume_position(state: dict, position: dict) -> bool:
+    # Skip stale queue items if the shared position object is no longer ACTIVE.
+    pos_id = position.get("position_details", {}).get("id", "")
+    if not pos_id:
+        return False
+
+    with state["locks"]["positions"]:
+        for candidate in state["positions"]["positions"]:
+            if candidate.get("position_details", {}).get("id") == pos_id:
+                return candidate.get("position_details", {}).get("status") == "ACTIVE"
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -366,6 +408,14 @@ def _update_portfolio_stats(state: dict, position: dict) -> None:
     final_pnl = position["position_stats"]["final_pnl"]
 
     with state["locks"]["positions"]:
+        stats_template = create_positions_stats_template()
+        merged_stats = state["positions"].get("stats", {})
+        if not isinstance(merged_stats, dict):
+            merged_stats = {}
+        coerced = stats_template
+        coerced.update(merged_stats)
+        state["positions"]["stats"] = coerced
+
         state["positions"]["pnl"]["realized"] = round(
             state["positions"]["pnl"]["realized"] + final_pnl, 2
         )
@@ -392,14 +442,28 @@ def _update_portfolio_stats(state: dict, position: dict) -> None:
         total  = len(closed)
 
         st = state["positions"]["stats"]
+        st["avg_holding_time_seconds"] = round(
+            sum(p["position_stats"].get("holding_time_seconds", 0.0) for p in closed) / total,
+            2,
+        ) if total > 0 else 0.0
         st["win_rate"] = round((len(wins) / total * 100), 2) if total > 0 else 0.0
+        st["avg_win_pct"] = 0.0
+        st["avg_loss_pct"] = 0.0
+        st["largest_win"] = 0.0
+        st["largest_loss"] = 0.0
         if wins:
             st["avg_win_pct"] = round(
                 sum(p["position_stats"]["final_pnl_pct"] for p in wins) / len(wins), 4
             )
+            st["largest_win"] = round(
+                max(p["position_stats"].get("final_pnl", 0.0) for p in wins), 2
+            )
         if losses:
             st["avg_loss_pct"] = round(
                 sum(p["position_stats"]["final_pnl_pct"] for p in losses) / len(losses), 4
+            )
+            st["largest_loss"] = round(
+                min(p["position_stats"].get("final_pnl", 0.0) for p in losses), 2
             )
 
     # Update paper capital wallet (paper mode only — aggregate from all closed positions).

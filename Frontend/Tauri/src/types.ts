@@ -91,6 +91,7 @@ export interface PositionRecord {
   };
   exit_details?: {
     trigger?: string;
+    status?: string;
     filled_price?: number;
     fill_time_ist?: string;
   };
@@ -102,6 +103,7 @@ export interface PositionRecord {
     final_pnl_pct?: number;
     final_pnl_realistic?: number;
     current_ltp?: number;
+    holding_time_seconds?: number;
   };
   [key: string]: unknown;
 }

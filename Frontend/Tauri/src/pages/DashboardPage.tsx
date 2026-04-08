@@ -25,6 +25,7 @@ function marketBadge(s: string | undefined): string {
   const l = s.toLowerCase();
   if (l === "open" || l === "market_open") return "green";
   if (l === "closed" || l === "market_closed") return "red";
+  if (l === "holiday" || l === "weekend") return "red";
   if (l.includes("pre")) return "yellow";
   return "neutral";
 }
