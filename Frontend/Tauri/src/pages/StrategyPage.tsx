@@ -3,7 +3,7 @@ import { SwitchField, InputField, SelectField, FormSection } from "../components
 import { useRuntimeActions } from "../state/RuntimeContext";
 
 const TABS = [
-  "Trading Mode", "Leaderboard", "Entry Filters", "Direction", "Instruments", "Exit & Positions",
+  "Trading Mode", "Leaderboard", "Entry Filters", "Direction", "Instruments", "Exit", "Positions",
 ] as const;
 
 function setNested(obj: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
@@ -121,20 +121,6 @@ export function StrategyPage() {
             </FormSection>
           )}
 
-          {tradingMode === "live" && (
-            <FormSection title="LIVE ORDER SETTINGS">
-              <SwitchField label="Place Actual Orders" desc="Send real orders to broker" keyPath="trading_mode.place_actual_orders" config={config} onPatch={onPatch} />
-              <SwitchField label="Require Broker Confirmation" desc="Wait for broker order confirmation before tracking" keyPath="trading_mode.require_broker_confirmation" config={config} onPatch={onPatch} />
-            </FormSection>
-          )}
-
-          <FormSection title="ORDER PLACEMENT">
-            <SelectField label="Entry Price Source" keyPath="instrument_selection.order_placement.entry_price_source" config={config} onPatch={onPatch} options={["ask", "mid", "bid", "ltp"]} />
-            <InputField label="Entry Slippage %" keyPath="instrument_selection.order_placement.entry_slippage_buffer_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-            <SelectField label="Exit Price Source" keyPath="instrument_selection.order_placement.exit_price_source" config={config} onPatch={onPatch} options={["bid", "mid", "ask", "ltp"]} />
-            <InputField label="Exit Slippage %" keyPath="instrument_selection.order_placement.exit_slippage_buffer_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-            <SwitchField label="Disable Slippage (No OB)" desc="Disable slippage buffer when orderbook is unavailable" keyPath="instrument_selection.order_placement.disable_slippage_when_no_orderbook" config={config} onPatch={onPatch} />
-          </FormSection>
         </>
       )}
 
@@ -210,9 +196,9 @@ export function StrategyPage() {
       )}
 
       {/* ============================================================
-          TAB: Exit & Positions (merged from Exit Conditions + Positions)
+          TAB: Exit
           ============================================================ */}
-      {tab === "Exit & Positions" && (
+      {tab === "Exit" && (
         <>
           <FormSection title="STOP LOSS (Priority 1)">
             <SwitchField label="Enabled" keyPath="exit_conditions.stop_loss.enabled" config={config} onPatch={onPatch} />
@@ -241,6 +227,28 @@ export function StrategyPage() {
             <SwitchField label="Enabled" keyPath="exit_conditions.eod_exit.enabled" config={config} onPatch={onPatch} />
             <InputField label="Square-Off Time" desc="HH:MM:SS format" keyPath="exit_conditions.eod_exit.square_off_time" config={config} onPatch={onPatch} />
           </FormSection>
+        </>
+      )}
+
+      {/* ============================================================
+          TAB: Positions
+          ============================================================ */}
+      {tab === "Positions" && (
+        <>
+          {tradingMode === "live" && (
+            <FormSection title="LIVE ORDER SETTINGS">
+              <SwitchField label="Place Actual Orders" desc="Send real orders to broker" keyPath="trading_mode.place_actual_orders" config={config} onPatch={onPatch} />
+              <SwitchField label="Require Broker Confirmation" desc="Wait for broker order confirmation before tracking" keyPath="trading_mode.require_broker_confirmation" config={config} onPatch={onPatch} />
+            </FormSection>
+          )}
+
+          <FormSection title="ORDER PLACEMENT">
+            <SelectField label="Entry Price Source" keyPath="instrument_selection.order_placement.entry_price_source" config={config} onPatch={onPatch} options={["ask", "mid", "bid", "ltp"]} />
+            <InputField label="Entry Slippage %" keyPath="instrument_selection.order_placement.entry_slippage_buffer_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
+            <SelectField label="Exit Price Source" keyPath="instrument_selection.order_placement.exit_price_source" config={config} onPatch={onPatch} options={["bid", "mid", "ask", "ltp"]} />
+            <InputField label="Exit Slippage %" keyPath="instrument_selection.order_placement.exit_slippage_buffer_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
+            <SwitchField label="Disable Slippage (No OB)" desc="Disable slippage buffer when orderbook is unavailable" keyPath="instrument_selection.order_placement.disable_slippage_when_no_orderbook" config={config} onPatch={onPatch} />
+          </FormSection>
 
           <FormSection title="POSITION LIMITS">
             <InputField label="Max Positions" desc="Concurrent open positions" keyPath="positions.max_positions" config={config} onPatch={onPatch} type="number" width="sm" />
@@ -248,11 +256,13 @@ export function StrategyPage() {
             <InputField label="Max Per Symbol" keyPath="positions.max_positions_per_symbol" config={config} onPatch={onPatch} type="number" width="sm" />
             <InputField label="Monitor Interval" keyPath="positions.monitor_interval_ms" config={config} onPatch={onPatch} type="number" width="sm" suffix="ms" />
           </FormSection>
+
           <FormSection title="ORDER CONFIRMATION">
             <InputField label="Confirmation Timeout" keyPath="positions.confirmation_timeout_seconds" config={config} onPatch={onPatch} type="number" suffix="sec" />
             <InputField label="Exit Retry Attempts" keyPath="positions.exit_retry_attempts" config={config} onPatch={onPatch} type="number" width="sm" />
             <InputField label="Exit Timeout" keyPath="positions.exit_timeout_seconds" config={config} onPatch={onPatch} type="number" suffix="sec" />
           </FormSection>
+
           <FormSection title="BROKER SYNC">
             <SwitchField label="Enabled" desc="Live-mode background positions API poll" keyPath="positions.broker_sync.enabled" config={config} onPatch={onPatch} />
             <SwitchField label="Manual Detection" desc="Detect positions closed via broker platform" keyPath="positions.broker_sync.manual_detection_enabled" config={config} onPatch={onPatch} />

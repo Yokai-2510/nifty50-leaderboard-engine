@@ -63,6 +63,22 @@ function formatRupee(value: number | undefined): string {
   return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(value);
 }
 
+function formatReportTime(value: unknown): string {
+  if (value === undefined || value === null || value === "") return "-";
+  const text = String(value);
+  const originalMatch = text.match(/T?(\d{2}:\d{2}:\d{2})(\.\d{1,3})?/);
+  if (originalMatch) {
+    return `${originalMatch[1]}${originalMatch[2] ?? ""}`;
+  }
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const ss = String(date.getSeconds()).padStart(2, "0");
+  const ms = String(date.getMilliseconds()).padStart(3, "0");
+  return `${hh}:${mm}:${ss}.${ms}`;
+}
+
 function pnlClass(v: number | undefined): string {
   if (!v) return "";
   return v >= 0 ? "text-success" : "text-danger";
@@ -350,19 +366,23 @@ export function ReportsPage() {
     const isPnl = col.key.includes("pnl") || col.key.includes("profit") || col.key.includes("loss");
     const isNum = typeof val === "number";
 
+    if (col.key === "entry_time" || col.key === "exit_time") {
+      return <span className="text-mono text-xs">{formatReportTime(val)}</span>;
+    }
+
     if (col.key === "status") {
       const s = String(val ?? "-");
       const isPass = s.toUpperCase() === "PASSED" || s.toUpperCase() === "ACCEPTED";
       return <span className={`badge ${isPass ? "green" : "red"}`}>{s}</span>;
     }
 
-    if (isPnl && isNum) {
-      return <span className={pnlClass(val as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRupee(val as number)}</span>;
-    }
-
     if (col.key === "pnl_pct" && isNum) {
       const v = val as number;
       return <span className={pnlClass(v)} style={{ fontFamily: "var(--font-mono)" }}>{`${v >= 0 ? "+" : ""}${v.toFixed(2)}%`}</span>;
+    }
+
+    if (isPnl && isNum) {
+      return <span className={pnlClass(val as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRupee(val as number)}</span>;
     }
 
     if (isNum) {

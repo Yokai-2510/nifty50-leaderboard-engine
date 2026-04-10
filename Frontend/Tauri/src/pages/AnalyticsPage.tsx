@@ -43,6 +43,31 @@ function formatVolume(v: number | undefined): string {
   return String(v);
 }
 
+function formatOvertakeTime(value: unknown): string {
+  if (value === undefined || value === null || value === "") return "-";
+  const text = String(value);
+  // Try to extract HH:MM:SS and optional milliseconds from ISO or time string
+  const match = text.match(/T?(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?/);
+  if (match) {
+    const ms = match[4] ? match[4].padEnd(3, "0") : "000";
+    return `${match[1]}:${match[2]}:${match[3]}.${ms}ms`;
+  }
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const ss = String(date.getSeconds()).padStart(2, "0");
+  const msVal = String(date.getMilliseconds()).padStart(3, "0");
+  return `${hh}:${mm}:${ss}.${msVal}ms`;
+}
+
+function displayOvertakeNewRank(evt: Record<string, unknown>): string {
+  const category = String(evt.category ?? "").toUpperCase();
+  const newRank = evt.new_rank ?? "-";
+  if (category === "LOSER" && Number(newRank) === 1) return "50";
+  return String(newRank);
+}
+
 export function AnalyticsPage() {
   const actions = useRuntimeActions();
   const [tab, setTab] = useState<AnalyticsTab>("live_lb");
@@ -248,7 +273,7 @@ export function AnalyticsPage() {
                 ) : (
                   overtakes.map((evt, i) => (
                     <tr key={i}>
-                      <td className="text-mono text-xs">{String(evt.timestamp_ist ?? evt.timestamp ?? "-")}</td>
+                      <td className="text-mono text-xs">{formatOvertakeTime(evt.timestamp_ist ?? evt.timestamp)}</td>
                       <td style={{ fontWeight: 600 }}>{String(evt.symbol ?? "-")}</td>
                       <td>
                         <span className={`badge ${String(evt.category) === "GAINER" ? "green" : "red"}`}>
@@ -256,7 +281,7 @@ export function AnalyticsPage() {
                         </span>
                       </td>
                       <td>{String(evt.prev_rank ?? "-")}</td>
-                      <td>{String(evt.new_rank ?? "-")}</td>
+                      <td>{displayOvertakeNewRank(evt)}</td>
                       <td className={pctClass(evt.change_pct as number)}>
                         {evt.change_pct !== undefined ? formatPct(evt.change_pct as number) : "-"}
                       </td>
