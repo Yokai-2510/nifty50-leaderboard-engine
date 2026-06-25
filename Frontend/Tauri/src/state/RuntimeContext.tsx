@@ -86,7 +86,18 @@ function positionsFingerprint(rows: PositionRecord[]): string {
     .map((row) => {
       const meta = row.position_details ?? {};
       const stats = row.position_stats ?? {};
-      return [meta.id ?? "", meta.status ?? "", String(stats.current_ltp ?? ""), String(stats.pnl ?? stats.final_pnl ?? "")].join(":");
+      const entry = row.entry_details ?? {};
+      const exit = row.exit_details ?? {};
+      return [
+        meta.id ?? "",
+        meta.status ?? "",
+        String(stats.current_ltp ?? ""),
+        String(stats.pnl ?? ""),
+        String(stats.final_pnl ?? ""),
+        String(stats.final_pnl_pct ?? ""),
+        entry.fill_time_ist ?? "",
+        exit.fill_time_ist ?? "",
+      ].join(":");
     })
     .join("|");
 }
@@ -100,6 +111,68 @@ function configCacheKey(name: ConfigName): "strategyConfig" | "systemConfig" | "
   if (name === "strategy") return "strategyConfig";
   if (name === "system") return "systemConfig";
   return "credentialsConfig";
+}
+
+function numberFrom(value: unknown, fallback = 0): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function stringFrom(value: unknown, fallback = ""): string {
+  if (value === null || value === undefined) return fallback;
+  return String(value);
+}
+
+function reportTradeToPosition(row: Record<string, unknown>, date: string, index: number, mode = "paper"): PositionRecord {
+  const symbol = stringFrom(row.symbol, "-");
+  const entryTime = stringFrom(row.entry_time);
+  const exitTime = stringFrom(row.exit_time);
+  const id = stringFrom(row.position_id, `report-${date}-${index}-${symbol}-${entryTime}`);
+  const pnl = numberFrom(row.pnl);
+  const pnlPct = numberFrom(row.pnl_pct);
+  const holdSeconds = numberFrom(row.holding_seconds, numberFrom(row.hold_seconds, numberFrom(row.hold_time)));
+
+  return {
+    position_details: {
+      id,
+      status: "CLOSED",
+      mode,
+      category: stringFrom(row.category),
+      direction: stringFrom(row.direction),
+      outcome: stringFrom(row.outcome) || null,
+      created_at_ist: entryTime,
+      closed_at_ist: exitTime,
+    },
+    instrument_details: {
+      symbol,
+      option_type: stringFrom(row.option_type),
+      strike: numberFrom(row.strike),
+      quantity: numberFrom(row.quantity),
+      trading_symbol: stringFrom(row.trading_symbol, symbol),
+    },
+    entry_details: {
+      filled_price: numberFrom(row.entry_price),
+      fill_time_ist: entryTime,
+    },
+    exit_details: {
+      trigger: stringFrom(row.trigger),
+      status: "FILLED",
+      filled_price: numberFrom(row.exit_price),
+      fill_time_ist: exitTime,
+    },
+    position_stats: {
+      pnl,
+      pnl_pct: pnlPct,
+      final_pnl: pnl,
+      final_pnl_pct: pnlPct,
+      holding_time_seconds: holdSeconds,
+    },
+    signal_details: {},
+  };
 }
 
 /* ── Provider ─────────────────────────────────────────────────── */
@@ -127,6 +200,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   const statusFpRef = useRef("");
   const closedFpRef = useRef("");
   const summaryFpRef = useRef("");
+  const sessionDateRef = useRef("");
   const client = useMemo(
     () => new ApiClient(() => config.backend.baseUrl, 7000),
     [config.backend.baseUrl],
@@ -146,6 +220,9 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     try {
       const status = await client.getStatus();
       const nextFp = statusFingerprint(status);
+      if (status.session_date) {
+        sessionDateRef.current = status.session_date;
+      }
 
       // Extract active positions embedded in /status
       const raw = status as Record<string, unknown>;
@@ -173,24 +250,49 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     if (diskInFlightRef.current) return;
     diskInFlightRef.current = true;
     try {
-      const [summary, closedResult] = await Promise.all([
-        client.getTodaySummary(),
-        client.getTodayClosedPositions(),
-      ]);
+      let summary: DaySummary | null = null;
+      try {
+        summary = await client.getTodaySummary();
+      } catch {
+        summary = null;
+      }
 
       const nextSummaryFp = summaryFingerprint(summary);
-      const nextClosed = closedResult?.positions ?? [];
+      let nextClosed: PositionRecord[] = [];
+      try {
+        const closedResult = await client.getTodayClosedPositions();
+        nextClosed = closedResult?.positions ?? [];
+      } catch {
+        nextClosed = [];
+      }
+
+      const closedCount = Number(summary?.positions?.closed_count ?? 0);
+      const sessionDate = summary?.date || sessionDateRef.current || new Date().toISOString().slice(0, 10);
+
+      if (nextClosed.length === 0 && closedCount > 0) {
+        try {
+          const reportTrades = await client.getReportTrades(sessionDate);
+          nextClosed = (reportTrades?.trades ?? []).map((row, index) =>
+            reportTradeToPosition(row, sessionDate, index, summary?.mode ?? "paper"),
+          );
+        } catch {
+          nextClosed = [];
+        }
+      }
+
       const closedFp = positionsFingerprint(nextClosed);
 
       setState((prev) => ({
         ...prev,
-        daySummary: nextSummaryFp === summaryFpRef.current ? prev.daySummary : summary,
+        daySummary: summary
+          ? nextSummaryFp === summaryFpRef.current ? prev.daySummary : summary
+          : prev.daySummary,
         closedPositions: closedFp === closedFpRef.current ? prev.closedPositions : nextClosed,
       }));
-      summaryFpRef.current = nextSummaryFp;
+      if (summary) {
+        summaryFpRef.current = nextSummaryFp;
+      }
       closedFpRef.current = closedFp;
-    } catch {
-      // Disk endpoints may 404 before first write — silently ignore
     } finally {
       diskInFlightRef.current = false;
     }
@@ -220,7 +322,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     return () => { cancelled = true; if (timerId) window.clearTimeout(timerId); };
   }, [state.authenticated, config.preferences.autoRefresh, config.polling.statusMs, refreshStatus]);
 
-  /* ── Disk data polling loop (every 3s — summary + closed positions) ── */
+  /* ── Disk data polling loop — summary + closed positions ── */
   useEffect(() => {
     if (!state.authenticated || !config.preferences.autoRefresh) return;
     let cancelled = false;
@@ -228,12 +330,12 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     const run = async () => {
       try { await refreshDiskData(); } catch { /* ignore */ }
       if (!cancelled) {
-        timerId = window.setTimeout(run, 3000);
+        timerId = window.setTimeout(run, Math.max(500, config.polling.positionsMs));
       }
     };
     void run();
     return () => { cancelled = true; if (timerId) window.clearTimeout(timerId); };
-  }, [state.authenticated, config.preferences.autoRefresh, refreshDiskData]);
+  }, [state.authenticated, config.preferences.autoRefresh, config.polling.positionsMs, refreshDiskData]);
 
   /* ── Action implementations ─────────────────────────────────── */
   const login = useCallback(

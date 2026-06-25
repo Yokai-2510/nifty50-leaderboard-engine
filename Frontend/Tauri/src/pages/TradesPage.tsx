@@ -137,18 +137,25 @@ function formatPnlPct(value: number): string {
   return `${sign}${v.toFixed(2)}%`;
 }
 
-function formatEntryTime(fillTimeIst: string | undefined): string {
-  if (!fillTimeIst) return "-";
+function formatTradeTime(value: string | undefined): string {
+  if (!value) return "-";
+  const text = String(value);
+  const originalMatch = text.match(/T?(\d{2}:\d{2}:\d{2})(\.\d{1,3})?/);
+  if (originalMatch) {
+    return `${originalMatch[1]}${originalMatch[2] ?? ""}`;
+  }
   try {
-    const date = new Date(fillTimeIst);
+    const date = new Date(text);
     if (Number.isNaN(date.getTime())) {
-      // Try to extract HH:MM:SS from the string directly
-      const match = fillTimeIst.match(/(\d{2}:\d{2}:\d{2})/);
-      return match ? match[1] : fillTimeIst;
+      return text;
     }
-    return date.toLocaleTimeString("en-IN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const hh = String(date.getHours()).padStart(2, "0");
+    const mm = String(date.getMinutes()).padStart(2, "0");
+    const ss = String(date.getSeconds()).padStart(2, "0");
+    const ms = String(date.getMilliseconds()).padStart(3, "0");
+    return `${hh}:${mm}:${ss}.${ms}`;
   } catch {
-    return fillTimeIst;
+    return text;
   }
 }
 
@@ -183,7 +190,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
     setTimeout(() => setToast(null), 4000);
   }
 
-  const CLOSED_COL_COUNT = 10;
+  const CLOSED_COL_COUNT = 11;
 
   return (
     <div className="page-stack">
@@ -220,7 +227,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
               <tbody>
                 {active.length === 0 ? (
                   <tr>
-                    <td colSpan={8} style={{ textAlign: "center", padding: "40px 16px" }}>
+                    <td colSpan={9} style={{ textAlign: "center", padding: "40px 16px" }}>
                       <span className="text-muted">No active positions</span>
                     </td>
                   </tr>
@@ -288,6 +295,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                   <th>PnL %</th>
                   <th>Trigger</th>
                   <th>Entry Time</th>
+                  <th>Exit Time</th>
                   <th style={{ width: 32 }}></th>
                 </tr>
               </thead>
@@ -319,7 +327,8 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                         <td>{formatRupee(exit.filled_price ?? 0)}</td>
                         <td className={pnlPct >= 0 ? "text-success" : "text-danger"}>{formatPnlPct(pnlPct)}</td>
                         <td>{exit.trigger ?? "-"}</td>
-                        <td className="text-mono text-xs">{formatEntryTime(entry.fill_time_ist)}</td>
+                        <td className="text-mono text-xs">{formatTradeTime(entry.fill_time_ist)}</td>
+                        <td className="text-mono text-xs">{formatTradeTime(exit.fill_time_ist)}</td>
                         <td>
                           <button
                             type="button"

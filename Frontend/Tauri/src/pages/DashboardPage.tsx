@@ -20,6 +20,42 @@ function pnlClass(value: number): string {
   return value > 0 ? "text-success" : value < 0 ? "text-danger" : "";
 }
 
+function numericValue(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function positionPnl(pos: PositionRecord): number {
+  return numericValue(pos.position_stats?.final_pnl ?? pos.position_stats?.pnl);
+}
+
+function positionRealisticPnl(pos: PositionRecord): number {
+  const stats = pos.position_stats ?? {};
+  return numericValue(stats.final_pnl_realistic ?? stats.final_pnl ?? stats.pnl);
+}
+
+function rowPnl(row: Record<string, unknown>): number {
+  return numericValue(row.pnl);
+}
+
+function isWinOutcome(value: unknown, pnl: number): boolean {
+  const outcome = String(value ?? "").toUpperCase();
+  if (outcome === "WIN") return true;
+  if (outcome === "LOSS") return false;
+  return pnl > 0;
+}
+
+function isLossOutcome(value: unknown, pnl: number): boolean {
+  const outcome = String(value ?? "").toUpperCase();
+  if (outcome === "LOSS") return true;
+  if (outcome === "WIN") return false;
+  return pnl < 0;
+}
+
 function marketBadge(s: string | undefined): string {
   if (!s) return "neutral";
   const l = s.toLowerCase();
@@ -52,6 +88,7 @@ export function DashboardPage({ status, daySummary, activePositions, closedPosit
   const [busy, setBusy] = useState<string | null>(null);
   const [showKillConfirm, setShowKillConfirm] = useState(false);
   const [disconnectWarning, setDisconnectWarning] = useState(false);
+  const [reportTradeRows, setReportTradeRows] = useState<Record<string, unknown>[]>([]);
   const wasConnectedRef = useRef(false);
 
   // Backend disconnection warning
@@ -71,35 +108,67 @@ export function DashboardPage({ status, daySummary, activePositions, closedPosit
 
   const activeCount = activePositions.length || (status?.active_positions ?? 0);
   const closedCount = daySummary?.positions?.closed_count ?? closedPositions.length ?? 0;
+  const sessionDate = daySummary?.date || status?.session_date || "";
 
-  // PnL from daySummary (disk, updated every 5s)
-  const totalPnl = daySummary?.pnl?.total ?? 0;
-  const totalRealistic = daySummary?.pnl?.total_realistic ?? totalPnl;
-  const charges = daySummary?.pnl?.charges_simulated ?? 0;
+  useEffect(() => {
+    let cancelled = false;
 
-  // Stats from daySummary
-  const stats = daySummary?.stats ?? {};
-  const wins = Number(stats.wins ?? stats.consecutive_wins ?? 0) || 0;
-  const losses = Number(stats.losses ?? stats.consecutive_losses ?? 0) || 0;
-  // Prefer win_rate from summary if available, else compute from wins/losses
-  const statsWinRate = Number(stats.win_rate ?? 0);
-  const totalTrades = wins + losses;
-  const winRate = statsWinRate > 0 ? statsWinRate : totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
+    if (!sessionDate || closedCount === 0 || closedPositions.length > 0) {
+      setReportTradeRows([]);
+      return () => { cancelled = true; };
+    }
 
-  const totalProfit = closedPositions.reduce((sum, pos) => {
-    const pnl = pos.position_stats?.final_pnl ?? pos.position_stats?.pnl ?? 0;
-    return pnl > 0 ? sum + pnl : sum;
-  }, 0);
-  const totalLoss = closedPositions.reduce((sum, pos) => {
-    const pnl = pos.position_stats?.final_pnl ?? pos.position_stats?.pnl ?? 0;
-    return pnl < 0 ? sum + Math.abs(pnl) : sum;
-  }, 0);
+    actions.getReportTrades(sessionDate).then((rows) => {
+      if (!cancelled) {
+        setReportTradeRows(rows);
+      }
+    }).catch(() => {
+      if (!cancelled) {
+        setReportTradeRows([]);
+      }
+    });
+
+    return () => { cancelled = true; };
+  }, [actions, sessionDate, closedCount, closedPositions.length]);
 
   // Capital from daySummary
   const cap = daySummary?.capital;
   const startingCapital = cap?.starting ?? 0;
   const currentCapital = cap?.current ?? 0;
   const brokerFunds = cap?.broker_available_margin ?? 0;
+
+  // PnL from daySummary (disk, updated every 5s)
+  const totalPnl = daySummary?.pnl?.total ?? 0;
+  const charges = daySummary?.pnl?.charges_simulated ?? 0;
+  const walletRealistic = startingCapital > 0 && currentCapital > 0
+    ? currentCapital - startingCapital
+    : null;
+  const totalRealistic = closedPositions.length > 0
+    ? closedPositions.reduce((sum, pos) => sum + positionRealisticPnl(pos), 0)
+    : walletRealistic ?? (totalPnl - charges);
+
+  // Stats from daySummary
+  const stats = daySummary?.stats ?? {};
+  const pnlRows = closedPositions.length > 0
+    ? closedPositions.map((pos) => ({
+      pnl: positionPnl(pos),
+      outcome: pos.position_details?.outcome,
+    }))
+    : reportTradeRows.map((row) => ({
+      pnl: rowPnl(row),
+      outcome: row.outcome,
+    }));
+  const computedWins = pnlRows.filter((row) => isWinOutcome(row.outcome, row.pnl)).length;
+  const computedLosses = pnlRows.filter((row) => isLossOutcome(row.outcome, row.pnl)).length;
+  const wins = Number(stats.wins ?? computedWins) || computedWins;
+  const losses = Number(stats.losses ?? computedLosses) || computedLosses;
+  // Prefer win_rate from summary if available, else compute from wins/losses
+  const statsWinRate = Number(stats.win_rate ?? 0);
+  const totalTrades = wins + losses;
+  const winRate = statsWinRate > 0 ? statsWinRate : totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
+
+  const totalProfit = pnlRows.reduce((sum, row) => row.pnl > 0 ? sum + row.pnl : sum, 0);
+  const totalLoss = pnlRows.reduce((sum, row) => row.pnl < 0 ? sum + Math.abs(row.pnl) : sum, 0);
 
   // Signals — not in daySummary; these come from /status which no longer has them.
   // We'll derive from stats if available.
