@@ -325,6 +325,65 @@ def _update_system_status(state: Dict[str, Any]) -> None:
 # Day summary — PnL, capital, stats for frontend / post-market review
 # ---------------------------------------------------------------------------
 
+def _closed_metrics_from_disk(strategy_root: Path) -> Dict[str, Any]:
+    """Recompute closed-trade metrics from the on-disk position JSONs.
+
+    Fallback for _save_day_summary: the in-memory positions list is cleared on
+    day-rollover / service restart *before* the session date advances. Without
+    this, the 3s summary writer overwrites the real day_summary.json with zeros,
+    destroying the per-date summary that the Dashboard and Reports read. The
+    POS_*.json files are the immutable source of truth for closed trades.
+    """
+    result = {"closed_count": 0, "realized": 0.0, "total_realistic": 0.0,
+              "charges_simulated": 0.0, "stats": {}}
+    try:
+        pos_dir = strategy_root / "orders" / "positions"
+        if not pos_dir.exists():
+            return result
+        wins = losses = 0
+        realized = realistic = charges = 0.0
+        win_pcts: list = []
+        loss_pcts: list = []
+        hold_secs: list = []
+        for fp in pos_dir.glob("*.json"):
+            try:
+                raw = json.loads(fp.read_text(encoding="utf-8"))
+                pos = raw.get("position_data", raw)
+                if pos.get("position_details", {}).get("status") != "CLOSED":
+                    continue
+                ps      = pos.get("position_stats", {})
+                pnl_val = ps.get("final_pnl", ps.get("pnl", 0.0))
+                pnl_pct = ps.get("final_pnl_pct", ps.get("pnl_pct", 0.0))
+                realized  += pnl_val
+                realistic += ps.get("pnl_realistic", pnl_val)
+                charges   += ps.get("charges_simulated", 0.0)
+                hold_secs.append(ps.get("holding_time_seconds", 0.0))
+                result["closed_count"] += 1
+                outcome = pos.get("position_details", {}).get("outcome", "")
+                if outcome == "WIN" or (not outcome and pnl_val > 0):
+                    wins += 1; win_pcts.append(pnl_pct)
+                elif outcome == "LOSS" or (not outcome and pnl_val < 0):
+                    losses += 1; loss_pcts.append(pnl_pct)
+            except Exception:
+                continue
+        if result["closed_count"] > 0:
+            total = wins + losses
+            result["realized"]          = round(realized, 2)
+            result["total_realistic"]   = round(realistic, 2)
+            result["charges_simulated"] = round(charges, 2)
+            result["stats"] = {
+                "wins":                     wins,
+                "losses":                   losses,
+                "win_rate":                 round(wins / total * 100, 1) if total else 0.0,
+                "avg_win_pct":              round(sum(win_pcts) / len(win_pcts), 2) if win_pcts else 0.0,
+                "avg_loss_pct":             round(sum(loss_pcts) / len(loss_pcts), 2) if loss_pcts else 0.0,
+                "avg_holding_time_seconds": round(sum(hold_secs) / len(hold_secs), 1) if hold_secs else 0.0,
+            }
+    except Exception:
+        pass
+    return result
+
+
 def _save_day_summary(state: Dict[str, Any]) -> None:
     """Write day_summary.json to today's strategy_root every 5s."""
     try:
@@ -357,6 +416,21 @@ def _save_day_summary(state: Dict[str, Any]) -> None:
                 ps = p.get("position_stats", {})
                 total_realistic += ps.get("pnl_realistic", ps.get("pnl", 0.0))
                 charges_simulated += ps.get("charges_simulated", 0.0)
+
+        # ── Disk fallback (prevents destroying the persisted summary) ──────
+        # When the in-memory positions list is empty (day-rollover / restart
+        # before session_date advances) but closed positions exist on disk for
+        # this date, rebuild the closed-trade metrics from the POS_*.json files
+        # so we never overwrite a real day_summary.json with zeros.
+        if closed_count == 0:
+            disk = _closed_metrics_from_disk(strategy_root)
+            if disk["closed_count"] > 0:
+                closed_count      = disk["closed_count"]
+                pnl["realized"]   = disk["realized"]
+                pnl["total"]      = round(disk["realized"] + pnl.get("unrealized", 0.0), 2)
+                total_realistic   = disk["total_realistic"]
+                charges_simulated = disk["charges_simulated"]
+                stats = {**stats, **disk["stats"]}
 
         # Capital snapshot
         with state["locks"]["capital"]:

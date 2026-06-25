@@ -1,5 +1,5 @@
 """
-pre_market_settlement — saves stock leaderboard after pre-market settlement (09:10).
+pre_market_settlement — saves stock leaderboard after pre-market settlement (09:09).
 
 Flow:
   1. Resolve snapshot directory from state["config"]["paths"]["snapshots"].
@@ -13,7 +13,7 @@ Functions:
   save_pre_market_settlement_snapshot — builds and writes the CSV; called by snapshot_service.
 
 Notes:
-  - Triggered when current time is in [09:10:00, 09:10:00 + window_seconds].
+  - Triggered when current time is in [09:09:00, 09:09:00 + window_seconds] (configurable).
   - Captures post-settlement prices which differ from the 09:08 pre-settlement snapshot.
   - pre_settlement_option_premiums is used by direction_prediction mode "post_settlement_bias".
   - pre_settlement_leaderboard is used by entry_filters change_pct_threshold "auto_premarket" mode.
@@ -32,7 +32,7 @@ _log = logger.bind(module="SNAP")
 
 
 def save_pre_market_settlement_snapshot(state: Dict[str, Any]) -> None:
-    """Save pre-market settlement snapshot at 09:10."""
+    """Save pre-market settlement snapshot at 09:09."""
     try:
         snapshots_dir = Path(state["config"]["paths"]["snapshots"])
         snapshots_dir.mkdir(parents=True, exist_ok=True)

@@ -13,7 +13,10 @@ Functions:
 
 Notes:
   - custom strike_offset: 0 = exact ATM/OTM/ITM, 1 = one strike further out, etc.
-  - OTM for CE = higher strikes; OTM for PE = lower strikes (caller passes correct chain).
+  - moneyness/direction is read from config key `strike_reference` (ATM/OTM/ITM);
+    `moneyness` is accepted as a legacy alias.
+  - Offset direction is resolved per option_type: CE OTM = higher strikes, PE OTM =
+    lower strikes (and vice-versa for ITM), so the same offset is symmetric for CE/PE.
   - All pricing reads come from state["market_data"]["options"] under market_data lock.
 
 Order placement guidance (via config instrument_selection.order_placement):
@@ -42,9 +45,9 @@ def select_instrument(
     if not option_chain:
         return None, 0, "NO_OPTION_CHAIN"
 
-    moneyness = cfg.get("moneyness", "ATM")
+    moneyness = cfg.get("strike_reference", cfg.get("moneyness", "ATM"))
     offset    = cfg.get("strike_offset", 0)
-    return _select_custom(option_chain, ltp, moneyness, offset)
+    return _select_custom(option_chain, ltp, moneyness, offset, option_type)
 
 
 # ---------------------------------------------------------------------------
@@ -55,7 +58,8 @@ def _select_custom(
     option_chain: dict,
     spot:         float,
     moneyness:    str,
-    offset:       int
+    offset:       int,
+    option_type:  str,
 ) -> tuple:
     # Finds the right strike based on moneyness bucket and numeric offset.
     strikes = sorted(option_chain.keys())
@@ -63,7 +67,7 @@ def _select_custom(
         return None, 0, "NO_STRIKES"
 
     atm_idx    = _find_atm_index(strikes, spot)
-    target_idx = _apply_offset(atm_idx, strikes, moneyness, offset)
+    target_idx = _apply_offset(atm_idx, strikes, moneyness, offset, option_type)
     strike     = strikes[target_idx]
     option     = option_chain.get(strike)
 
@@ -82,19 +86,27 @@ def _find_atm_index(strikes: list, spot: float) -> int:
     return min(range(len(strikes)), key=lambda i: abs(strikes[i] - spot))
 
 
-def _apply_offset(atm_idx: int, strikes: list, moneyness: str, offset: int) -> int:
-    # Shifts the ATM index toward the appropriate direction for OTM/ITM.
-    # For OTM CE: higher strikes (index + 1 + offset)
-    # For ITM CE: lower strikes (index - 1 - offset)
-    # Note: caller passes the correct chain (CE or PE), so OTM direction is always "up".
-    if moneyness == "ATM":
-        idx = atm_idx + offset
-    elif moneyness == "OTM":
-        idx = atm_idx + 1 + offset
-    elif moneyness == "ITM":
-        idx = atm_idx - 1 - offset
-    else:
-        idx = atm_idx
+def _apply_offset(atm_idx: int, strikes: list, moneyness: str, offset: int, option_type: str) -> int:
+    # Shifts the ATM index toward the correct moneyness direction for CE vs PE.
+    #
+    # Strikes are sorted ascending, so a higher index = higher strike.
+    #   CE: OTM = higher strikes (above spot), ITM = lower strikes (below spot)
+    #   PE: OTM = lower strikes  (below spot), ITM = higher strikes (above spot)
+    # We capture this with a direction multiplier so the same offset produces a
+    # symmetric, correct result for both option types.
+    #
+    #   strike_offset semantics: 0 = the ATM strike (for ATM bucket) or the
+    #   first ITM/OTM strike (for ITM/OTM buckets); N = N strikes further in
+    #   that direction.
+    otm_dir = 1 if str(option_type).upper() == "CE" else -1
+
+    m = str(moneyness).upper()
+    if m == "OTM":
+        idx = atm_idx + otm_dir * (1 + offset)
+    elif m == "ITM":
+        idx = atm_idx - otm_dir * (1 + offset)
+    else:  # ATM (default): offset moves outward (toward OTM) by `offset` strikes
+        idx = atm_idx + otm_dir * offset
 
     # Clamp to valid range; fall back to ATM on out-of-bounds
     if idx < 0 or idx >= len(strikes):

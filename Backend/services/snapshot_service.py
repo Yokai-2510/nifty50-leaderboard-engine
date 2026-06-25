@@ -3,7 +3,7 @@ snapshot_service — thread owner for time-based and event-based snapshot writes
 
 Flow:
   1. monitor_snapshots loop runs continuously (daemon thread).
-  2. Each cycle: check time-based triggers (pre-market 09:08, settlement 09:10, open 09:15, EOD 15:30).
+  2. Each cycle: check time-based triggers (pre-market 09:08, settlement 09:09, open 09:15, EOD 15:30).
   3. Each cycle: drain positions_closed_pending queue and persist each closed position to disk.
   4. During market hours: refresh live_leaderboard.csv at configured interval.
   5. Sleep dynamically: 0.5s near market open/EOD, 1.0s during trading, 5.0s off-hours.
@@ -184,12 +184,12 @@ def _check_time_based_snapshots(
                 save_pre_market_snapshot(state, "09_08")
                 snapshots_taken["pre_market_09_08"] = True
 
-    # Pre-market settlement 09:10
+    # Pre-market settlement 09:09
     # Also fires immediately if service restarted after window but market is still open
     if not snapshots_taken["pre_market_settlement_09_10"]:
         cfg = snapshot_config.get("pre_market_settlement_09_10", {})
         if cfg.get("enabled", True):
-            target     = cfg.get("time", "09:10:00")
+            target     = cfg.get("time", "09:09:00")
             window_sec = cfg.get("window_seconds", 300)
             h, m, s    = map(int, target.split(":"))
             past_target = current_t >= dt_time(h, m, s)
