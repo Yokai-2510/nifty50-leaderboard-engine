@@ -319,6 +319,48 @@ def _build_app():
         md["market_status"] = state.get("system", {}).get("market_status", "CLOSED")
         return md
 
+    @app.get("/market/option_volume")
+    def market_option_volume():
+        """Per-symbol option order-flow: CE/PE buy vs sell volume and delta.
+
+        Buy/sell volume is the session-cumulative, aggressor-classified traded
+        volume (quote rule), summed across all subscribed strikes per symbol.
+        Delta = Buy Volume - Sell Volume (net aggressive flow)."""
+        state = _state_ref
+        rows = []
+        try:
+            with state["locks"]["market_data"]:
+                options = state["market_data"]["options"]
+                for symbol, chains in options.items():
+                    ce_buy = ce_sell = pe_buy = pe_sell = 0
+                    for opt in chains.get("CE", {}).values():
+                        f = opt.get("flow", {})
+                        ce_buy  += int(f.get("buy_vol", 0))
+                        ce_sell += int(f.get("sell_vol", 0))
+                    for opt in chains.get("PE", {}).values():
+                        f = opt.get("flow", {})
+                        pe_buy  += int(f.get("buy_vol", 0))
+                        pe_sell += int(f.get("sell_vol", 0))
+                    if ce_buy or ce_sell or pe_buy or pe_sell:
+                        rows.append({
+                            "symbol":         symbol,
+                            "ce_buy_volume":  ce_buy,
+                            "ce_sell_volume": ce_sell,
+                            "ce_delta":       ce_buy - ce_sell,
+                            "pe_buy_volume":  pe_buy,
+                            "pe_sell_volume": pe_sell,
+                            "pe_delta":       pe_buy - pe_sell,
+                        })
+        except (KeyError, TypeError):
+            rows = []
+
+        rows.sort(key=lambda r: abs(r["ce_delta"]) + abs(r["pe_delta"]), reverse=True)
+        return {
+            "rows":         rows,
+            "market_status": state.get("system", {}).get("market_status", "CLOSED"),
+            "last_updated": datetime.now(_IST).isoformat(timespec="seconds"),
+        }
+
     # ── Positions ─────────────────────────────────────────────────────────
 
     @app.get("/positions")

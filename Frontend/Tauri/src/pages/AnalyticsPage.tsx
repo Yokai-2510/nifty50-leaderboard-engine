@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 
-type AnalyticsTab = "live_lb" | "pre_market" | "post_settlement" | "market_open" | "eod" | "overtakes";
+type AnalyticsTab = "live_lb" | "pre_market" | "post_settlement" | "market_open" | "eod" | "option_volume" | "overtakes";
 type LeaderboardSide = "gainers" | "losers";
 
 const TABS: { id: AnalyticsTab; label: string }[] = [
@@ -10,6 +10,7 @@ const TABS: { id: AnalyticsTab; label: string }[] = [
   { id: "post_settlement", label: "Post Settlement" },
   { id: "market_open", label: "Market Open" },
   { id: "eod", label: "EOD" },
+  { id: "option_volume", label: "Option Volume" },
   { id: "overtakes", label: "Overtake Logs" },
 ];
 
@@ -43,6 +44,18 @@ function formatVolume(v: number | undefined): string {
   return String(v);
 }
 
+function formatVolCell(v: number | undefined): string {
+  const n = Number(v ?? 0);
+  if (n === 0) return "0";
+  return formatVolume(Math.abs(n));
+}
+
+function formatDelta(v: number | undefined): string {
+  const n = Number(v ?? 0);
+  if (n === 0) return "0";
+  return `${n > 0 ? "+" : "-"}${formatVolume(Math.abs(n))}`;
+}
+
 function formatOvertakeTime(value: unknown): string {
   if (value === undefined || value === null || value === "") return "-";
   const text = String(value);
@@ -74,12 +87,15 @@ export function AnalyticsPage() {
   const [side, setSide] = useState<LeaderboardSide>("gainers");
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [overtakes, setOvertakes] = useState<Record<string, unknown>[]>([]);
+  const [optionVolume, setOptionVolume] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
   // Use ref to hold data so auto-refresh doesn't cause full re-mount
   const dataRef = useRef(data);
   dataRef.current = data;
+  const ovRef = useRef(optionVolume);
+  ovRef.current = optionVolume;
 
   const loadLiveLeaderboard = useCallback(async () => {
     // Only show loading spinner on first load, not on refresh
@@ -117,14 +133,28 @@ export function AnalyticsPage() {
     setLoading(false);
   }, [actions]);
 
+  const loadOptionVolume = useCallback(async () => {
+    // Spinner only on first load; subsequent refreshes update data in place.
+    if (!ovRef.current.length) setLoading(true);
+    try {
+      const result = await actions.getOptionVolume();
+      setOptionVolume(result?.rows ?? []);
+      const lu = result?.last_updated as string | undefined;
+      setLastUpdated(lu ?? new Date().toLocaleTimeString("en-IN", { hour12: false }));
+    } catch { /* keep previous data */ }
+    setLoading(false);
+  }, [actions]);
+
   useEffect(() => {
     setData(null);
     setOvertakes([]);
+    setOptionVolume([]);
     setLastUpdated(null);
     if (tab === "live_lb") void loadLiveLeaderboard();
     else if (tab === "overtakes") void loadOvertakes();
+    else if (tab === "option_volume") void loadOptionVolume();
     else void loadSnapshot(SNAPSHOT_MAP[tab] ?? tab);
-  }, [tab, loadLiveLeaderboard, loadSnapshot, loadOvertakes]);
+  }, [tab, loadLiveLeaderboard, loadSnapshot, loadOvertakes, loadOptionVolume]);
 
   // Auto-refresh live leaderboard every 2s — data-only update, no remount
   useEffect(() => {
@@ -132,6 +162,13 @@ export function AnalyticsPage() {
     const interval = setInterval(() => void loadLiveLeaderboard(), 2000);
     return () => clearInterval(interval);
   }, [tab, loadLiveLeaderboard]);
+
+  // Auto-refresh option volume every 2s while the tab is open
+  useEffect(() => {
+    if (tab !== "option_volume") return;
+    const interval = setInterval(() => void loadOptionVolume(), 2000);
+    return () => clearInterval(interval);
+  }, [tab, loadOptionVolume]);
 
   const leaderboard = data as Record<string, unknown> | null;
   const gainers = (leaderboard?.leaderboard as Record<string, unknown>)?.top_gainers as Record<string, unknown>[] ??
@@ -142,7 +179,7 @@ export function AnalyticsPage() {
   const activeList = side === "gainers" ? gainers : losers;
   const activeCount = activeList.length;
 
-  const isSnapshotTab = tab !== "live_lb" && tab !== "overtakes";
+  const isSnapshotTab = tab !== "live_lb" && tab !== "overtakes" && tab !== "option_volume";
   const snapshotEmpty = isSnapshotTab && !loading && (!data || (gainers.length === 0 && losers.length === 0));
 
   return (
@@ -165,7 +202,7 @@ export function AnalyticsPage() {
       )}
 
       {/* Leaderboard views (Live, Pre Market, Post Settlement, Market Open, EOD) */}
-      {tab !== "overtakes" && !loading && !snapshotEmpty && (
+      {tab !== "overtakes" && tab !== "option_volume" && !loading && !snapshotEmpty && (
         <section className="panel">
           {/* Header: Toggle + count + timestamp */}
           <div className="panel-head" style={{ justifyContent: "space-between" }}>
@@ -238,6 +275,60 @@ export function AnalyticsPage() {
                       <td style={{ fontFamily: "var(--font-mono)", color: "var(--muted)" }}>{formatVolume(item.volume as number)}</td>
                       <td className={pctClass(item.change_pct as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
                         {formatPct(item.change_pct as number)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Option Volume — per-symbol CE/PE executed buy vs sell flow */}
+      {tab === "option_volume" && !loading && (
+        <section className="panel">
+          <div className="panel-head" style={{ justifyContent: "space-between" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <h3>Option Volume</h3>
+              <span className="text-muted text-sm" style={{ fontWeight: 500 }}>{optionVolume.length} symbols</span>
+            </div>
+            {lastUpdated && <span className="text-muted text-xs">Last updated: {lastUpdated}</span>}
+          </div>
+          <div className="text-muted text-xs" style={{ padding: "0 0 8px" }}>
+            Session-cumulative executed volume classified by aggressor (quote rule). Delta = Buy − Sell.
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>CE Buy Vol</th>
+                  <th>CE Sell Vol</th>
+                  <th>CE Delta</th>
+                  <th>PE Buy Vol</th>
+                  <th>PE Sell Vol</th>
+                  <th>PE Delta</th>
+                </tr>
+              </thead>
+              <tbody>
+                {optionVolume.length === 0 ? (
+                  <tr><td colSpan={7} style={{ textAlign: "center", padding: 32 }}>
+                    <span className="text-muted">No option volume yet (accumulates during market hours)</span>
+                  </td></tr>
+                ) : (
+                  optionVolume.map((row, i) => (
+                    <tr key={String(row.symbol ?? i)}>
+                      <td style={{ fontWeight: 600 }}>{String(row.symbol ?? "-")}</td>
+                      <td style={{ fontFamily: "var(--font-mono)" }}>{formatVolCell(row.ce_buy_volume as number)}</td>
+                      <td style={{ fontFamily: "var(--font-mono)" }}>{formatVolCell(row.ce_sell_volume as number)}</td>
+                      <td className={pctClass(row.ce_delta as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                        {formatDelta(row.ce_delta as number)}
+                      </td>
+                      <td style={{ fontFamily: "var(--font-mono)" }}>{formatVolCell(row.pe_buy_volume as number)}</td>
+                      <td style={{ fontFamily: "var(--font-mono)" }}>{formatVolCell(row.pe_sell_volume as number)}</td>
+                      <td className={pctClass(row.pe_delta as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                        {formatDelta(row.pe_delta as number)}
                       </td>
                     </tr>
                   ))

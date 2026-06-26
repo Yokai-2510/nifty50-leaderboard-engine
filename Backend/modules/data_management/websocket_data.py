@@ -175,8 +175,75 @@ def _update_options(state, option_map):
                 option_dict["tbq"] = int(ff.get('tbq', 0))
                 option_dict["tsq"] = int(ff.get('tsq', 0))
 
+                # ── Order-flow accumulation (executed buy vs sell volume) ──────
+                # Upstox does not expose aggressor side, so we classify each
+                # volume increment (Δvtt) with the quote rule (Lee-Ready):
+                #   trade price >= best ask  -> buyer-initiated  (buy volume)
+                #   trade price <= best bid  -> seller-initiated (sell volume)
+                #   otherwise                -> tick rule, then midpoint tie-break
+                # Using Δvtt (not ltq) makes this robust to our sampling cadence:
+                # it captures all traded volume even if individual ticks are missed.
+                # Accumulators live on the option_dict and reset naturally each day
+                # when the chain is rebuilt at pre-market.
+                _accumulate_option_flow(
+                    option_dict,
+                    vtt_now=int(ff.get('vtt', 0) or 0),
+                    ltp=float(ltpc.get('ltp', 0) or 0),
+                    bid=option_dict["best_bid"]["price"],
+                    ask=option_dict["best_ask"]["price"],
+                )
+
             except Exception:
                 continue
+
+
+def _accumulate_option_flow(option_dict, vtt_now: int, ltp: float, bid: float, ask: float) -> None:
+    """Classify the volume traded since the last tick into buy/sell buckets.
+
+    Stores running totals under option_dict["flow"]:
+      buy_vol, sell_vol  — session-cumulative aggressor-classified volume
+      _prev_vtt, _prev_ltp — internal state for delta + tick-rule fallback
+    """
+    flow = option_dict.get("flow")
+    if flow is None:
+        flow = {"buy_vol": 0, "sell_vol": 0, "_prev_vtt": None, "_prev_ltp": None}
+        option_dict["flow"] = flow
+
+    prev_vtt = flow["_prev_vtt"]
+    if prev_vtt is None:
+        # First tick of the session for this strike — set a baseline so we never
+        # mis-classify the pre-existing cumulative volume backlog.
+        flow["_prev_vtt"] = vtt_now
+        flow["_prev_ltp"] = ltp
+        return
+
+    dvol = vtt_now - prev_vtt
+    if dvol <= 0:
+        # No new trades (==0) or a counter reset/rollover (<0): just re-baseline.
+        if dvol < 0:
+            flow["_prev_vtt"] = vtt_now
+            flow["_prev_ltp"] = ltp
+        return
+
+    if ask > 0 and ltp >= ask:
+        flow["buy_vol"] += dvol
+    elif bid > 0 and ltp <= bid:
+        flow["sell_vol"] += dvol
+    else:
+        prev_ltp = flow["_prev_ltp"] or ltp
+        if ltp > prev_ltp:
+            flow["buy_vol"] += dvol
+        elif ltp < prev_ltp:
+            flow["sell_vol"] += dvol
+        else:
+            mid = (bid + ask) / 2 if (bid > 0 and ask > 0) else ltp
+            if ltp >= mid:
+                flow["buy_vol"] += dvol
+            else:
+                flow["sell_vol"] += dvol
+
+    flow["_prev_vtt"] = vtt_now
+    flow["_prev_ltp"] = ltp
 
 
 def _update_nifty(state):

@@ -37,6 +37,7 @@ export interface RuntimeActions {
   loadLogFiles: () => Promise<LogFileMeta[]>;
   loadLogContent: (filepath: string, level: string, search: string, tags: string) => Promise<string[]>;
   getMarketData: () => Promise<Record<string, unknown> | null>;
+  getOptionVolume: () => Promise<{ rows: Record<string, unknown>[]; last_updated?: string } | null>;
   getSnapshotData: (name: string) => Promise<Record<string, unknown> | null>;
   getOvertakeLogs: () => Promise<Record<string, unknown>[] | null>;
   getReportDates: () => Promise<string[]>;
@@ -481,6 +482,10 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     try { return await client.getMarketData() as Record<string, unknown>; } catch { return null; }
   }, [client]);
 
+  const getOptionVolume = useCallback(async (): Promise<{ rows: Record<string, unknown>[]; last_updated?: string } | null> => {
+    try { return await client.getOptionVolume(); } catch { return null; }
+  }, [client]);
+
   const getSnapshotData = useCallback(async (name: string): Promise<Record<string, unknown> | null> => {
     try { return await client.getSnapshotData(name); } catch { return null; }
   }, [client]);
@@ -569,6 +574,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getSnapshotData, getOvertakeLogs, getReportDates,
     getReportPositions, getReportTrades, getReportSignals, getReportOverview, getReportDownloadUrl, setAutoContinue,
     validateCreds, retryPhase1,
+    getOptionVolume,
   };
 
   const stableActions = useMemo<RuntimeActions>(() => ({
@@ -584,6 +590,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     loadLogFiles: () => actionsRef.current.loadLogFiles(),
     loadLogContent: (...a) => actionsRef.current.loadLogContent(...a),
     getMarketData: () => actionsRef.current.getMarketData(),
+    getOptionVolume: () => actionsRef.current.getOptionVolume(),
     getSnapshotData: (n) => actionsRef.current.getSnapshotData(n),
     getOvertakeLogs: () => actionsRef.current.getOvertakeLogs(),
     getReportDates: () => actionsRef.current.getReportDates(),

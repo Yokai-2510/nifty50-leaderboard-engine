@@ -218,6 +218,14 @@ export class ApiClient {
     }>("GET", "/market/data");
   }
 
+  getOptionVolume() {
+    return this.request<{
+      rows: Record<string, unknown>[];
+      market_status?: string;
+      last_updated?: string;
+    }>("GET", "/market/option_volume");
+  }
+
   getLogFiles() {
     return this.request<LogFileMeta[]>("GET", "/logs/files");
   }
