@@ -1,0 +1,5 @@
+{
+  "installCommand": "cd Frontend/Tauri && npm install",
+  "buildCommand": "cd Frontend/Tauri && npm run build",
+  "outputDirectory": "Frontend/Tauri/dist"
+}

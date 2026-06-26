@@ -49,7 +49,7 @@
     "instruments": {
       "master_filename": "master.json",
       "master_gz_filename": "master.json.gz",
-      "atm_strike_range": 10,
+      "atm_strike_range": 8,
       "segments": {
         "stocks": "NSE_EQ",
         "options": "NSE_FO"
