@@ -38,7 +38,7 @@ const DETAIL_TABS: { id: DetailCategory; label: string }[] = [
   { id: "advanced", label: "Advanced" },
 ];
 
-function DetailPanel({ pos }: { pos: PositionRecord }) {
+export function DetailPanel({ pos }: { pos: PositionRecord }) {
   const [cat, setCat] = useState<DetailCategory>("position");
 
   function getFields(): Record<string, unknown> {

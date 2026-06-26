@@ -1,28 +1,14 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
+import type { PositionRecord } from "../types";
+import { DetailPanel } from "./TradesPage";
 
-type ReportTab = "overview" | "positions" | "trades" | "signals";
+type ReportTab = "overview" | "trades" | "signals";
 
 const REPORT_TABS: { id: ReportTab; label: string }[] = [
   { id: "overview", label: "Overview" },
-  { id: "positions", label: "Positions Summary" },
   { id: "trades", label: "Trades Detail" },
   { id: "signals", label: "Signals Log" },
-];
-
-/* -- Positions Summary columns --------------------------------- */
-const POSITION_COLUMNS = [
-  { key: "symbol", label: "Symbol" },
-  { key: "option_type", label: "Type" },
-  { key: "strike", label: "Strike" },
-  { key: "entry_price", label: "Entry" },
-  { key: "exit_price", label: "Exit" },
-  { key: "entry_time", label: "Entry Time" },
-  { key: "exit_time", label: "Exit Time" },
-  { key: "pnl", label: "PnL" },
-  { key: "pnl_pct", label: "PnL %" },
-  { key: "trigger", label: "Trigger" },
-  { key: "hold_time", label: "Hold Time" },
 ];
 
 /* -- Trades Detail columns ------------------------------------- */
@@ -91,6 +77,32 @@ function todayDateStr(): string {
   return `${y}-${m}-${d}`;
 }
 
+/* -- Map a full position record to the Trades Detail row fields -- */
+function tradeRowFields(pos: PositionRecord): Record<string, unknown> {
+  const inst = pos.instrument_details ?? {};
+  const ent  = pos.entry_details ?? {};
+  const ext  = pos.exit_details ?? {};
+  const stat = pos.position_stats ?? {};
+  const pd   = pos.position_details ?? {};
+  return {
+    symbol:      inst.symbol ?? inst.trading_symbol ?? "",
+    category:    pd.category ?? "",
+    option_type: inst.option_type ?? "",
+    strike:      inst.strike ?? 0,
+    direction:   pd.direction ?? "",
+    entry_price: Number(ent.filled_price ?? 0),
+    exit_price:  Number(ext.filled_price ?? 0),
+    entry_time:  ent.fill_time_ist ?? "",
+    exit_time:   ext.fill_time_ist ?? "",
+    quantity:    Number(inst.quantity ?? 0),
+    pnl:         Number(stat.final_pnl ?? stat.pnl ?? 0),
+    pnl_pct:     Number(stat.final_pnl_pct ?? stat.pnl_pct ?? 0),
+    trigger:     ext.trigger ?? "",
+    outcome:     pd.outcome ?? "",
+    hold_time:   `${Number(stat.holding_time_seconds ?? 0).toFixed(0)}s`,
+  };
+}
+
 /* -- Overview Panel -------------------------------------------- */
 function OverviewPanel({ overview }: { overview: Record<string, unknown> | null }) {
   if (!overview) return <p className="text-muted" style={{ padding: 32, textAlign: "center" }}>No data for this date</p>;
@@ -147,13 +159,41 @@ function OverviewPanel({ overview }: { overview: Record<string, unknown> | null 
   );
 }
 
+function renderCellValue(col: { key: string }, row: Record<string, unknown>): ReactNode {
+  const val = row[col.key];
+  const isPnl = col.key.includes("pnl") || col.key.includes("profit") || col.key.includes("loss");
+  const isNum = typeof val === "number";
+
+  if (col.key === "entry_time" || col.key === "exit_time") {
+    return <span className="text-mono text-xs">{formatReportTime(val)}</span>;
+  }
+  if (col.key === "status") {
+    const s = String(val ?? "-");
+    const isPass = s.toUpperCase() === "PASSED" || s.toUpperCase() === "ACCEPTED";
+    return <span className={`badge ${isPass ? "green" : "red"}`}>{s}</span>;
+  }
+  if (col.key === "pnl_pct" && isNum) {
+    const v = val as number;
+    return <span className={pnlClass(v)} style={{ fontFamily: "var(--font-mono)" }}>{`${v >= 0 ? "+" : ""}${v.toFixed(2)}%`}</span>;
+  }
+  if (isPnl && isNum) {
+    return <span className={pnlClass(val as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRupee(val as number)}</span>;
+  }
+  if (isNum) {
+    return <span style={{ fontFamily: "var(--font-mono)" }}>{(val as number).toFixed(2)}</span>;
+  }
+  return String(val ?? "-");
+}
+
 export function ReportsPage() {
   const actions = useRuntimeActions();
   const [dates, setDates] = useState<string[]>([]);
   const [selectedDate, setSelectedDate] = useState("");
   const [tab, setTab] = useState<ReportTab>("overview");
-  const [data, setData] = useState<Record<string, unknown>[]>([]);
+  const [signals, setSignals] = useState<Record<string, unknown>[]>([]);
+  const [trades, setTrades] = useState<PositionRecord[]>([]);
   const [overview, setOverview] = useState<Record<string, unknown> | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingDates, setLoadingDates] = useState(true);
   const today = todayDateStr();
@@ -174,29 +214,30 @@ export function ReportsPage() {
     return () => { cancelled = true; };
   }, [actions, today]);
 
-  // Reports are always sourced from the per-date disk endpoints. These read the
-  // immutable per-date artifacts (POS_*.json / positions_summary.csv) and work for
-  // *today* mid-session too (files are written the moment a position closes), so
-  // Overview / Positions Summary stay consistent with Trades Detail regardless of
-  // volatile in-memory state.
+  // Reports are always sourced from the per-date disk endpoints, so they stay
+  // consistent regardless of volatile in-memory state. Trades Detail uses the
+  // full position records (nested schema) so each row can expand to show the
+  // complete trade breakdown, same as Closed Trades on the Trades page.
   const loadData = useCallback(async () => {
     if (!selectedDate) return;
     setLoading(true);
+    setExpandedId(null);
     try {
       if (tab === "overview") {
         const result = await actions.getReportOverview(selectedDate);
         setOverview(result);
-        setData([]);
+      } else if (tab === "trades") {
+        const result = await actions.getReportPositionsFull(selectedDate);
+        setTrades(result);
+        setOverview(null);
       } else {
-        let result: Record<string, unknown>[] = [];
-        if (tab === "positions") result = await actions.getReportPositions(selectedDate);
-        else if (tab === "trades") result = await actions.getReportTrades(selectedDate);
-        else result = await actions.getReportSignals(selectedDate);
-        setData(result);
+        const result = await actions.getReportSignals(selectedDate);
+        setSignals(result);
         setOverview(null);
       }
     } catch {
-      setData([]);
+      setTrades([]);
+      setSignals([]);
       setOverview(null);
     } finally {
       setLoading(false);
@@ -208,74 +249,32 @@ export function ReportsPage() {
   }, [selectedDate, tab, loadData]);
 
   const downloadUrl = selectedDate ? actions.getReportDownloadUrl(selectedDate) : "";
-  // Show the "populating" notice only when today genuinely has no data yet.
+  const recordCount = tab === "trades" ? trades.length : tab === "signals" ? signals.length : 0;
+  const tableEmpty = tab === "trades" ? trades.length === 0 : signals.length === 0;
   const overviewEmpty = !overview || Number(overview.total_trades ?? 0) === 0;
   const showTodayClosedNotice =
     isTodaySelected && tab !== "signals" &&
-    (tab === "overview" ? overviewEmpty : data.length === 0);
+    (tab === "overview" ? overviewEmpty : tableEmpty);
 
-  /* -- Compute summary stats for positions tab ----------------- */
-  const summary = (() => {
-    if (tab !== "positions" || data.length === 0) return null;
-    let totalPnl = 0;
-    let wins = 0;
-    let losses = 0;
-    for (const row of data) {
-      const pnl = typeof row.pnl === "number" ? row.pnl : 0;
-      totalPnl += pnl;
-      if (pnl >= 0) wins++;
-      else losses++;
-    }
-    const total = wins + losses;
-    const winRate = total > 0 ? ((wins / total) * 100).toFixed(1) : "0";
-    return { totalPnl, wins, losses, total, winRate };
-  })();
-
-  /* -- Render columns based on tab ----------------------------- */
-  function getColumns(): { key: string; label: string }[] {
-    if (tab === "positions") return POSITION_COLUMNS;
-    if (tab === "trades") return TRADE_COLUMNS;
-    if (tab === "signals") return SIGNAL_COLUMNS;
-    return [];
-  }
-
-  const columns = getColumns();
   const emptyMessage = showTodayClosedNotice
     ? TODAY_REPORT_NOTICE
     : selectedDate
       ? "No data for this date"
       : "Select a date to view reports";
 
-  function renderCellValue(col: { key: string }, row: Record<string, unknown>): ReactNode {
-    const val = row[col.key];
-    const isPnl = col.key.includes("pnl") || col.key.includes("profit") || col.key.includes("loss");
-    const isNum = typeof val === "number";
-
-    if (col.key === "entry_time" || col.key === "exit_time") {
-      return <span className="text-mono text-xs">{formatReportTime(val)}</span>;
+  /* -- Trades Detail summary (totals row) ---------------------- */
+  const tradeSummary = (() => {
+    if (tab !== "trades" || trades.length === 0) return null;
+    let totalPnl = 0, wins = 0, losses = 0;
+    for (const pos of trades) {
+      const pnl = Number(pos.position_stats?.final_pnl ?? pos.position_stats?.pnl ?? 0);
+      totalPnl += pnl;
+      if (pnl >= 0) wins++; else losses++;
     }
-
-    if (col.key === "status") {
-      const s = String(val ?? "-");
-      const isPass = s.toUpperCase() === "PASSED" || s.toUpperCase() === "ACCEPTED";
-      return <span className={`badge ${isPass ? "green" : "red"}`}>{s}</span>;
-    }
-
-    if (col.key === "pnl_pct" && isNum) {
-      const v = val as number;
-      return <span className={pnlClass(v)} style={{ fontFamily: "var(--font-mono)" }}>{`${v >= 0 ? "+" : ""}${v.toFixed(2)}%`}</span>;
-    }
-
-    if (isPnl && isNum) {
-      return <span className={pnlClass(val as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRupee(val as number)}</span>;
-    }
-
-    if (isNum) {
-      return <span style={{ fontFamily: "var(--font-mono)" }}>{(val as number).toFixed(2)}</span>;
-    }
-
-    return String(val ?? "-");
-  }
+    const total = wins + losses;
+    const winRate = total > 0 ? ((wins / total) * 100).toFixed(1) : "0";
+    return { totalPnl, wins, losses, total, winRate };
+  })();
 
   return (
     <div className="page-stack">
@@ -290,22 +289,12 @@ export function ReportsPage() {
               {dates.map((d) => <option key={d} value={d}>{d}</option>)}
             </select>
           ) : (
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              style={{ width: 180 }}
-            />
+            <input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} style={{ width: 180 }} />
           )}
         </div>
         {downloadUrl && (
-          <a
-            href={downloadUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn primary"
-            style={{ textDecoration: "none", padding: "8px 20px", fontSize: 13, fontWeight: 600 }}
-          >
+          <a href={downloadUrl} target="_blank" rel="noopener noreferrer" className="btn primary"
+            style={{ textDecoration: "none", padding: "8px 20px", fontSize: 13, fontWeight: 600 }}>
             Download Excel
           </a>
         )}
@@ -337,53 +326,106 @@ export function ReportsPage() {
         </section>
       )}
 
-      {/* Data Table (positions, trades, signals) */}
-      {!loading && tab !== "overview" && (
+      {/* Trades Detail Tab — expandable rows */}
+      {!loading && tab === "trades" && (
         <section className="panel">
           <div className="panel-head">
-            <h3>{REPORT_TABS.find((t) => t.id === tab)?.label}</h3>
-            <span className="text-muted text-xs">{data.length} records</span>
+            <h3>Trades Detail</h3>
+            <span className="text-muted text-xs">{recordCount} records</span>
           </div>
           <div className="table-wrap" style={{ maxHeight: 600 }}>
             <table>
               <thead>
                 <tr>
-                  {columns.map((col) => (
+                  {TRADE_COLUMNS.map((col) => (
+                    <th key={col.key} style={{ textTransform: "capitalize" }}>{col.label}</th>
+                  ))}
+                  <th style={{ width: 32 }}></th>
+                </tr>
+              </thead>
+              <tbody>
+                {trades.length === 0 ? (
+                  <tr>
+                    <td colSpan={TRADE_COLUMNS.length + 1} style={{ textAlign: "center", padding: 32 }}>
+                      <span className="text-muted">{emptyMessage}</span>
+                    </td>
+                  </tr>
+                ) : (
+                  trades.map((pos, i) => {
+                    const row = tradeRowFields(pos);
+                    const id = String(pos.position_details?.id ?? `trade-${i}`);
+                    const isExpanded = expandedId === id;
+                    return [
+                      <tr key={id}>
+                        {TRADE_COLUMNS.map((col) => (
+                          <td key={col.key}>{renderCellValue(col, row)}</td>
+                        ))}
+                        <td>
+                          <button type="button" className="btn ghost mini"
+                            title={isExpanded ? "Collapse" : "Expand details"}
+                            onClick={() => setExpandedId(isExpanded ? null : id)}>
+                            {isExpanded ? "▼" : "▶"}
+                          </button>
+                        </td>
+                      </tr>,
+                      isExpanded ? (
+                        <tr key={`${id}-detail`}>
+                          <td colSpan={TRADE_COLUMNS.length + 1} style={{ padding: 0 }}>
+                            <DetailPanel pos={pos} />
+                          </td>
+                        </tr>
+                      ) : null,
+                    ];
+                  })
+                )}
+                {tradeSummary && (
+                  <tr style={{ borderTop: "2px solid var(--border)", fontWeight: 700 }}>
+                    <td colSpan={Math.max(TRADE_COLUMNS.length - 5, 1)} style={{ textAlign: "right" }}>Totals:</td>
+                    <td className={pnlClass(tradeSummary.totalPnl)} style={{ fontFamily: "var(--font-mono)" }}>
+                      {formatRupee(tradeSummary.totalPnl)}
+                    </td>
+                    <td colSpan={2}></td>
+                    <td className="text-muted text-xs">W/L: {tradeSummary.wins}/{tradeSummary.losses} ({tradeSummary.winRate}%)</td>
+                    <td className="text-muted text-xs">{tradeSummary.total} trades</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Signals Log Tab */}
+      {!loading && tab === "signals" && (
+        <section className="panel">
+          <div className="panel-head">
+            <h3>Signals Log</h3>
+            <span className="text-muted text-xs">{recordCount} records</span>
+          </div>
+          <div className="table-wrap" style={{ maxHeight: 600 }}>
+            <table>
+              <thead>
+                <tr>
+                  {SIGNAL_COLUMNS.map((col) => (
                     <th key={col.key} style={{ textTransform: "capitalize" }}>{col.label}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {data.length === 0 ? (
+                {signals.length === 0 ? (
                   <tr>
-                    <td colSpan={columns.length || 1} style={{ textAlign: "center", padding: 32 }}>
-                      <span className="text-muted">{emptyMessage}</span>
+                    <td colSpan={SIGNAL_COLUMNS.length} style={{ textAlign: "center", padding: 32 }}>
+                      <span className="text-muted">{selectedDate ? "No data for this date" : "Select a date to view reports"}</span>
                     </td>
                   </tr>
                 ) : (
-                  data.map((row, i) => (
+                  signals.map((row, i) => (
                     <tr key={i}>
-                      {columns.map((col) => (
+                      {SIGNAL_COLUMNS.map((col) => (
                         <td key={col.key}>{renderCellValue(col, row)}</td>
                       ))}
                     </tr>
                   ))
-                )}
-                {/* Summary row for positions tab */}
-                {summary && (
-                  <tr style={{ borderTop: "2px solid var(--border)", fontWeight: 700 }}>
-                    <td colSpan={Math.max(columns.length - 3, 1)} style={{ textAlign: "right" }}>Totals:</td>
-                    <td className={pnlClass(summary.totalPnl)} style={{ fontFamily: "var(--font-mono)" }}>
-                      {formatRupee(summary.totalPnl)}
-                    </td>
-                    <td></td>
-                    <td className="text-muted text-xs">
-                      W/L: {summary.wins}/{summary.losses} ({summary.winRate}%)
-                    </td>
-                    <td className="text-muted text-xs">
-                      {summary.total} trades
-                    </td>
-                  </tr>
                 )}
               </tbody>
             </table>

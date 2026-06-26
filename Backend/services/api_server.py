@@ -940,6 +940,25 @@ def _build_app():
                     continue
         return {"positions": positions}
 
+    @app.get("/reports/{date}/positions/full")
+    def report_positions_full(date: str):
+        """Return full position records (nested schema) for a date, for the
+        Reports → Trades Detail expandable detail panel (same shape the Trades
+        page uses for closed positions)."""
+        positions = []
+        for strat_dir in _strategy_dirs(date):
+            positions_dir = strat_dir / "orders" / "positions"
+            if not positions_dir.exists():
+                continue
+            for fp in sorted(positions_dir.glob("*.json")):
+                try:
+                    raw = json.loads(fp.read_text(encoding="utf-8"))
+                    pos = raw.get("position_data", raw)
+                    positions.append(pos)
+                except Exception:
+                    continue
+        return {"positions": positions}
+
     @app.get("/reports/{date}/trades")
     def report_trades(date: str):
         """Return closed trades for a given date (from positions_summary.csv)."""

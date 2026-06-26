@@ -42,6 +42,7 @@ export interface RuntimeActions {
   getOvertakeLogs: () => Promise<Record<string, unknown>[] | null>;
   getReportDates: () => Promise<string[]>;
   getReportPositions: (date: string) => Promise<Record<string, unknown>[]>;
+  getReportPositionsFull: (date: string) => Promise<PositionRecord[]>;
   getReportTrades: (date: string) => Promise<Record<string, unknown>[]>;
   getReportSignals: (date: string) => Promise<Record<string, unknown>[]>;
   getReportOverview: (date: string) => Promise<Record<string, unknown> | null>;
@@ -511,6 +512,13 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     } catch { return []; }
   }, [client]);
 
+  const getReportPositionsFull = useCallback(async (date: string): Promise<PositionRecord[]> => {
+    try {
+      const result = await client.getReportPositionsFull(date);
+      return (result?.positions ?? []) as PositionRecord[];
+    } catch { return []; }
+  }, [client]);
+
   const getReportTrades = useCallback(async (date: string): Promise<Record<string, unknown>[]> => {
     try {
       const result = await client.getReportTrades(date);
@@ -574,7 +582,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getSnapshotData, getOvertakeLogs, getReportDates,
     getReportPositions, getReportTrades, getReportSignals, getReportOverview, getReportDownloadUrl, setAutoContinue,
     validateCreds, retryPhase1,
-    getOptionVolume,
+    getOptionVolume, getReportPositionsFull,
   };
 
   const stableActions = useMemo<RuntimeActions>(() => ({
@@ -595,6 +603,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getOvertakeLogs: () => actionsRef.current.getOvertakeLogs(),
     getReportDates: () => actionsRef.current.getReportDates(),
     getReportPositions: (d) => actionsRef.current.getReportPositions(d),
+    getReportPositionsFull: (d) => actionsRef.current.getReportPositionsFull(d),
     getReportTrades: (d) => actionsRef.current.getReportTrades(d),
     getReportSignals: (d) => actionsRef.current.getReportSignals(d),
     getReportOverview: (d) => actionsRef.current.getReportOverview(d),

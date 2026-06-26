@@ -284,6 +284,10 @@ export class ApiClient {
     return this.request<{ positions: Record<string, unknown>[] }>("GET", `/reports/${date}/positions`);
   }
 
+  getReportPositionsFull(date: string) {
+    return this.request<{ positions: Record<string, unknown>[] }>("GET", `/reports/${date}/positions/full`);
+  }
+
   getReportTrades(date: string) {
     return this.request<{ trades: Record<string, unknown>[] }>("GET", `/reports/${date}/trades`);
   }

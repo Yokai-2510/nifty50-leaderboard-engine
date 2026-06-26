@@ -119,6 +119,7 @@ def _try_bootstrap(state: dict) -> None:
         return
 
     detect_epoch = time.time()
+    snapshots_path = state["config"]["paths"]["snapshots"]
 
     for entry_data, category in [(gainers[0], "GAINER"), (losers[0], "LOSER")]:
         symbol   = entry_data["symbol"]
@@ -138,8 +139,12 @@ def _try_bootstrap(state: dict) -> None:
             signal = _build_signal(symbol, category, decision, {}, detect_epoch,
                                    is_bootstrap=True, bias_data=bias_data)
             _emit_signal(state, signal)
+            # Persist to signals_summary.csv so bootstrap (market-open) signals
+            # show up in the Reports → Signals Log, same as overtake signals.
+            _write_signal_csv(state, signal, snapshots_path)
             _log.info(f"BOOTSTRAP {symbol} ({category}) → {decision.option_type}")
         else:
+            _write_rejected_csv(state, symbol, category, {}, decision.reject_reason, snapshots_path)
             _log.info(f"BOOTSTRAP {symbol} ({category}) rejected: {decision.reject_reason}")
 
     state["strategy"]["state"]["market_open_bootstrap_done"] = True
