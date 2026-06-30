@@ -80,6 +80,21 @@ def _is_market_open(state: dict) -> bool:
 # Bootstrap
 # ---------------------------------------------------------------------------
 
+def _tick_is_fresh(ltt_value, since_epoch: float) -> bool:
+    # True if the instrument's last-trade-time is at/after market open, i.e. a
+    # real post-open tick has arrived. Guards against entering on a stale
+    # pre-open / post-settlement LTP (which would record a wrong entry price).
+    try:
+        ltt = float(ltt_value)
+    except (TypeError, ValueError):
+        return False
+    if ltt <= 0:
+        return False
+    if ltt > 1e12:          # epoch milliseconds -> seconds
+        ltt /= 1000.0
+    return ltt >= since_epoch
+
+
 def _try_bootstrap(state: dict) -> None:
     # Fires once at market open (9:15) to enter the top gainer and top loser.
     # Only allowed within the first 60 seconds after market open — prevents
@@ -120,9 +135,21 @@ def _try_bootstrap(state: dict) -> None:
 
     detect_epoch = time.time()
     snapshots_path = state["config"]["paths"]["snapshots"]
+    market_open_epoch = market_open_time.timestamp()
+    entered = state["strategy"]["state"].setdefault("bootstrap_entered", [])
 
     for entry_data, category in [(gainers[0], "GAINER"), (losers[0], "LOSER")]:
-        symbol   = entry_data["symbol"]
+        if category in entered:
+            continue
+        symbol = entry_data["symbol"]
+
+        # Gate 1: the underlying stock must have a live post-open tick, so the
+        # ATM/spot used for selection is real (not the pre-open value).
+        with state["locks"]["market_data"]:
+            stock_ltt = state["market_data"]["stocks"].get(symbol, {}).get("ltt", 0)
+        if not _tick_is_fresh(stock_ltt, market_open_epoch):
+            continue  # no live stock tick yet — retry next cycle (within 60s window)
+
         decision = evaluate_bootstrap_entry(state, symbol, category)
 
         change_pct = entry_data.get("change_pct", 0.0)
@@ -136,18 +163,30 @@ def _try_bootstrap(state: dict) -> None:
         }
 
         if decision.passed:
+            # Gate 2: the selected option must also have a live post-open tick,
+            # otherwise entry_price would be the stale pre-open / settlement LTP.
+            opt_ltt = (decision.option or {}).get("ltpc", {}).get("ltt", 0)
+            if not _tick_is_fresh(opt_ltt, market_open_epoch):
+                continue  # wait for the option's first live tick — retry next cycle
+
             signal = _build_signal(symbol, category, decision, {}, detect_epoch,
                                    is_bootstrap=True, bias_data=bias_data)
             _emit_signal(state, signal)
             # Persist to signals_summary.csv so bootstrap (market-open) signals
             # show up in the Reports → Signals Log, same as overtake signals.
             _write_signal_csv(state, signal, snapshots_path)
-            _log.info(f"BOOTSTRAP {symbol} ({category}) → {decision.option_type}")
+            entered.append(category)
+            _log.info(f"BOOTSTRAP {symbol} ({category}) → {decision.option_type} "
+                      f"@ {signal['entry_price']} (first live tick confirmed)")
         else:
             _write_rejected_csv(state, symbol, category, {}, decision.reject_reason, snapshots_path)
+            entered.append(category)
             _log.info(f"BOOTSTRAP {symbol} ({category}) rejected: {decision.reject_reason}")
 
-    state["strategy"]["state"]["market_open_bootstrap_done"] = True
+    # Only finish once both sides are handled; otherwise keep retrying each cycle
+    # until their first live ticks arrive (the 60s window guard above caps this).
+    if len(entered) >= 2:
+        state["strategy"]["state"]["market_open_bootstrap_done"] = True
 
 
 # ---------------------------------------------------------------------------
