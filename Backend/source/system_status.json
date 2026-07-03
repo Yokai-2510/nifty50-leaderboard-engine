@@ -6,24 +6,24 @@
     "system_start_time": 1770957565
   },
   "authentication": {
-    "last_token_fetch": 1772710651,
-    "last_token_fetch_ist": "2026-03-05 17:07:31",
-    "status": "FAILED"
+    "last_token_fetch": 1783046879,
+    "last_token_fetch_ist": "2026-07-03T08:17:59+05:30",
+    "status": "VALID"
   },
   "data_fetches": {
     "nifty_50": {
-      "last_fetch": 1772544204,
-      "last_fetch_ist": "2026-03-03 18:53:24",
+      "last_fetch": 1783045814,
+      "last_fetch_ist": "2026-07-03T08:00:14+05:30",
       "symbols_count": 50,
       "status": "SUCCESS"
     },
     "instruments": {
-      "last_fetch": 1772545795,
-      "last_fetch_ist": "2026-03-03 19:19:55",
+      "last_fetch": 1783045818,
+      "last_fetch_ist": "2026-07-03T08:00:18+05:30",
       "stocks_mapped": 50,
       "options_underlyings": 50,
-      "total_ce_strikes": 637,
-      "total_pe_strikes": 646,
+      "total_ce_strikes": 835,
+      "total_pe_strikes": 835,
       "status": "SUCCESS"
     }
   },

@@ -47,6 +47,7 @@ State access (the ONLY state reads/writes in this module):
   READ  : state["config"]["websocket"]                 — for heartbeat_interval
   READ  : state["system"]["is_running"]                — loop exit condition
   WRITE : state["market_data"]["_raw_feeds"]           — raw feed dump (under lock)
+  WRITE : state["market_data"]["_feed_ts"]             — broker packet time, ms (under lock)
   WRITE : state["system"]["heartbeats"]["websocket_io"] — heartbeat timestamp
 
 Auto-reconnect: enabled (10 attempts, 5 s interval).
@@ -104,20 +105,44 @@ def _run_io(state: dict) -> None:
     connection_start = [0]
     last_log         = [time.time()]
 
+    dyn_cfg    = state["config"]["instruments"].get("dynamic_subscription", {})
+    dynamic_on = dyn_cfg.get("enabled", False)
+
     def on_open():
         connection_start[0] = time.time()
-        streamer.subscribe(instruments, "full")
-        print(
-            f"[WS] Connected — {len(instruments)} instruments subscribed"
-            f" at {time.strftime('%H:%M:%S')}"
-        )
+        if dynamic_on:
+            from data_management.subscription_manager import compute_desired_instruments
+            sub_range = int(dyn_cfg.get("subscribe_range", 8))
+            guard     = int(dyn_cfg.get("min_desired_guard", 20))
+            initial   = compute_desired_instruments(state, sub_range)
+            if len(initial) < guard:
+                initial = set(instruments)   # spots not ready yet — subscribe full mapped set
+            streamer.subscribe(list(initial), "full")
+            with state["locks"]["market_data"]:
+                state["market_data"]["_subscribed"] = set(initial)
+            print(
+                f"[WS] Connected — {len(initial)} instruments (dynamic ATM±{sub_range}) subscribed"
+                f" at {time.strftime('%H:%M:%S')}"
+            )
+        else:
+            streamer.subscribe(instruments, "full")
+            print(
+                f"[WS] Connected — {len(instruments)} instruments subscribed"
+                f" at {time.strftime('%H:%M:%S')}"
+            )
 
     def on_message(msg):
         # HOT PATH — write raw feeds under lock; no processing here
         message_count[0] += 1
         feeds = msg.get("feeds", {})
         if feeds:
+            cur_ts = msg.get("currentTs")   # broker-clock packet time (epoch ms, str)
             with state["locks"]["market_data"]:
+                if cur_ts:
+                    try:
+                        state["market_data"]["_feed_ts"] = int(cur_ts)
+                    except (TypeError, ValueError):
+                        pass
                 for key, data in feeds.items():
                     state["market_data"]["_raw_feeds"][key] = data
 
@@ -128,6 +153,7 @@ def _run_io(state: dict) -> None:
         print(f"[WS] CLOSED — {code}: {reason}")
 
     streamer = upstox_client.MarketDataStreamerV3(api_client, [], "full")
+    state["market_data"]["_streamer"] = streamer   # published for the dynamic subscription manager
     streamer.on("open",    on_open)
     streamer.on("message", on_message)
     streamer.on("error",   on_error)

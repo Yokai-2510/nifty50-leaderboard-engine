@@ -37,6 +37,7 @@ from loguru import logger as _logger
 
 from strategy.entry_filters        import evaluate_entry, evaluate_bootstrap_entry
 from strategy.direction_prediction import update_direction_metrics
+from strategy.strategy_utils        import entry_data_is_valid
 from utils.utilities               import is_market_active
 
 _log = _logger.bind(module="SIGNAL")
@@ -163,11 +164,15 @@ def _try_bootstrap(state: dict) -> None:
         }
 
         if decision.passed:
-            # Gate 2: the selected option must also have a live post-open tick,
-            # otherwise entry_price would be the stale pre-open / settlement LTP.
-            opt_ltt = (decision.option or {}).get("ltpc", {}).get("ltt", 0)
-            if not _tick_is_fresh(opt_ltt, market_open_epoch):
-                continue  # wait for the option's first live tick — retry next cycle
+            # Gate 2: the selected option must have a fresh, sane live quote,
+            # else entry would record a stale pre-open / settlement print.
+            guard_cfg = state["config"]["strategy"].get("entry_filters", {}).get("stale_tick_guard", {})
+            with state["locks"]["market_data"]:
+                feed_ts  = state["market_data"].get("_feed_ts", 0)
+                stock_md = dict(state["market_data"]["stocks"].get(symbol, {}))
+            ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
+            if not ok:
+                continue  # wait for a fresh, valid tick — retry next cycle (60s window)
 
             signal = _build_signal(symbol, category, decision, {}, detect_epoch,
                                    is_bootstrap=True, bias_data=bias_data)
@@ -226,6 +231,18 @@ def _process_overtake_queue(state: dict) -> None:
         }
 
         if decision.passed:
+            guard_cfg = state["config"]["strategy"].get("entry_filters", {}).get("stale_tick_guard", {})
+            with state["locks"]["market_data"]:
+                feed_ts  = state["market_data"].get("_feed_ts", 0)
+                stock_md = dict(state["market_data"]["stocks"].get(symbol, {}))
+            ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
+            if not ok:
+                with state["locks"]["strategy"]:
+                    item["status"]        = "REJECTED"
+                    item["reject_reason"] = f"STALE_TICK:{reason}"
+                _write_rejected_csv(state, symbol, category, overtake, f"STALE_TICK:{reason}", snapshots_path)
+                _log.info(f"SIGNAL {symbol} ({category}) blocked: stale/invalid tick ({reason})")
+                continue
             signal = _build_signal(symbol, category, decision, overtake, detect_epoch,
                                    is_bootstrap=False, bias_data=bias_data)
             _emit_signal(state, signal)

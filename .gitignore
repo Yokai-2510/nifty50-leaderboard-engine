@@ -65,3 +65,5 @@ claude/
 .DS_Store
 Thumbs.db
 desktop.ini
+# virtualenv (never commit)
+Backend/.venv/

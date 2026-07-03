@@ -335,6 +335,12 @@ def _set_config_defaults(state: Dict[str, Any]) -> None:
     inst.setdefault("weekly_only",         False)
     inst.setdefault("atm_strike_range",    5)
     inst.setdefault("default_strike_step", 0.05)
+    _dyn = inst.setdefault("dynamic_subscription", {})
+    _dyn.setdefault("enabled",           False)
+    _dyn.setdefault("subscribe_range",   8)
+    _dyn.setdefault("map_range",         15)
+    _dyn.setdefault("poll_interval_sec", 5)
+    _dyn.setdefault("min_desired_guard", 20)
 
     # --- Display ---
     display = state["config"].setdefault("display", {})

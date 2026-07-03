@@ -153,6 +153,16 @@ def start_trading_session(state: dict) -> None:
     """
     log = logger.bind(module="MAIN")
 
+    # Ensure file logging is configured for the trading session. Phase 1 normally
+    # does this, but a crash-restart can re-enter directly via Phase 2 — and
+    # without this only the bootstrap console sink survives, so system.log freezes
+    # and strategy.log stays empty (observed 2026-06-09). setup_* are idempotent.
+    try:
+        setup_runtime_schema(state)
+        setup_logging(state)
+    except Exception as e:
+        log.warning(f"Phase 2 logging re-init skipped: {e}")
+
     restore_session(state)
     _reload_option_premiums_if_needed(state)
     cleanup_old_data(state)

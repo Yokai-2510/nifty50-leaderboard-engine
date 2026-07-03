@@ -4,6 +4,7 @@ strategy_utils — shared utility functions for strategy modules.
 Functions:
   calculate_entry_limit_price  — ask-based entry price with slippage buffer.
   calculate_exit_limit_price   — bid-based exit price with slippage buffer.
+  entry_data_is_valid          — freshness + quote-sanity gate before entry.
   calculate_paper_charges      — simulate realistic NFO options round-trip charges.
   epoch_to_ist                 — convert epoch float to IST datetime string.
   filter_active_positions      — filter unified positions list to ACTIVE only.
@@ -83,6 +84,72 @@ def calculate_exit_limit_price(order_cfg: dict, option: dict) -> float:
         return round(ask * (1 - slippage_pct / 100), 2)
 
     return round(ltp, 2)
+
+
+# ---------------------------------------------------------------------------
+# Entry data validation (stale-tick / quote-sanity gate)
+# ---------------------------------------------------------------------------
+
+def entry_data_is_valid(option: dict, stock: dict, feed_ts_ms: int, cfg: dict) -> tuple:
+    """Validate that an instrument's live data is fresh and sane before entry.
+
+    Guards against recording an entry off a stale pre-open / settlement print
+    (e.g. a deep-ITM PE quoted at ~2.5 when it is really ~400, which produced
+    fake +15000% trades). Returns (ok: bool, reason: str, entry_price: float);
+    entry_price is the ask (executable buy price) when a live book exists.
+
+    cfg keys (all optional; safe defaults so no config change is required):
+      enabled                 (bool,  default True)
+      max_trade_age_ms        (int,   default 30000)  age = feed_ts - last_trade_time
+      max_spread_pct          (float, default 0.15)   (ask - bid) / ask
+      require_two_sided_quote (bool,  default True)    reject if no live bid/ask
+      ltp_book_tolerance_pct  (float, default 0.02)    slack on bid <= ltp <= ask
+    """
+    ltpc = option.get("ltpc", {}) if option else {}
+    try:
+        ltp = float(ltpc.get("ltp", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return (False, "NO_LTP", 0.0)
+
+    if not cfg.get("enabled", True):
+        return (ltp > 0, "OK" if ltp > 0 else "NO_LTP", ltp)
+
+    if ltp <= 0:
+        return (False, "NO_LTP", 0.0)
+
+    def _ms(v):
+        try:
+            return int(float(v))
+        except (TypeError, ValueError):
+            return 0
+
+    # --- freshness: broker-clock age of the last trade (skip if unavailable) ---
+    max_age = cfg.get("max_trade_age_ms", 30000)
+    if feed_ts_ms and feed_ts_ms > 0:
+        opt_ltt = _ms(ltpc.get("ltt", 0))
+        stk_ltt = _ms(stock.get("ltt", 0)) if stock else 0
+        if opt_ltt > 0 and (feed_ts_ms - opt_ltt) > max_age:
+            return (False, "STALE_OPTION_TICK", 0.0)
+        if stk_ltt > 0 and (feed_ts_ms - stk_ltt) > max_age:
+            return (False, "STALE_STOCK_TICK", 0.0)
+
+    # --- quote sanity ---
+    bid = float(option.get("best_bid", {}).get("price", 0.0) or 0.0)
+    ask = float(option.get("best_ask", {}).get("price", 0.0) or 0.0)
+    if bid > 0 and ask > 0:
+        if ask < bid:
+            return (False, "CROSSED_BOOK", 0.0)
+        if (ask - bid) / ask > cfg.get("max_spread_pct", 0.15):
+            return (False, "WIDE_SPREAD", 0.0)
+        tol = cfg.get("ltp_book_tolerance_pct", 0.02)
+        if not (bid * (1 - tol) <= ltp <= ask * (1 + tol)):
+            return (False, "LTP_OUTSIDE_BOOK", 0.0)
+        return (True, "OK", ask)   # buy fills at ask; independent of last-trade print
+
+    # no live two-sided quote (market closed / replay / illiquid)
+    if cfg.get("require_two_sided_quote", True):
+        return (False, "NO_TWO_SIDED_QUOTE", 0.0)
+    return (True, "OK", ltp)
 
 
 # ---------------------------------------------------------------------------

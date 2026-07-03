@@ -81,6 +81,36 @@ function displayOvertakeNewRank(evt: Record<string, unknown>): string {
   return String(newRank);
 }
 
+function downloadOptionVolumeCsv(rows: Record<string, unknown>[]): void {
+  if (!rows || rows.length === 0) return;
+  const cols: [string, string][] = [
+    ["symbol", "Symbol"],
+    ["ce_buy_volume", "CE Buy Vol"],
+    ["ce_sell_volume", "CE Sell Vol"],
+    ["ce_delta", "CE Delta"],
+    ["pe_buy_volume", "PE Buy Vol"],
+    ["pe_sell_volume", "PE Sell Vol"],
+    ["pe_delta", "PE Delta"],
+  ];
+  const esc = (v: unknown): string => {
+    const s = v === undefined || v === null ? "" : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const header = cols.map(([, label]) => label).join(",");
+  const body = rows.map((r) => cols.map(([key]) => esc(r[key])).join(",")).join("\n");
+  const csv = `${header}\n${body}`;
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `option_volume_${stamp}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 export function AnalyticsPage() {
   const actions = useRuntimeActions();
   const [tab, setTab] = useState<AnalyticsTab>("live_lb");
@@ -293,7 +323,17 @@ export function AnalyticsPage() {
               <h3>Option Volume</h3>
               <span className="text-muted text-sm" style={{ fontWeight: 500 }}>{optionVolume.length} symbols</span>
             </div>
-            {lastUpdated && <span className="text-muted text-xs">Last updated: {lastUpdated}</span>}
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={optionVolume.length === 0}
+                onClick={() => downloadOptionVolumeCsv(optionVolume)}
+              >
+                Download CSV
+              </button>
+              {lastUpdated && <span className="text-muted text-xs">Last updated: {lastUpdated}</span>}
+            </div>
           </div>
           <div className="text-muted text-xs" style={{ padding: "0 0 8px" }}>
             Session-cumulative executed volume classified by aggressor (quote rule). Delta = Buy − Sell.

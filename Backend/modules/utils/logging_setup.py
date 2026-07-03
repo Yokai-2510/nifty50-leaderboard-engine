@@ -31,7 +31,7 @@ _IST = ZoneInfo("Asia/Kolkata")
 # Modules whose logs are routed to strategy.log; everything else → system.log
 _STRATEGY_MODULES = {
     "SIGNAL", "STRATEGY", "POSITION", "ENTRY", "EXIT",
-    "POSITION_WORKER", "BIAS", "LEADERBOARD", "FILTER",
+    "POSITION_WORKER", "BIAS", "DIRECTION", "LEADERBOARD", "FILTER",
 }
 
 _CONSOLE_FMT = (
@@ -56,7 +56,12 @@ def setup_logging(state: Dict[str, Any]) -> None:
     retention = f"{log_cfg.get('retention_days', 7)} days"
 
     logger.remove()  # Drop bootstrap handler added at top of main.py
-    logger.configure(patcher=lambda record: record.update(time=record["time"].astimezone(_IST)))
+    # extra= keeps the default "module" tag so {extra[module]} never KeyErrors for
+    # any record logged without an explicit logger.bind(module=...).
+    logger.configure(
+        extra={"module": "SYS"},
+        patcher=lambda record: record.update(time=record["time"].astimezone(_IST)),
+    )
 
     # Console — INFO and above, compact one-line format
     logger.add(

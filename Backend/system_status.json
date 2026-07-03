@@ -1,25 +1,27 @@
 {
   "is_running": true,
-  "session_date": "2026-03-03",
-  "market_status": "CLOSED",
+  "session_date": "2026-07-03",
+  "market_status": "HOLIDAY",
   "mode": "live",
   "instance_id": "local",
   "heartbeats": {
-    "websocket_io": 1772546257.73586,
-    "websocket_processor": 1772546263.3002443,
-    "signal_generation": 1772546263.2765894,
-    "snapshot_service": 0.0,
-    "broker_sync": 0.0,
-    "background": 1772546262.1580787,
-    "google_sheets": 1772546261.4742737
+    "websocket_io": 1783095119.201029,
+    "websocket_processor": 1783073700.2416744,
+    "leaderboard": 1783073700.2349775,
+    "signal_generator": 1783073700.2350538,
+    "position_workers": 1783073700.2081747,
+    "snapshot_service": 1783073695.9950697,
+    "broker_sync": 1783072799.6154404,
+    "background": 1783095122.149952,
+    "schedule": 1783095121.6090004
   },
   "active_positions": 0,
-  "closed_positions": 6,
+  "closed_positions": 0,
   "pnl": {
-    "realized": -26797.5,
-    "unrealized": 0,
-    "total": -26797.5
+    "realized": 0.0,
+    "unrealized": 0.0,
+    "total": 0.0
   },
-  "last_updated": 1772546263.3228905,
-  "last_updated_ist": "2026-03-03 19:27:43"
+  "last_updated": 1783095122.2474005,
+  "last_updated_ist": "2026-07-03T21:42:02+05:30"
 }

@@ -38,6 +38,12 @@ def start_websocket_service(state: Dict[str, Any]) -> bool:
         return False
 
     time.sleep(1.0)
+
+    if state["config"]["instruments"].get("dynamic_subscription", {}).get("enabled", False):
+        from data_management.subscription_manager import start_subscription_manager
+        start_subscription_manager(state)
+        _log.info("dynamic subscription manager started")
+
     return True
 
 

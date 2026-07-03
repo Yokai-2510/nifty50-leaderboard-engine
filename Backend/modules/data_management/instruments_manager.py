@@ -225,6 +225,11 @@ def _map_options(state: Dict[str, Any], df: pd.DataFrame, nifty_symbols: List[st
             atm_strike = min(strikes, key=lambda x: abs(x - spot))
 
             atm_range = state["config"]["instruments"].get("atm_strike_range", 10)
+            _dyn = state["config"]["instruments"].get("dynamic_subscription", {})
+            if _dyn.get("enabled", False):
+                # Map a wider band into the SSOT so tick routing covers the whole
+                # range the active ATM±subscribe_range window can drift across.
+                atm_range = max(atm_range, int(_dyn.get("map_range", 15)))
 
             # Compute actual option strike step from the available strikes
             if len(strikes) >= 2:

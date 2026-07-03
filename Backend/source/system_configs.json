@@ -61,7 +61,14 @@
       "status_update_enabled": true,
       "expiry_days_ahead": 7,
       "weekly_only": false,
-      "default_strike_step": 0.05
+      "default_strike_step": 0.05,
+      "dynamic_subscription": {
+        "enabled": false,
+        "subscribe_range": 8,
+        "map_range": 15,
+        "poll_interval_sec": 5,
+        "min_desired_guard": 20
+      }
     },
     "websocket": {
       "subscription_mode": "full",

@@ -36,6 +36,13 @@ from typing import Optional, List, Tuple
 from loguru import logger as _logger
 _log = _logger.bind(module="DIRECTION")
 
+# Throttle for update_direction_metrics (display-only per-symbol bias). The
+# signal-gen loop calls it every cycle (~20 Hz); recomputing bias for all 50
+# stocks that fast is pointless for a display metric and was the source of a
+# ~1000 logs/sec flood. Limit to ~1 Hz.
+_METRICS_UPDATE_INTERVAL_S = 1.0
+_last_metrics_update = 0.0
+
 
 # ---------------------------------------------------------------------------
 # Public entry point
@@ -45,10 +52,14 @@ def predict_direction(
     state:    dict,
     symbol:   str,
     category: str,
+    quiet:    bool = False,
 ) -> tuple:
     # Returns (option_type, direction, bias_details) e.g. ("CE", "BULLISH", {...}).
     # bias_details contains the full calculation audit trail for post_settlement_bias mode.
     # direction_prediction config lives at state["config"]["strategy"]["direction_prediction"].
+    # quiet=True suppresses the expected NEUTRAL/empty-strikes logs — used by the
+    # per-cycle metrics updater so it does not flood the logs (real signal-path
+    # callers leave quiet=False so genuine rejections are still recorded).
     cfg = state["config"]["strategy"]["direction_prediction"]
     mode = cfg.get("mode", "basic")
 
@@ -59,13 +70,13 @@ def predict_direction(
     bias_details = {"mode": mode}
 
     if mode == "post_settlement_bias":
-        direction, calc = _post_settlement_bias(state, symbol, cfg.get("post_settlement_bias", {}))
+        direction, calc = _post_settlement_bias(state, symbol, cfg.get("post_settlement_bias", {}), quiet=quiet)
         bias_details.update(calc)
     else:
         direction = _basic_direction(category)
 
     direction = _apply_smoothing(direction, history, cfg)
-    option_type = _resolve_to_option_type(direction, category, cfg)
+    option_type = _resolve_to_option_type(direction, category, cfg, quiet=quiet)
 
     bias_details["direction_raw"] = direction
     bias_details["option_type"] = option_type
@@ -85,24 +96,29 @@ def _basic_direction(category: str) -> str:
 # Mode 2 — Post-settlement option premium bias (multi-strike summation)
 # ---------------------------------------------------------------------------
 
-def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> tuple:
+def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict, quiet: bool = False) -> tuple:
     """
     Compare the sum of CE premiums vs PE premiums across multiple strikes.
     Returns (direction, calculation_details) for audit trail.
+
+    quiet=True downgrades the expected NEUTRAL conditions (no snapshot, zero LTP,
+    empty strikes when the spot has moved past the subscribed band, zero sums) to
+    DEBUG so the per-cycle metrics updater does not flood the logs.
     """
     _empty_calc = {}
 
     with state["locks"]["market_data"]:
         snapshot = state["market_data"].get("pre_settlement_option_premiums", {}).get(symbol)
         if not snapshot:
-            _log.warning(f"post_settlement_bias: no 09:10 snapshot for {symbol} — falling back to NEUTRAL")
+            _emit = _log.debug if quiet else _log.warning
+            _emit(f"post_settlement_bias: no 09:10 snapshot for {symbol} — falling back to NEUTRAL")
             return "NEUTRAL", {"reason": "no_snapshot"}
 
         options = state["market_data"]["options"].get(symbol, {})
         ltp = state["market_data"]["stocks"].get(symbol, {}).get("ltp", 0.0)
 
     if ltp <= 0:
-        _log.warning(f"post_settlement_bias: {symbol} LTP=0, returning NEUTRAL")
+        (_log.debug if quiet else _log.warning)(f"post_settlement_bias: {symbol} LTP=0, returning NEUTRAL")
         return "NEUTRAL", {"reason": "no_ltp"}
 
     bucket        = bias_cfg.get("bucket", "ATM")
@@ -116,7 +132,7 @@ def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> tuple:
     pe_strikes = _collect_strikes_for_bucket(pe_chain, ltp, bucket, strike_count, "PE")
 
     if not ce_strikes or not pe_strikes:
-        _log.warning(f"post_settlement_bias: {symbol} empty strikes — CE={len(ce_strikes)}, PE={len(pe_strikes)}, bucket={bucket}")
+        (_log.debug if quiet else _log.warning)(f"post_settlement_bias: {symbol} empty strikes — CE={len(ce_strikes)}, PE={len(pe_strikes)}, bucket={bucket}")
         return "NEUTRAL", {"reason": "empty_strikes", "bucket": bucket}
 
     snap_ce_dict = snapshot.get("CE", {})
@@ -141,7 +157,7 @@ def _post_settlement_bias(state: dict, symbol: str, bias_cfg: dict) -> tuple:
     }
 
     if snap_ce_sum <= 0 or snap_pe_sum <= 0 or curr_ce_sum <= 0 or curr_pe_sum <= 0:
-        _log.warning(f"post_settlement_bias: {symbol} zero sums — snapCE={snap_ce_sum:.1f} snapPE={snap_pe_sum:.1f} currCE={curr_ce_sum:.1f} currPE={curr_pe_sum:.1f}")
+        (_log.debug if quiet else _log.warning)(f"post_settlement_bias: {symbol} zero sums — snapCE={snap_ce_sum:.1f} snapPE={snap_pe_sum:.1f} currCE={curr_ce_sum:.1f} currPE={curr_pe_sum:.1f}")
         calc["reason"] = "zero_sums"
         return "NEUTRAL", calc
 
@@ -262,14 +278,14 @@ def _find_strike_for_bucket(
 # Direction -> option_type mapping + conflict gate
 # ---------------------------------------------------------------------------
 
-def _resolve_to_option_type(direction: str, category: str, cfg: dict) -> str:
+def _resolve_to_option_type(direction: str, category: str, cfg: dict, quiet: bool = False) -> str:
     if direction == "BULLISH":
         return "CE"
     if direction == "BEARISH":
         return "PE"
     # NEUTRAL: fallback to basic category mapping
     fallback = "CE" if category == "GAINER" else "PE"
-    if cfg.get("mode", "basic") != "basic":
+    if not quiet and cfg.get("mode", "basic") != "basic":
         _log.info(f"direction NEUTRAL — falling back to basic: {category} -> {fallback}")
     return fallback
 
@@ -299,6 +315,14 @@ def _apply_smoothing(current: str, history: list, cfg: dict) -> str:
 # ---------------------------------------------------------------------------
 
 def update_direction_metrics(state: dict) -> None:
+    # Refresh per-symbol bias for the dashboard. Throttled to ~1 Hz and run in
+    # quiet mode so it never floods the logs (see notes on the throttle globals).
+    global _last_metrics_update
+    now = time.time()
+    if now - _last_metrics_update < _METRICS_UPDATE_INTERVAL_S:
+        return
+    _last_metrics_update = now
+
     cfg = state["config"]["strategy"]["direction_prediction"]
     with state["locks"]["market_data"]:
         stocks = dict(state["market_data"]["stocks"])
@@ -312,7 +336,7 @@ def update_direction_metrics(state: dict) -> None:
             try:
                 history   = symbol_metrics.get(symbol, {}).get("bias_history", [])
                 option_type, direction, _bias_details = predict_direction(
-                    state, symbol, "GAINER"
+                    state, symbol, "GAINER", quiet=True
                 )
                 if symbol not in symbol_metrics:
                     symbol_metrics[symbol] = {"bias_history": [], "last_updated": 0.0}

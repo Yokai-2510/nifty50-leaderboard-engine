@@ -2,13 +2,13 @@
   "_doc": "HFT momentum strategy config. Pipeline: leaderboard \u2192 entry_filters \u2192 direction_prediction \u2192 instrument_selection \u2192 exit_conditions. Active position lifecycle in positions. 7 top-level sections.",
   "trading_mode": {
     "_doc": "Controls real vs simulated execution. mode: 'paper'=no orders placed, fills simulated at limit price; 'live'=real order placed, broker-polled fill confirmation. place_actual_orders and require_broker_confirmation are auto-derived from mode.",
-    "mode": "paper",
-    "place_actual_orders": false,
-    "require_broker_confirmation": false
+    "mode": "live",
+    "place_actual_orders": true,
+    "require_broker_confirmation": true
   },
   "leaderboard": {
     "_doc": "Nifty 50 stock ranking by % change from prev_close. update_interval_ms: rank cycle speed (50ms = 20 Hz). All 50 stocks are ranked (no slicing). min_stocks_for_ranking: skip cycle if fewer valid stocks. exclude_circuit_limits: filter stocks at or near \u00b1circuit_limit_threshold_pct. exclude_suspended_stocks: filter zero-volume (halted) stocks.",
-    "enabled": false,
+    "enabled": true,
     "exclude_circuit_limits": true,
     "circuit_limit_threshold_pct": 20,
     "exclude_suspended_stocks": true
@@ -76,13 +76,13 @@
     "_doc": "Exit triggers evaluated in priority order each monitor tick. First trigger wins. Priority: STOP_LOSS \u2192 TARGET \u2192 TRAILING_TARGET \u2192 TRAILING_SL \u2192 TIME_EXIT \u2192 EOD_SQUAREOFF \u2192 DYNAMIC_EXIT.",
     "stop_loss": {
       "_doc": "Hard floor exit. percentage is negative (e.g. -8.0 = exit at 8% loss from entry fill price).",
-      "enabled": true,
+      "enabled": false,
       "percentage": -20
     },
     "target": {
       "_doc": "Profit-lock exit. percentage is positive (e.g. 15.0 = exit at 15% gain from entry fill price).",
-      "enabled": true,
-      "percentage": 15
+      "enabled": false,
+      "percentage": 30
     },
     "trailing_stop": {
       "_doc": "Arms when pnl_pct >= activation_pct; then trails trail_distance_pct below peak LTP. Level only moves up, never resets down.",
@@ -93,7 +93,7 @@
     "time_exit": {
       "_doc": "Force-close if held longer than holding_seconds regardless of PnL.",
       "enabled": true,
-      "holding_seconds": 1200
+      "holding_seconds": 4800
     },
     "eod_exit": {
       "_doc": "Square off all positions at square_off_time to avoid overnight risk.",
