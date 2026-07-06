@@ -88,6 +88,7 @@ def initialize_state() -> Dict[str, Any]:
                 "websocket_io":        0.0,
                 "websocket_processor": 0.0,
                 "leaderboard":         0.0,
+                "option_flow":         0.0,
                 "signal_generator":    0.0,
                 "position_workers":    0.0,
                 "snapshot_service":    0.0,
@@ -146,6 +147,16 @@ def initialize_state() -> Dict[str, Any]:
                 "most_active":  [],
                 "last_updated": 0.0,
                 "history":      []
+            },
+
+            # Option order-flow analytics (data_management/option_flow.py):
+            # per-symbol ND/DV/DA/FR rows + FR leaderboard + volume overtakes.
+            "option_flow": {
+                "rows":             {},
+                "bullish_ranking":  [],
+                "bearish_ranking":  [],
+                "overtake_history": [],
+                "last_updated":     0.0
             },
 
             # Populated at 09:10 AM by snapshots/pre_market_settlement.py

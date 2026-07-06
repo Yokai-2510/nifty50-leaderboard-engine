@@ -321,16 +321,19 @@ def _build_app():
 
     @app.get("/market/option_volume")
     def market_option_volume():
-        """Per-symbol option order-flow: CE/PE buy vs sell volume and delta.
+        """Per-symbol option order-flow: CE/PE buy vs sell volume, delta, and
+        flow analytics (ND / DV / DA / FR from data_management.option_flow).
 
         Buy/sell volume is the session-cumulative, aggressor-classified traded
         volume (quote rule), summed across all subscribed strikes per symbol.
-        Delta = Buy Volume - Sell Volume (net aggressive flow)."""
+        Delta = Buy Volume - Sell Volume (net aggressive flow).
+        ND = ceΔ − peΔ; DV = ΔND/Δt; DA = ΔDV/Δt; FR = bullish/bearish flow."""
         state = _state_ref
         rows = []
         try:
             with state["locks"]["market_data"]:
                 options = state["market_data"]["options"]
+                flow_rows = state["market_data"].get("option_flow", {}).get("rows", {})
                 for symbol, chains in options.items():
                     ce_buy = ce_sell = pe_buy = pe_sell = 0
                     for opt in chains.get("CE", {}).values():
@@ -342,14 +345,23 @@ def _build_app():
                         pe_buy  += int(f.get("buy_vol", 0))
                         pe_sell += int(f.get("sell_vol", 0))
                     if ce_buy or ce_sell or pe_buy or pe_sell:
+                        ce_delta = ce_buy - ce_sell
+                        pe_delta = pe_buy - pe_sell
+                        fa = flow_rows.get(symbol, {})
                         rows.append({
                             "symbol":         symbol,
                             "ce_buy_volume":  ce_buy,
                             "ce_sell_volume": ce_sell,
-                            "ce_delta":       ce_buy - ce_sell,
+                            "ce_delta":       ce_delta,
                             "pe_buy_volume":  pe_buy,
                             "pe_sell_volume": pe_sell,
-                            "pe_delta":       pe_buy - pe_sell,
+                            "pe_delta":       pe_delta,
+                            # Flow analytics from the OptionFlow thread; ND is
+                            # derivable inline but DV/DA need cycle history.
+                            "nd":             fa.get("nd", ce_delta - pe_delta),
+                            "dv":             fa.get("dv"),
+                            "da":             fa.get("da"),
+                            "fr":             fa.get("fr"),
                         })
         except (KeyError, TypeError):
             rows = []
@@ -360,6 +372,29 @@ def _build_app():
             "market_status": state.get("system", {}).get("market_status", "CLOSED"),
             "last_updated": datetime.now(_IST).isoformat(timespec="seconds"),
         }
+
+    @app.get("/analytics/volume_overtakes")
+    def get_volume_overtakes():
+        """Volume overtakes: rank-1 changes on the Flow-Ratio leaderboard.
+
+        In-memory history first (has full metrics); falls back to today's
+        volume_overtakes.csv after a restart."""
+        state = _state_ref
+        try:
+            with state["locks"]["market_data"]:
+                history = list(
+                    state["market_data"].get("option_flow", {}).get("overtake_history", [])
+                )
+        except (KeyError, TypeError):
+            history = []
+
+        if not history:
+            from data_management.option_flow import load_volume_overtakes_from_disk
+            history = load_volume_overtakes_from_disk(state)
+
+        history.sort(key=lambda e: e.get("timestamp") or e.get("timestamp_ist") or 0,
+                     reverse=True)
+        return {"overtakes": history}
 
     # ── Positions ─────────────────────────────────────────────────────────
 

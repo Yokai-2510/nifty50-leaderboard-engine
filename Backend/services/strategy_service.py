@@ -23,7 +23,7 @@ import time
 from typing import Dict, Any
 from loguru import logger
 
-from data_management import leaderboard
+from data_management import leaderboard, option_flow
 from strategy        import signal_generator, position_evaluation
 
 _log = logger.bind(module="SYS")
@@ -32,6 +32,9 @@ _log = logger.bind(module="SYS")
 def start_strategy_service(state: Dict[str, Any]) -> bool:
     # Leaderboard thread (data_management — pure ranking)
     threading.Thread(target=leaderboard.rank_stocks,name="Leaderboard",args=(state,),daemon=True).start()
+
+    # Option-flow analytics thread (data_management — ND/DV/DA/FR + volume overtakes)
+    threading.Thread(target=option_flow.track_option_flow,name="OptionFlow",args=(state,),daemon=True).start()
 
     # Signal generator thread
     threading.Thread(target=signal_generator.generate_signals,name="SignalGenerator",args=(state,),daemon=True).start()

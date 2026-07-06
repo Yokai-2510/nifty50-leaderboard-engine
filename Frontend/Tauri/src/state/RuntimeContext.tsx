@@ -40,6 +40,7 @@ export interface RuntimeActions {
   getOptionVolume: () => Promise<{ rows: Record<string, unknown>[]; last_updated?: string } | null>;
   getSnapshotData: (name: string) => Promise<Record<string, unknown> | null>;
   getOvertakeLogs: () => Promise<Record<string, unknown>[] | null>;
+  getVolumeOvertakeLogs: () => Promise<Record<string, unknown>[] | null>;
   getReportDates: () => Promise<string[]>;
   getReportPositions: (date: string) => Promise<Record<string, unknown>[]>;
   getReportPositionsFull: (date: string) => Promise<PositionRecord[]>;
@@ -498,6 +499,13 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     } catch { return null; }
   }, [client]);
 
+  const getVolumeOvertakeLogs = useCallback(async (): Promise<Record<string, unknown>[] | null> => {
+    try {
+      const result = await client.getVolumeOvertakeLogs();
+      return result?.overtakes ?? null;
+    } catch { return null; }
+  }, [client]);
+
   const getReportDates = useCallback(async (): Promise<string[]> => {
     try {
       const result = await client.getReportDates();
@@ -579,7 +587,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     login, logout, refreshNow, runConnectivityTest, runControl,
     exitPosition, loadConfigFile, saveConfigFile, patchConfigLive,
     loadLogFiles, loadLogContent, getMarketData,
-    getSnapshotData, getOvertakeLogs, getReportDates,
+    getSnapshotData, getOvertakeLogs, getVolumeOvertakeLogs, getReportDates,
     getReportPositions, getReportTrades, getReportSignals, getReportOverview, getReportDownloadUrl, setAutoContinue,
     validateCreds, retryPhase1,
     getOptionVolume, getReportPositionsFull,
@@ -601,6 +609,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getOptionVolume: () => actionsRef.current.getOptionVolume(),
     getSnapshotData: (n) => actionsRef.current.getSnapshotData(n),
     getOvertakeLogs: () => actionsRef.current.getOvertakeLogs(),
+    getVolumeOvertakeLogs: () => actionsRef.current.getVolumeOvertakeLogs(),
     getReportDates: () => actionsRef.current.getReportDates(),
     getReportPositions: (d) => actionsRef.current.getReportPositions(d),
     getReportPositionsFull: (d) => actionsRef.current.getReportPositionsFull(d),

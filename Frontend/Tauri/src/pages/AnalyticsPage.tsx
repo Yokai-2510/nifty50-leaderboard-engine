@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 
-type AnalyticsTab = "live_lb" | "pre_market" | "post_settlement" | "market_open" | "eod" | "option_volume" | "overtakes";
+type AnalyticsTab = "live_lb" | "pre_market" | "post_settlement" | "market_open" | "eod" | "option_volume" | "overtakes" | "volume_overtakes";
 type LeaderboardSide = "gainers" | "losers";
 
 const TABS: { id: AnalyticsTab; label: string }[] = [
@@ -12,6 +12,7 @@ const TABS: { id: AnalyticsTab; label: string }[] = [
   { id: "eod", label: "EOD" },
   { id: "option_volume", label: "Option Volume" },
   { id: "overtakes", label: "Overtake Logs" },
+  { id: "volume_overtakes", label: "Volume Overtake Logs" },
 ];
 
 const SNAPSHOT_MAP: Record<string, string> = {
@@ -56,6 +57,30 @@ function formatDelta(v: number | undefined): string {
   return `${n > 0 ? "+" : "-"}${formatVolume(Math.abs(n))}`;
 }
 
+// DV (contracts/sec) and DA (contracts/sec²): signed, compact above 1000.
+function formatRate(v: unknown): string {
+  if (v === undefined || v === null) return "-";
+  const n = Number(v);
+  if (Number.isNaN(n)) return "-";
+  if (n === 0) return "0";
+  const abs = Math.abs(n);
+  const body = abs >= 1000 ? formatVolume(abs) : abs.toFixed(abs < 10 ? 2 : 1);
+  return `${n > 0 ? "+" : "-"}${body}`;
+}
+
+// Flow Ratio: bullish flow ÷ bearish flow; >1 bullish (green), <1 bearish (red).
+function formatFr(v: unknown): string {
+  if (v === undefined || v === null) return "-";
+  const n = Number(v);
+  return Number.isNaN(n) ? "-" : n.toFixed(3);
+}
+
+function frClass(v: unknown): string {
+  const n = Number(v);
+  if (v === undefined || v === null || Number.isNaN(n)) return "";
+  return n >= 1 ? "text-success" : "text-danger";
+}
+
 function formatOvertakeTime(value: unknown): string {
   if (value === undefined || value === null || value === "") return "-";
   const text = String(value);
@@ -91,6 +116,10 @@ function downloadOptionVolumeCsv(rows: Record<string, unknown>[]): void {
     ["pe_buy_volume", "PE Buy Vol"],
     ["pe_sell_volume", "PE Sell Vol"],
     ["pe_delta", "PE Delta"],
+    ["nd", "Net Delta"],
+    ["dv", "Delta Velocity /s"],
+    ["da", "Delta Accel /s2"],
+    ["fr", "Flow Ratio"],
   ];
   const esc = (v: unknown): string => {
     const s = v === undefined || v === null ? "" : String(v);
@@ -117,6 +146,7 @@ export function AnalyticsPage() {
   const [side, setSide] = useState<LeaderboardSide>("gainers");
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [overtakes, setOvertakes] = useState<Record<string, unknown>[]>([]);
+  const [volumeOvertakes, setVolumeOvertakes] = useState<Record<string, unknown>[]>([]);
   const [optionVolume, setOptionVolume] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -126,6 +156,8 @@ export function AnalyticsPage() {
   dataRef.current = data;
   const ovRef = useRef(optionVolume);
   ovRef.current = optionVolume;
+  const voRef = useRef(volumeOvertakes);
+  voRef.current = volumeOvertakes;
 
   const loadLiveLeaderboard = useCallback(async () => {
     // Only show loading spinner on first load, not on refresh
@@ -163,6 +195,15 @@ export function AnalyticsPage() {
     setLoading(false);
   }, [actions]);
 
+  const loadVolumeOvertakes = useCallback(async () => {
+    if (!voRef.current.length) setLoading(true);
+    try {
+      const result = await actions.getVolumeOvertakeLogs();
+      setVolumeOvertakes(result ?? []);
+    } catch { /* keep previous data */ }
+    setLoading(false);
+  }, [actions]);
+
   const loadOptionVolume = useCallback(async () => {
     // Spinner only on first load; subsequent refreshes update data in place.
     if (!ovRef.current.length) setLoading(true);
@@ -178,13 +219,15 @@ export function AnalyticsPage() {
   useEffect(() => {
     setData(null);
     setOvertakes([]);
+    setVolumeOvertakes([]);
     setOptionVolume([]);
     setLastUpdated(null);
     if (tab === "live_lb") void loadLiveLeaderboard();
     else if (tab === "overtakes") void loadOvertakes();
+    else if (tab === "volume_overtakes") void loadVolumeOvertakes();
     else if (tab === "option_volume") void loadOptionVolume();
     else void loadSnapshot(SNAPSHOT_MAP[tab] ?? tab);
-  }, [tab, loadLiveLeaderboard, loadSnapshot, loadOvertakes, loadOptionVolume]);
+  }, [tab, loadLiveLeaderboard, loadSnapshot, loadOvertakes, loadVolumeOvertakes, loadOptionVolume]);
 
   // Auto-refresh live leaderboard every 2s — data-only update, no remount
   useEffect(() => {
@@ -200,6 +243,13 @@ export function AnalyticsPage() {
     return () => clearInterval(interval);
   }, [tab, loadOptionVolume]);
 
+  // Auto-refresh volume overtakes every 5s while the tab is open
+  useEffect(() => {
+    if (tab !== "volume_overtakes") return;
+    const interval = setInterval(() => void loadVolumeOvertakes(), 5000);
+    return () => clearInterval(interval);
+  }, [tab, loadVolumeOvertakes]);
+
   const leaderboard = data as Record<string, unknown> | null;
   const gainers = (leaderboard?.leaderboard as Record<string, unknown>)?.top_gainers as Record<string, unknown>[] ??
                   (leaderboard?.top_gainers as Record<string, unknown>[]) ?? [];
@@ -209,7 +259,7 @@ export function AnalyticsPage() {
   const activeList = side === "gainers" ? gainers : losers;
   const activeCount = activeList.length;
 
-  const isSnapshotTab = tab !== "live_lb" && tab !== "overtakes" && tab !== "option_volume";
+  const isSnapshotTab = tab !== "live_lb" && tab !== "overtakes" && tab !== "volume_overtakes" && tab !== "option_volume";
   const snapshotEmpty = isSnapshotTab && !loading && (!data || (gainers.length === 0 && losers.length === 0));
 
   return (
@@ -232,7 +282,7 @@ export function AnalyticsPage() {
       )}
 
       {/* Leaderboard views (Live, Pre Market, Post Settlement, Market Open, EOD) */}
-      {tab !== "overtakes" && tab !== "option_volume" && !loading && !snapshotEmpty && (
+      {tab !== "overtakes" && tab !== "volume_overtakes" && tab !== "option_volume" && !loading && !snapshotEmpty && (
         <section className="panel">
           {/* Header: Toggle + count + timestamp */}
           <div className="panel-head" style={{ justifyContent: "space-between" }}>
@@ -337,6 +387,7 @@ export function AnalyticsPage() {
           </div>
           <div className="text-muted text-xs" style={{ padding: "0 0 8px" }}>
             Session-cumulative executed volume classified by aggressor (quote rule). Delta = Buy − Sell.
+            ND = CEΔ − PEΔ · DV = ΔND/Δt · DA = ΔDV/Δt · FR = bullish flow ÷ bearish flow (&gt;1 bullish).
           </div>
           <div className="table-wrap">
             <table>
@@ -349,11 +400,15 @@ export function AnalyticsPage() {
                   <th>PE Buy Vol</th>
                   <th>PE Sell Vol</th>
                   <th>PE Delta</th>
+                  <th>Net Delta</th>
+                  <th>DV /s</th>
+                  <th>DA /s²</th>
+                  <th>Flow Ratio</th>
                 </tr>
               </thead>
               <tbody>
                 {optionVolume.length === 0 ? (
-                  <tr><td colSpan={7} style={{ textAlign: "center", padding: 32 }}>
+                  <tr><td colSpan={11} style={{ textAlign: "center", padding: 32 }}>
                     <span className="text-muted">No option volume yet (accumulates during market hours)</span>
                   </td></tr>
                 ) : (
@@ -369,6 +424,18 @@ export function AnalyticsPage() {
                       <td style={{ fontFamily: "var(--font-mono)" }}>{formatVolCell(row.pe_sell_volume as number)}</td>
                       <td className={pctClass(row.pe_delta as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
                         {formatDelta(row.pe_delta as number)}
+                      </td>
+                      <td className={pctClass(row.nd as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                        {formatDelta(row.nd as number)}
+                      </td>
+                      <td className={pctClass(row.dv as number)} style={{ fontFamily: "var(--font-mono)" }}>
+                        {formatRate(row.dv)}
+                      </td>
+                      <td className={pctClass(row.da as number)} style={{ fontFamily: "var(--font-mono)" }}>
+                        {formatRate(row.da)}
+                      </td>
+                      <td className={frClass(row.fr)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                        {formatFr(row.fr)}
                       </td>
                     </tr>
                   ))
@@ -416,6 +483,71 @@ export function AnalyticsPage() {
                       <td className={pctClass(evt.change_pct as number)}>
                         {evt.change_pct !== undefined ? formatPct(evt.change_pct as number) : "-"}
                       </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Volume Overtake Logs — rank-1 changes on the Flow-Ratio leaderboard */}
+      {tab === "volume_overtakes" && !loading && (
+        <section className="panel">
+          <div className="panel-head">
+            <h3>Volume Overtake Events</h3>
+            <span className="text-muted text-xs">{volumeOvertakes.length} events</span>
+          </div>
+          <div className="text-muted text-xs" style={{ padding: "0 0 8px" }}>
+            A stock overtakes when it takes rank 1 on the Flow-Ratio leaderboard
+            (BULLISH = highest FR, BEARISH = lowest FR). FR = bullish flow ÷ bearish flow.
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time (IST)</th>
+                  <th>Symbol</th>
+                  <th>Category</th>
+                  <th>Prev Rank</th>
+                  <th>New Rank</th>
+                  <th>Prev FR</th>
+                  <th>Curr FR</th>
+                  <th>Overtaken</th>
+                  <th>Net Delta</th>
+                  <th>DV /s</th>
+                  <th>DA /s²</th>
+                </tr>
+              </thead>
+              <tbody>
+                {volumeOvertakes.length === 0 ? (
+                  <tr><td colSpan={11} style={{ textAlign: "center", padding: 24 }}><span className="text-muted">No volume overtake events recorded</span></td></tr>
+                ) : (
+                  volumeOvertakes.map((evt, i) => (
+                    <tr key={i}>
+                      <td className="text-mono text-xs">{formatOvertakeTime(evt.timestamp_ist ?? evt.timestamp)}</td>
+                      <td style={{ fontWeight: 600 }}>{String(evt.symbol ?? "-")}</td>
+                      <td>
+                        <span className={`badge ${String(evt.category) === "BULLISH" ? "green" : "red"}`}>
+                          {String(evt.category ?? "-")}
+                        </span>
+                      </td>
+                      <td>{String(evt.old_rank ?? "-")}</td>
+                      <td>{String(evt.new_rank ?? "-")}</td>
+                      <td style={{ fontFamily: "var(--font-mono)" }}>{formatFr(evt.prev_fr)}</td>
+                      <td className={frClass(evt.curr_fr)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                        {formatFr(evt.curr_fr)}
+                      </td>
+                      <td>
+                        {String(evt.previous_rank_1 ?? "-")}
+                        <span className="text-muted text-xs"> ({formatFr(evt.previous_rank_1_fr)})</span>
+                      </td>
+                      <td className={pctClass(evt.nd as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                        {formatDelta(evt.nd as number)}
+                      </td>
+                      <td className={pctClass(evt.dv as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRate(evt.dv)}</td>
+                      <td className={pctClass(evt.da as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRate(evt.da)}</td>
                     </tr>
                   ))
                 )}

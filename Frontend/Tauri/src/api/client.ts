@@ -264,6 +264,10 @@ export class ApiClient {
     return this.request<{ overtakes: Record<string, unknown>[] }>("GET", "/analytics/overtakes");
   }
 
+  getVolumeOvertakeLogs() {
+    return this.request<{ overtakes: Record<string, unknown>[] }>("GET", "/analytics/volume_overtakes");
+  }
+
   getTodaySummary() {
     return this.request<DaySummary>("GET", "/today/summary");
   }
