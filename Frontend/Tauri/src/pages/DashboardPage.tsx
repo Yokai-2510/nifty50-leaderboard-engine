@@ -1,14 +1,13 @@
 import { useState, useEffect, useRef } from "react";
-import type { BackendStatus, ControlResult, DaySummary, PositionRecord } from "../types";
+import type { BackendStatus, DaySummary, PositionRecord } from "../types";
 import { useRuntimeActions } from "../state/RuntimeContext";
+import type { StrategyStatus } from "../api/client";
 
 interface DashboardPageProps {
   status: BackendStatus | null;
   daySummary: DaySummary | null;
   activePositions: PositionRecord[];
   closedPositions: PositionRecord[];
-  onControl: (action: "start" | "stop" | "exitAll") => Promise<ControlResult>;
-  onKillSwitch: () => Promise<ControlResult>;
 }
 
 function fmt(value: number): string {
@@ -81,15 +80,27 @@ function modeBadge(mode: string | undefined): string {
   return mode.toLowerCase() === "live" ? "red" : mode.toLowerCase() === "paper" ? "yellow" : "blue";
 }
 
-export function DashboardPage({ status, daySummary, activePositions, closedPositions, onControl, onKillSwitch }: DashboardPageProps) {
+export function DashboardPage({ status, daySummary, activePositions, closedPositions }: DashboardPageProps) {
   const actions = useRuntimeActions();
 
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [showKillConfirm, setShowKillConfirm] = useState(false);
   const [disconnectWarning, setDisconnectWarning] = useState(false);
   const [reportTradeRows, setReportTradeRows] = useState<Record<string, unknown>[]>([]);
+  const [strategies, setStrategies] = useState<StrategyStatus[]>([]);
   const wasConnectedRef = useRef(false);
+
+  // Per-strategy cards — refreshed every 5s while the page is mounted
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const rows = await actions.getStrategiesStatus();
+      if (!cancelled && rows.length) setStrategies(rows);
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 5000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [actions]);
 
   // Backend disconnection warning
   const isConnected = status !== null;
@@ -175,55 +186,7 @@ export function DashboardPage({ status, daySummary, activePositions, closedPosit
   const signals = Number(stats.total_entries_confirmed ?? 0);
   const rejected = Number(stats.total_entries_rejected ?? 0);
 
-  // Market hours check for pause/resume
-  const marketStatus = (status?.market_status ?? "").toLowerCase();
-  const isMarketLive = marketStatus === "open" || marketStatus === "market_open" || marketStatus.includes("pre");
-  const pauseDisabled = !isMarketLive || busy !== null;
-
   const autoContinue = status?.auto_continue_daily ?? true;
-
-  async function toggleAutoContinue() {
-    setBusy("autoContinue");
-    setToast(null);
-    try {
-      const response = await actions.setAutoContinue(!autoContinue);
-      const ok = response.ok ?? false;
-      setToast({ message: ok ? `Auto-trade ${!autoContinue ? "enabled" : "disabled"}` : "Failed to toggle", ok });
-    } catch {
-      setToast({ message: "Request failed", ok: false });
-    }
-    setBusy(null);
-    setTimeout(() => setToast(null), 4000);
-  }
-
-  async function trigger(action: "start" | "stop" | "exitAll") {
-    setBusy(action);
-    setToast(null);
-    try {
-      const res = await onControl(action);
-      const ok = res.ok ?? false;
-      setToast({ message: res.message || (ok ? "Done" : "Action failed"), ok });
-    } catch {
-      setToast({ message: "Request failed", ok: false });
-    }
-    setBusy(null);
-    setTimeout(() => setToast(null), 4000);
-  }
-
-  async function handleKillSwitch() {
-    setShowKillConfirm(false);
-    setBusy("killSwitch");
-    setToast(null);
-    try {
-      const res = await onKillSwitch();
-      const ok = res.ok ?? false;
-      setToast({ message: res.message || (ok ? "Kill switch activated" : "Kill switch failed"), ok });
-    } catch {
-      setToast({ message: "Kill switch request failed", ok: false });
-    }
-    setBusy(null);
-    setTimeout(() => setToast(null), 4000);
-  }
 
   /* -- Trading status indicator --------------------------------- */
   const tradingStatus = isRunning
@@ -237,9 +200,8 @@ export function DashboardPage({ status, daySummary, activePositions, closedPosit
 
       {toast ? <div className={`toast ${toast.ok ? "success" : "danger"}`}>{toast.message}</div> : null}
 
-      {/* -- CTA Bar ------------------------------------------------- */}
+      {/* -- Status strip (actions live on the Controls page) --------- */}
       <div className="card" style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
-        {/* Trading Status Indicator */}
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginRight: "auto" }}>
           <span
             style={{
@@ -255,86 +217,34 @@ export function DashboardPage({ status, daySummary, activePositions, closedPosit
           {status?.mode && <span className={`badge ${modeBadge(status.mode)}`} style={{ marginLeft: 4 }}>{status.mode.toUpperCase()}</span>}
           {status?.session_date && <span className="text-muted text-sm" style={{ marginLeft: 8 }}>{status.session_date}</span>}
         </div>
-
-        {/* Resume / Pause Toggle — greyed out outside market hours */}
-        <button
-          type="button"
-          className={`toggle-btn ${isRunning ? "active" : "paused"}`}
-          disabled={pauseDisabled}
-          onClick={() => void trigger(isRunning ? "stop" : "start")}
-          title={!isMarketLive ? "Only available during market hours" : ""}
-        >
-          {busy === "start" || busy === "stop" ? "..." : isRunning ? "Pause Trading" : "Resume Trading"}
-        </button>
-
-        {/* Auto-Trade Toggle (next day) */}
-        <button
-          type="button"
-          className={`btn sm ${autoContinue ? "primary" : "ghost"}`}
-          disabled={busy !== null}
-          onClick={() => void toggleAutoContinue()}
-          title={autoContinue ? "Auto-trade is ON — will trade next day" : "Auto-trade is OFF — will NOT trade next day"}
-          style={{ fontWeight: 600, fontSize: 11, letterSpacing: "0.3px" }}
-        >
-          {busy === "autoContinue" ? "..." : autoContinue ? "Auto-Trade: ON" : "Auto-Trade: OFF"}
-        </button>
-
-        {/* Exit All Positions */}
-        <button
-          type="button"
-          className="btn danger sm"
-          disabled={busy !== null || activeCount === 0}
-          title={activeCount === 0 ? "No active positions" : "Exit all open positions"}
-          onClick={() => void trigger("exitAll")}
-        >
-          {busy === "exitAll" ? "Exiting..." : "Exit All Positions"}
-        </button>
-
-        {/* Kill Switch */}
-        <button
-          type="button"
-          className="btn sm"
-          disabled={busy !== null}
-          title="Halt all trading for the rest of the day"
-          onClick={() => setShowKillConfirm(true)}
-          style={{
-            backgroundColor: "var(--danger)",
-            color: "#fff",
-            fontWeight: 700,
-            border: "2px solid var(--danger)",
-            textTransform: "uppercase",
-            letterSpacing: "1px",
-            fontSize: 11,
-          }}
-        >
-          {busy === "killSwitch" ? "..." : "Kill Switch"}
-        </button>
+        <span className={`badge ${autoContinue ? "green" : "neutral"}`}>{autoContinue ? "AUTO-TRADE ON" : "AUTO-TRADE OFF"}</span>
+        <span className="text-muted text-xs">Actions moved to the Controls page</span>
       </div>
 
-      {/* Kill Switch Confirmation Modal */}
-      {showKillConfirm && (
-        <div className="modal-backdrop" onClick={() => setShowKillConfirm(false)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 400, textAlign: "center" }}>
-            <div style={{ padding: "24px 20px" }}>
-              <div style={{ fontSize: 36, marginBottom: 12 }}>&#9888;</div>
-              <h3 style={{ marginBottom: 8 }}>Activate Kill Switch?</h3>
-              <p className="text-muted" style={{ fontSize: 13, marginBottom: 20 }}>
-                This will immediately exit all open positions and halt trading for the rest of the day. This action cannot be undone.
-              </p>
-              <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
-                <button type="button" className="btn ghost" onClick={() => setShowKillConfirm(false)}>Cancel</button>
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => void handleKillSwitch()}
-                  style={{ backgroundColor: "var(--danger)", color: "#fff", fontWeight: 700, border: "2px solid var(--danger)" }}
-                >
-                  Confirm Kill Switch
-                </button>
+      {/* -- Per-strategy cards --------------------------------------- */}
+      {strategies.length > 0 && (
+        <section style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(strategies.length, 3)},1fr)`, gap: 12 }}>
+          {strategies.map((s) => (
+            <div className="info-card" key={s.id}>
+              <div className="info-card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span>{s.name}</span>
+                <span className={`badge ${s.enabled ? "green" : "neutral"}`} style={{ fontSize: 10 }}>
+                  {s.enabled ? "ENABLED" : "OFF"}
+                </span>
+              </div>
+              <div className="info-row"><span className="info-label">Active</span><span className="info-value text-accent">{s.active}</span></div>
+              <div className="info-row"><span className="info-label">Closed</span><span className="info-value">{s.closed}</span></div>
+              <div className="info-row">
+                <span className="info-label">Realized P&amp;L</span>
+                <span className={`info-value ${pnlClass(s.pnl_realized)}`}>{fmt(s.pnl_realized)}</span>
+              </div>
+              <div className="info-row">
+                <span className="info-label">Unrealized</span>
+                <span className={`info-value ${pnlClass(s.pnl_unrealized)}`}>{fmt(s.pnl_unrealized)}</span>
               </div>
             </div>
-          </div>
-        </div>
+          ))}
+        </section>
       )}
 
       {/* SETUP Phase Banner */}

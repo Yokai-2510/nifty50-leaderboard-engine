@@ -7,8 +7,8 @@ export function LoadingScreen({ progress, statusText }: LoadingScreenProps) {
   return (
     <div className="loading-screen">
       <div className="loading-content">
-        <div className="brand-mark loading-brand-mark">RM</div>
-        <h1 className="loading-title">Rank Momentum</h1>
+        <div className="brand-mark loading-brand-mark">OT</div>
+        <h1 className="loading-title">Obsidian Trading Terminal</h1>
         <div className="progress-bar">
           <div
             className="progress-fill"

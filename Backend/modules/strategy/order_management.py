@@ -53,8 +53,14 @@ def place_entry_order(state: dict, signal: dict, worker_id: int) -> Optional[dic
     Builds the position dict, executes order logic, appends to unified positions list.
     Returns the populated position dict on success, None on failure.
     """
-    positions_cfg    = state["config"]["strategy"]["positions"]
-    order_cfg        = state["config"]["strategy"]["instrument_selection"]["order_placement"]
+    # Per-strategy sizing + order placement (falls back to the global sections
+    # for signals without a strategy_id or pre-migration configs).
+    from strategy import strategy_registry as registry
+    strategy_id      = signal.get("strategy_id", "leaderboard_overtake")
+    positions_cfg    = registry.positions_cfg_for(state, strategy_id)
+    instr_sel_cfg    = registry.instrument_selection_for(state, strategy_id)
+    order_cfg        = instr_sel_cfg.get("order_placement") or \
+                       state["config"]["strategy"]["instrument_selection"]["order_placement"]
     trading_mode_cfg = state["config"]["strategy"]["trading_mode"]
     api_cfg          = state["config"]["api"]
     headers          = state["config"]["headers"]
@@ -240,7 +246,12 @@ def place_exit_order(state: dict, position: dict, worker_id: int) -> bool:
     Places the exit order (or simulates it in paper mode).
     Returns True when the exit is filled (or simulated).
     """
-    order_cfg        = state["config"]["strategy"]["instrument_selection"]["order_placement"]
+    # Per-strategy order placement config (falls back to the global section).
+    from strategy import strategy_registry as registry
+    strategy_id      = position.get("position_details", {}).get("strategy_id", "leaderboard_overtake")
+    instr_sel_cfg    = registry.instrument_selection_for(state, strategy_id)
+    order_cfg        = instr_sel_cfg.get("order_placement") or \
+                       state["config"]["strategy"]["instrument_selection"]["order_placement"]
     trading_mode_cfg = state["config"]["strategy"]["trading_mode"]
     api_cfg          = state["config"]["api"]
     headers          = state["config"]["headers"]
@@ -506,6 +517,7 @@ def _create_position(
     pd = position["position_details"]
     pd["id"]               = pos_id
     pd["signal_id"]        = signal["signal_id"]
+    pd["strategy_id"]      = signal.get("strategy_id", "leaderboard_overtake")
     pd["mode"]             = mode
     pd["status"]           = "ACTIVE"
     pd["category"]         = signal.get("category", "")

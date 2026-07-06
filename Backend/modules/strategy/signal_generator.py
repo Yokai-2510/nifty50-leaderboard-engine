@@ -38,6 +38,7 @@ from loguru import logger as _logger
 from strategy.entry_filters        import evaluate_entry, evaluate_bootstrap_entry
 from strategy.direction_prediction import update_direction_metrics
 from strategy.strategy_utils        import entry_data_is_valid
+from strategy import strategy_registry as registry
 from utils.utilities               import is_market_active
 
 _log = _logger.bind(module="SIGNAL")
@@ -56,6 +57,7 @@ def generate_signals(state: dict) -> None:
                 update_direction_metrics(state)
                 _try_bootstrap(state)
                 _process_overtake_queue(state)
+                _process_volume_overtakes(state)
 
             if time.time() - last_cleanup >= 10.0:
                 _cleanup_evaluation_queue(state)
@@ -96,19 +98,37 @@ def _tick_is_fresh(ltt_value, since_epoch: float) -> bool:
     return ltt >= since_epoch
 
 
+def _all_strikes_ticked(state: dict, symbol: str, since_epoch: float) -> bool:
+    # True once EVERY subscribed strike (CE + PE) for the symbol has a live
+    # post-open tick. Used by direction logics that aggregate across strikes
+    # (e.g. strike_imbalance) so the calculation never mixes stale books.
+    with state["locks"]["market_data"]:
+        chains = state["market_data"]["options"].get(symbol, {})
+        legs = list(chains.get("CE", {}).values()) + list(chains.get("PE", {}).values())
+    if not legs:
+        return False
+    return all(_tick_is_fresh(leg.get("ltpc", {}).get("ltt", 0), since_epoch) for leg in legs)
+
+
 def _try_bootstrap(state: dict) -> None:
     # Fires once at market open (9:15) to enter the top gainer and top loser.
-    # Only allowed within the first 60 seconds after market open — prevents
-    # re-firing on mid-day service restarts.
+    # Only allowed within the configured entry window after market open —
+    # prevents re-firing on mid-day service restarts.
     if state["strategy"]["state"].get("market_open_bootstrap_done", False):
         return
 
-    bootstrap_cfg = state["config"]["strategy"]["entry_filters"].get("bootstrap_orders", {})
-    if not bootstrap_cfg.get("enabled", False):
+    # Per-strategy block (seeded from the legacy entry_filters.bootstrap_orders
+    # at migration; the legacy keys remain the fallback).
+    strat = registry.strategy_cfg(state, "bootstrap")
+    entry_cfg     = strat.get("entry", {})
+    legacy_cfg    = state["config"]["strategy"]["entry_filters"].get("bootstrap_orders", {})
+    if not registry.is_enabled(state, "bootstrap"):
         state["strategy"]["state"]["market_open_bootstrap_done"] = True
         return
 
-    # Time guard: only fire within 60 seconds of market open (default 09:15:00)
+    window_seconds = float(entry_cfg.get("entry_window_seconds", 60) or 60)
+
+    # Time guard: only fire within the entry window of market open (default 09:15:00)
     now_ist = datetime.now(_IST)
     market_open_str = state.get("config", {}).get("market", {}).get("market_open", "09:15:00")
     try:
@@ -117,12 +137,15 @@ def _try_bootstrap(state: dict) -> None:
     except Exception:
         market_open_time = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
     seconds_since_open = (now_ist - market_open_time).total_seconds()
-    if seconds_since_open < 0 or seconds_since_open > 60:
-        _log.info(f"BOOTSTRAP skipped: {seconds_since_open:.0f}s from market open (only allowed within 60s)")
+    if seconds_since_open < 0 or seconds_since_open > window_seconds:
+        _log.info(f"BOOTSTRAP skipped: {seconds_since_open:.0f}s from market open "
+                  f"(only allowed within {window_seconds:.0f}s)")
         state["strategy"]["state"]["market_open_bootstrap_done"] = True
         return
 
-    if bootstrap_cfg.get("wait_for_first_tick", True):
+    wait_first_tick = entry_cfg.get("wait_for_first_tick",
+                                    legacy_cfg.get("wait_for_first_tick", True))
+    if wait_first_tick:
         with state["locks"]["market_data"]:
             if state["market_data"]["leaderboard"].get("last_updated", 0.0) == 0.0:
                 return
@@ -138,6 +161,7 @@ def _try_bootstrap(state: dict) -> None:
     snapshots_path = state["config"]["paths"]["snapshots"]
     market_open_epoch = market_open_time.timestamp()
     entered = state["strategy"]["state"].setdefault("bootstrap_entered", [])
+    wait_all_strikes = bool(entry_cfg.get("wait_for_all_strikes", False))
 
     for entry_data, category in [(gainers[0], "GAINER"), (losers[0], "LOSER")]:
         if category in entered:
@@ -149,12 +173,17 @@ def _try_bootstrap(state: dict) -> None:
         with state["locks"]["market_data"]:
             stock_ltt = state["market_data"]["stocks"].get(symbol, {}).get("ltt", 0)
         if not _tick_is_fresh(stock_ltt, market_open_epoch):
-            continue  # no live stock tick yet — retry next cycle (within 60s window)
+            continue  # no live stock tick yet — retry next cycle (window-guarded)
+
+        # Gate 1b (optional): every subscribed strike must have a live post-open
+        # tick — for strike-aggregating direction logics (configurable).
+        if wait_all_strikes and not _all_strikes_ticked(state, symbol, market_open_epoch):
+            continue  # retry next cycle within the entry window
 
         decision = evaluate_bootstrap_entry(state, symbol, category)
 
         change_pct = entry_data.get("change_pct", 0.0)
-        dir_mode   = state["config"]["strategy"]["direction_prediction"].get("mode", "basic")
+        dir_mode   = registry.direction_cfg_for(state, "bootstrap").get("mode", "basic")
         bias_data  = {
             "direction": decision.direction,
             "mode":      dir_mode,
@@ -175,7 +204,8 @@ def _try_bootstrap(state: dict) -> None:
                 continue  # wait for a fresh, valid tick — retry next cycle (60s window)
 
             signal = _build_signal(symbol, category, decision, {}, detect_epoch,
-                                   is_bootstrap=True, bias_data=bias_data)
+                                   is_bootstrap=True, bias_data=bias_data,
+                                   strategy_id="bootstrap")
             _emit_signal(state, signal)
             # Persist to signals_summary.csv so bootstrap (market-open) signals
             # show up in the Reports → Signals Log, same as overtake signals.
@@ -200,7 +230,10 @@ def _try_bootstrap(state: dict) -> None:
 
 def _process_overtake_queue(state: dict) -> None:
     # Drains all PENDING overtake events and creates signals for valid ones.
-    # Gate: if leaderboard is disabled, skip overtake trading (bootstrap-only mode).
+    # Gate: strategy block first, legacy leaderboard.enabled as the fallback
+    # (both default true — behavior unchanged for pre-migration configs).
+    if not registry.is_enabled(state, "leaderboard_overtake"):
+        return
     if not state["config"]["strategy"]["leaderboard"].get("enabled", True):
         return
 
@@ -220,8 +253,9 @@ def _process_overtake_queue(state: dict) -> None:
         detect_epoch = overtake.get("timestamp", time.time())
 
         change_pct = overtake.get("change_pct", 0.0)
-        decision   = evaluate_entry(state, symbol, category, overtake)
-        dir_mode   = state["config"]["strategy"]["direction_prediction"].get("mode", "basic")
+        decision   = evaluate_entry(state, symbol, category, overtake,
+                                    strategy_id="leaderboard_overtake")
+        dir_mode   = registry.direction_cfg_for(state, "leaderboard_overtake").get("mode", "basic")
         bias_data  = {
             "direction": decision.direction,
             "mode":      dir_mode,
@@ -244,7 +278,8 @@ def _process_overtake_queue(state: dict) -> None:
                 _log.info(f"SIGNAL {symbol} ({category}) blocked: stale/invalid tick ({reason})")
                 continue
             signal = _build_signal(symbol, category, decision, overtake, detect_epoch,
-                                   is_bootstrap=False, bias_data=bias_data)
+                                   is_bootstrap=False, bias_data=bias_data,
+                                   strategy_id="leaderboard_overtake")
             _emit_signal(state, signal)
             with state["locks"]["strategy"]:
                 item["status"] = "PROCESSED"
@@ -261,6 +296,102 @@ def _process_overtake_queue(state: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Volume Ratio Overtake strategy (S3) — NEW, disabled by default
+# ---------------------------------------------------------------------------
+
+def _process_volume_overtakes(state: dict) -> None:
+    # Consumes rank-1 overtakes on the option-volume Flow-Ratio leaderboard
+    # (data_management.option_flow) and turns them into entry signals.
+    # Ships disabled: strategies.volume_overtake.enabled = false.
+    if not registry.is_enabled(state, "volume_overtake"):
+        return
+
+    strat     = registry.strategy_cfg(state, "volume_overtake")
+    entry_cfg = strat.get("entry", {})
+
+    with state["locks"]["market_data"]:
+        flow    = state["market_data"].get("option_flow", {})
+        history = list(flow.get("overtake_history", []))
+    if not history:
+        return
+
+    sstate = state["strategy"]["state"]
+    cursor = float(sstate.get("volume_overtake_cursor", 0.0))
+    fresh  = [evt for evt in history if float(evt.get("timestamp", 0.0)) > cursor]
+    if not fresh:
+        return
+    sstate["volume_overtake_cursor"] = max(float(e.get("timestamp", 0.0)) for e in fresh)
+
+    snapshots_path   = state["config"]["paths"]["snapshots"]
+    cooldown         = float(entry_cfg.get("cooldown_seconds", 120) or 0)
+    symbol_cooldown  = float(entry_cfg.get("symbol_cooldown_seconds", 300) or 0)
+    min_fr_gap       = float(entry_cfg.get("min_fr_gap", 0.0) or 0.0)
+    tracker          = sstate.setdefault("volume_overtake_tracker",
+                                         {"last_by_category": {}, "last_symbol_ts": {}})
+
+    for evt in fresh:
+        symbol       = evt.get("symbol", "")
+        vol_category = evt.get("category", "")        # BULLISH | BEARISH
+        detect_epoch = float(evt.get("timestamp", time.time()))
+        now          = time.time()
+        # Bullish FR leader trades like a GAINER (CE side), bearish like a LOSER —
+        # downstream consumers (CSV, positions, UI badges) keep working unchanged.
+        category = "GAINER" if vol_category == "BULLISH" else "LOSER"
+
+        # FR distance gate: the new leader must actually lead by something.
+        curr_fr = float(evt.get("curr_fr", 1.0) or 1.0)
+        if min_fr_gap > 0 and abs(curr_fr - 1.0) < min_fr_gap:
+            continue
+
+        # Cooldowns (per category and per symbol)
+        last_cat = float(tracker["last_by_category"].get(vol_category, 0.0))
+        if cooldown > 0 and last_cat > 0 and (now - last_cat) < cooldown:
+            continue
+        last_sym = float(tracker["last_symbol_ts"].get(symbol, 0.0))
+        if symbol_cooldown > 0 and last_sym > 0 and (now - last_sym) < symbol_cooldown:
+            continue
+
+        decision = evaluate_bootstrap_entry(state, symbol, category,
+                                            strategy_id="volume_overtake")
+        dir_mode  = registry.direction_cfg_for(state, "volume_overtake").get("mode", "fr_side")
+        bias_data = {
+            "direction": decision.direction,
+            "mode":      dir_mode,
+            "change_pct": 0.0,
+            "strength":   abs(curr_fr - 1.0),
+            "bias_calculation": decision.bias_details,
+        }
+
+        tracker["last_by_category"][vol_category] = now
+        tracker["last_symbol_ts"][symbol]         = now
+
+        if decision.passed:
+            guard_cfg = state["config"]["strategy"].get("entry_filters", {}).get("stale_tick_guard", {})
+            with state["locks"]["market_data"]:
+                feed_ts  = state["market_data"].get("_feed_ts", 0)
+                stock_md = dict(state["market_data"]["stocks"].get(symbol, {}))
+            ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
+            if not ok:
+                _write_rejected_csv(state, symbol, category, evt,
+                                    f"STALE_TICK:{reason}", snapshots_path)
+                continue
+            signal = _build_signal(symbol, category, decision, evt, detect_epoch,
+                                   is_bootstrap=False, bias_data=bias_data,
+                                   strategy_id="volume_overtake")
+            _emit_signal(state, signal)
+            _write_signal_csv(state, signal, snapshots_path)
+            _log.info(f"VOLUME OVERTAKE SIGNAL {symbol} ({vol_category}) → "
+                      f"{decision.option_type} | FR {curr_fr:.3f}")
+        else:
+            with state["locks"]["signals"]:
+                state["signals"]["stats"]["total_rejected"] += 1
+            _write_rejected_csv(state, symbol, category, evt,
+                                decision.reject_reason, snapshots_path)
+            _log.debug(f"VOLUME OVERTAKE {symbol} ({vol_category}) rejected: "
+                       f"{decision.reject_reason}")
+
+
+# ---------------------------------------------------------------------------
 # Signal construction
 # ---------------------------------------------------------------------------
 
@@ -271,15 +402,20 @@ def _build_signal(
     overtake:     dict,
     detect_epoch: float,
     is_bootstrap: bool,
-    bias_data:    dict = None
+    bias_data:    dict = None,
+    strategy_id:  str = None,
 ) -> dict:
     current_time = time.time()
     signal_id    = f"SIG_{int(current_time * 1000)}_{symbol}"
     option       = decision.option
     ltp          = option.get("ltpc", {}).get("ltp", 0.0)
 
+    if not strategy_id:
+        strategy_id = "bootstrap" if is_bootstrap else "leaderboard_overtake"
+
     return {
         "signal_id":             signal_id,
+        "strategy_id":           strategy_id,
         "timestamp":             current_time,
         "timestamp_ist":         datetime.fromtimestamp(current_time, tz=_IST).isoformat(timespec="milliseconds"),
         "overtake_detect_epoch": detect_epoch,
@@ -428,6 +564,7 @@ def _build_sheet_signal_row(
     row = base_row.copy()
     row.update({
         "status":                   status,
+        "strategy_id":              sig.get("strategy_id", ""),
         "instrument_key":           sig.get("instrument_key", ""),
         "instrument_token":         sig.get("instrument_token", ""),
         "trading_symbol":           sig.get("trading_symbol", ""),

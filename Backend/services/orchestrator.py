@@ -59,6 +59,7 @@ from services.snapshot_service            import start_snapshot_service
 from services.background_service          import start_background_service
 from services.schedule_service            import start_schedule_service
 from services.api_server                  import start_api_server
+from services.portfolio_stream_service    import start_portfolio_stream
 from utils.data_cleanup                   import cleanup_old_data
 from utils.market_calendar                import fetch_market_day_info
 
@@ -82,7 +83,7 @@ def _initialize_system(state: dict) -> None:
 def main() -> None:
     _sys_log = logger.bind(module="SYS")
     _sys_log.info("=" * 60)
-    _sys_log.info("  RANK MOMENTUM — HFT v2")
+    _sys_log.info("  OBSIDIAN TRADING TERMINAL — Nifty 50 Constituents Algo Setup")
     _sys_log.info("=" * 60)
 
     log = logger.bind(module="MAIN")
@@ -134,6 +135,7 @@ def main() -> None:
     start_strategy_service(state)      # Launch signal generator + position-worker threads
     start_snapshot_service(state)      # Launch timed snapshot thread (leaderboard, EOD, etc.)
     start_background_service(state)    # Launch capital-sync + hot-reload + status writer
+    start_portfolio_stream(state)      # Live order-update stream (cache + UI; non-invasive)
 
     log.success("READY — all services running  |  Ctrl+C to exit")
 
@@ -185,6 +187,7 @@ def start_trading_session(state: dict) -> None:
     start_strategy_service(state)
     start_snapshot_service(state)
     start_background_service(state)
+    start_portfolio_stream(state)
 
     log.success("READY -- all services running  |  Ctrl+C to exit")
 

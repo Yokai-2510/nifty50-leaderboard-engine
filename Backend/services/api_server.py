@@ -23,6 +23,15 @@ from loguru import logger
 _IST = ZoneInfo("Asia/Kolkata")
 _log = logger.bind(module="API")
 
+# Module-level so the `websocket: WebSocket` string annotation (PEP 563 via
+# `from __future__ import annotations`) resolves against module globals when
+# FastAPI registers the /ws route. Guarded: the API server already degrades
+# gracefully when fastapi/uvicorn are absent.
+try:
+    from fastapi import WebSocket
+except ImportError:      # pragma: no cover
+    WebSocket = None     # type: ignore[assignment]
+
 ROOT = Path(__file__).parent.parent
 
 _state_ref: Dict[str, Any] = {}
@@ -46,6 +55,13 @@ def start_api_server(state: Dict[str, Any]) -> bool:
     threading.Thread(
         target=_run_server, name="APIServer",
         args=(host, port), daemon=True,
+    ).start()
+
+    # Keeps the Account card populated across restarts (fetches the broker
+    # profile whenever a token exists but the profile is empty).
+    threading.Thread(
+        target=_broker_profile_watchdog, name="BrokerProfileWatchdog",
+        args=(state,), daemon=True,
     ).start()
 
     _log.info(f"Started on {host}:{port} "
@@ -180,7 +196,7 @@ def _build_app():
     cfg         = _state_ref.get("config", {}).get("api_server", {})
     instance_id = cfg.get("instance_id", "local")
 
-    app = FastAPI(title="Rank Momentum API", version="2.0", docs_url="/docs")
+    app = FastAPI(title="Obsidian Trading Terminal API", version="3.0", docs_url="/docs")
     cors_origins = cfg.get("cors_origins", ["*"])
     if not cors_origins:
         cors_origins = ["*"]
@@ -265,7 +281,13 @@ def _build_app():
 
     @app.get("/today/summary")
     def today_summary():
-        """Read day_summary.json from today's date folder."""
+        """Read day_summary.json from today's date folder.
+
+        Fallback: when today has no summary yet (overnight / pre-market /
+        holiday), serve the LATEST available day_summary.json instead of an
+        empty payload — the dashboard always shows the last session rather
+        than blanking out. The payload's own `date` field tells the frontend
+        which session it is looking at."""
         date = _today_date()
         for strat_dir in _strategy_dirs(date):
             summary_path = strat_dir / "day_summary.json"
@@ -274,6 +296,25 @@ def _build_app():
                     return json.loads(summary_path.read_text(encoding="utf-8"))
                 except Exception:
                     pass
+        # Fallback: newest date folder that has a summary
+        try:
+            data_root = ROOT / "data"
+            if data_root.exists():
+                for date_dir in sorted(data_root.iterdir(), reverse=True):
+                    if not date_dir.is_dir() or date_dir.name > date:
+                        continue
+                    for strat_dir in sorted((date_dir / "strategies").iterdir()) \
+                            if (date_dir / "strategies").exists() else []:
+                        summary_path = strat_dir / "day_summary.json"
+                        if summary_path.exists():
+                            try:
+                                payload = json.loads(summary_path.read_text(encoding="utf-8"))
+                                payload["is_previous_session"] = payload.get("date", "") != date
+                                return payload
+                            except Exception:
+                                continue
+        except Exception:
+            pass
         return {"date": date, "positions": {}, "pnl": {}, "capital": {}, "stats": {}}
 
     @app.get("/today/positions/closed")
@@ -1207,6 +1248,165 @@ def _build_app():
             out.append(line)
         return out
 
+    # ── Per-strategy status rollup ────────────────────────────────────────
+
+    @app.get("/strategies/status")
+    def strategies_status():
+        """Per-strategy: enabled flag, signal/position counts, PnL."""
+        state = _state_ref
+        try:
+            from strategy.strategy_registry import STRATEGY_IDS, STRATEGY_META, is_enabled
+        except Exception:
+            return {"strategies": []}
+
+        rollup = {sid: {"active": 0, "closed": 0, "failed": 0,
+                        "pnl_realized": 0.0, "pnl_unrealized": 0.0}
+                  for sid in STRATEGY_IDS}
+        try:
+            with state["locks"]["positions"]:
+                for p in state["positions"]["positions"]:
+                    pd  = p.get("position_details", {})
+                    sid = pd.get("strategy_id", "leaderboard_overtake")
+                    if sid not in rollup:
+                        continue
+                    status = pd.get("status", "")
+                    ps = p.get("position_stats", {})
+                    if status == "ACTIVE":
+                        rollup[sid]["active"] += 1
+                        rollup[sid]["pnl_unrealized"] += ps.get("pnl", 0.0)
+                    elif status == "CLOSED":
+                        rollup[sid]["closed"] += 1
+                        rollup[sid]["pnl_realized"] += ps.get("final_pnl", 0.0)
+                    elif status == "FAILED":
+                        rollup[sid]["failed"] += 1
+        except (KeyError, TypeError):
+            pass
+
+        out = []
+        for sid in STRATEGY_IDS:
+            r = rollup[sid]
+            out.append({
+                "id":          sid,
+                "name":        STRATEGY_META[sid]["name"],
+                "description": STRATEGY_META[sid]["description"],
+                "enabled":     is_enabled(state, sid),
+                "active":      r["active"],
+                "closed":      r["closed"],
+                "failed":      r["failed"],
+                "pnl_realized":   round(r["pnl_realized"], 2),
+                "pnl_unrealized": round(r["pnl_unrealized"], 2),
+            })
+        return {"strategies": out}
+
+    # ── Static IP management (Upstox /v2/user/ip) ─────────────────────────
+
+    def _access_token() -> str:
+        auth_header = _state_ref.get("config", {}).get("headers", {}).get("Authorization", "")
+        return auth_header.replace("Bearer ", "") if auth_header else ""
+
+    @app.get("/control/static_ip")
+    def get_static_ip():
+        """Current registered static IPs + this server's public IP."""
+        import requests as _rq
+        token = _access_token()
+        if not token:
+            raise HTTPException(400, "No access token yet (authenticate first)")
+        public_ip = ""
+        try:
+            public_ip = _rq.get("https://api.ipify.org", timeout=5).text.strip()
+        except Exception:
+            pass
+        try:
+            resp = _rq.get(
+                "https://api.upstox.com/v2/user/ip",
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                timeout=10,
+            )
+            parsed = resp.json()
+            if resp.status_code == 200 and parsed.get("status") == "success":
+                return {"ok": True, "registered": parsed.get("data"), "public_ip": public_ip}
+            return {"ok": False, "message": f"HTTP {resp.status_code}: {parsed}",
+                    "public_ip": public_ip}
+        except Exception as e:
+            return {"ok": False, "message": str(e), "public_ip": public_ip}
+
+    @app.post("/control/static_ip")
+    def update_static_ip(body: dict):
+        """Update the registered static IP.
+
+        WARNING (Upstox API contract): a successful update INVALIDATES all
+        access tokens and is rate-limited to once per calendar week. The
+        frontend requires typed confirmation before calling this.
+        """
+        import requests as _rq
+        token = _access_token()
+        if not token:
+            raise HTTPException(400, "No access token yet (authenticate first)")
+        primary = str(body.get("primary_ip", "")).strip()
+        if not primary:
+            raise HTTPException(400, "primary_ip required")
+        payload = {"primary_ip": primary}
+        secondary = str(body.get("secondary_ip", "")).strip()
+        if secondary:
+            payload["secondary_ip"] = secondary
+        try:
+            resp = _rq.put(
+                "https://api.upstox.com/v2/user/ip",
+                headers={"Authorization": f"Bearer {token}",
+                         "Accept": "application/json",
+                         "Content-Type": "application/json"},
+                json=payload, timeout=10,
+            )
+            parsed = resp.json()
+            if resp.status_code == 200 and parsed.get("status") == "success":
+                d = parsed.get("data") or {}
+                _log.warning(f"STATIC IP UPDATED to {primary} — "
+                             f"tokens_invalidated={d.get('access_tokens_invalidated')}")
+                return {"ok": True, "data": d,
+                        "tokens_invalidated": bool(d.get("access_tokens_invalidated", False))}
+            return {"ok": False, "message": f"HTTP {resp.status_code}: {parsed}"}
+        except Exception as e:
+            return {"ok": False, "message": str(e)}
+
+    # ── WebSocket push (frontend live updates without polling) ───────────
+
+    @app.websocket("/ws")
+    async def ws_endpoint(websocket: WebSocket):
+        """Topic-based push channel. Client subscribes with
+        {"subscribe": ["status", "leaderboard", "option_flow", "positions", "summary"]}.
+        Falls back gracefully — the REST polling endpoints stay untouched."""
+        import asyncio
+        from fastapi import WebSocketDisconnect
+
+        await websocket.accept()
+        topics = {"status"}
+        reader_task = None
+
+        async def _reader():
+            nonlocal topics
+            while True:
+                msg = await websocket.receive_json()
+                subs = msg.get("subscribe")
+                if isinstance(subs, list):
+                    topics = set(str(t) for t in subs) or {"status"}
+
+        try:
+            reader_task = asyncio.create_task(_reader())
+            last_sent: dict = {}
+            while True:
+                payloads = _ws_collect(_state_ref, topics)
+                for topic, payload in payloads.items():
+                    fingerprint = json.dumps(payload, sort_keys=True, default=str)
+                    if last_sent.get(topic) != fingerprint:
+                        await websocket.send_json({"topic": topic, "data": payload})
+                        last_sent[topic] = fingerprint
+                await asyncio.sleep(1.0)
+        except (WebSocketDisconnect, Exception):
+            pass
+        finally:
+            if reader_task is not None:
+                reader_task.cancel()
+
     return app
 
 
@@ -1221,6 +1421,107 @@ def _set_nested(d: dict, key_path: str, value) -> None:
             d[k] = {}
         d = d[k]
     d[keys[-1]] = value
+
+
+def _ws_collect(state: dict, topics: set) -> dict:
+    """Build payloads for the subscribed /ws topics. Read-only; every section
+    is individually guarded so a sparse early-startup state never breaks the
+    push loop."""
+    out: dict = {}
+
+    if "status" in topics:
+        try:
+            system = state.get("system", {})
+            active = []
+            with state["locks"]["positions"]:
+                active = [_slim_position(p) for p in state["positions"]["positions"]
+                          if p.get("position_details", {}).get("status") == "ACTIVE"]
+            out["status"] = {
+                "is_running":       system.get("is_running", False),
+                "trading_active":   system.get("trading_active", True),
+                "manual_pause":     system.get("manual_pause", False),
+                "session_date":     system.get("session_date", ""),
+                "market_status":    system.get("market_status", "CLOSED"),
+                "scheduler_phase":  system.get("scheduler_phase", "N/A"),
+                "mode":             state.get("config", {}).get("strategy", {})
+                                         .get("trading_mode", {}).get("mode", "paper"),
+                "active_positions": len(active),
+                "positions_active": active,
+                "broker_name":      system.get("broker_profile", {}).get("user_name", ""),
+                "broker_email":     system.get("broker_profile", {}).get("email", ""),
+                "auto_continue_daily": state.get("config", {}).get("daily_scheduler", {})
+                                            .get("auto_continue_daily", False),
+            }
+        except Exception:
+            pass
+
+    if "leaderboard" in topics:
+        try:
+            with state["locks"]["market_data"]:
+                lb = state["market_data"].get("leaderboard", {})
+                out["leaderboard"] = {
+                    "top_gainers":  list(lb.get("top_gainers", [])),
+                    "top_losers":   list(lb.get("top_losers", [])),
+                    "last_updated": lb.get("last_updated", 0.0),
+                    "nifty_index":  dict(state["market_data"].get("nifty_index", {})),
+                }
+        except Exception:
+            pass
+
+    if "option_flow" in topics:
+        try:
+            with state["locks"]["market_data"]:
+                flow = state["market_data"].get("option_flow", {})
+                out["option_flow"] = {
+                    "rows":              list(flow.get("rows", {}).values()),
+                    "overtake_history":  list(flow.get("overtake_history", []))[-100:],
+                    "last_updated":      flow.get("last_updated", 0.0),
+                }
+        except Exception:
+            pass
+
+    if "summary" in topics:
+        try:
+            date = state.get("system", {}).get("session_date", "") or \
+                   datetime.now(_IST).strftime("%Y-%m-%d")
+            strats = ROOT / "data" / date / "strategies"
+            if strats.exists():
+                for d in sorted(strats.iterdir()):
+                    sp = d / "day_summary.json"
+                    if sp.exists():
+                        out["summary"] = json.loads(sp.read_text(encoding="utf-8"))
+                        break
+        except Exception:
+            pass
+
+    if "orders" in topics:
+        try:
+            updates = state.get("orders_stream", {}).get("updates")
+            if updates is not None:
+                out["orders"] = list(updates)[-50:]
+        except Exception:
+            pass
+
+    return out
+
+
+def _broker_profile_watchdog(state: dict) -> None:
+    """Populate system.broker_profile if it's empty (e.g. after a restart the
+    pre-market fetch never re-ran, leaving the Account card blank). Retries
+    quietly until a token exists and the fetch succeeds; then hourly."""
+    while True:
+        try:
+            profile = state.get("system", {}).get("broker_profile", {})
+            token   = state.get("config", {}).get("headers", {}).get("Authorization", "")
+            if token and not profile.get("user_name"):
+                from utils.premarket_checks import _fetch_broker_profile
+                _fetch_broker_profile(state)
+                if state.get("system", {}).get("broker_profile", {}).get("user_name"):
+                    _log.info("broker profile hydrated (watchdog)")
+        except Exception:
+            pass
+        time.sleep(60 if not state.get("system", {}).get("broker_profile", {}).get("user_name")
+                   else 3600)
 
 
 def _summarize_preflight(result):

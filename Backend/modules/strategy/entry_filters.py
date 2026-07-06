@@ -53,13 +53,35 @@ class EntryDecision:
 # Orchestrators
 # ---------------------------------------------------------------------------
 
-def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict) -> EntryDecision:
+def _resolve_direction_for(state: dict, symbol: str, category: str,
+                           strategy_id: Optional[str]) -> tuple:
+    # Per-strategy direction when a strategy_id is given; legacy global path
+    # otherwise (identical math either way when blocks mirror the globals).
+    if strategy_id:
+        from strategy.direction_logic import resolve_direction
+        from strategy.strategy_registry import direction_cfg_for
+        dir_cfg = direction_cfg_for(state, strategy_id)
+        option_type, direction, details = resolve_direction(state, symbol, category, dir_cfg)
+        return option_type, direction, details, dir_cfg
+    from strategy.direction_prediction import predict_direction
+    dir_cfg = state["config"]["strategy"]["direction_prediction"]
+    option_type, direction, details = predict_direction(state, symbol, category)
+    return option_type, direction, details, dir_cfg
+
+
+def _instrument_cfg_for(state: dict, strategy_id: Optional[str]) -> Optional[dict]:
+    if strategy_id:
+        from strategy.strategy_registry import instrument_selection_for
+        return instrument_selection_for(state, strategy_id)
+    return None  # select_instrument falls back to the global section
+
+
+def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict,
+                   strategy_id: Optional[str] = None) -> EntryDecision:
     # Full filter pipeline for overtake-based signals. Returns on first failure.
-    from strategy.direction_prediction  import predict_direction
     from strategy.instrument_selection  import select_instrument
 
     filters_cfg = state["config"]["strategy"]["entry_filters"]
-    dir_cfg     = state["config"]["strategy"]["direction_prediction"]
 
     with state["locks"]["market_data"]:
         stock = state["market_data"]["stocks"].get(symbol, {})
@@ -86,8 +108,12 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict) -> E
     if not passed:
         return EntryDecision(False, "", 0, {}, reason)
 
-    # 4. Direction prediction -> CE or PE
-    option_type, direction, bias_details = predict_direction(state, symbol, category)
+    # 4. Direction prediction -> CE or PE (per-strategy when strategy_id given)
+    option_type, direction, bias_details, dir_cfg = _resolve_direction_for(
+        state, symbol, category, strategy_id)
+    if not option_type:
+        return EntryDecision(False, "", 0, {}, "DIRECTION_NEUTRAL_REJECTED",
+                             direction, bias_details)
 
     # 5. Direction conflict check
     passed, reason = check_direction_conflict(direction, category, dir_cfg)
@@ -95,7 +121,8 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict) -> E
         return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
     # 6. Instrument selection (picks the strike)
-    option, strike, reason = select_instrument(state, symbol, option_type, ltp)
+    option, strike, reason = select_instrument(state, symbol, option_type, ltp,
+                                               cfg=_instrument_cfg_for(state, strategy_id))
     if option is None:
         return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
@@ -107,13 +134,12 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict) -> E
     return EntryDecision(True, option_type, strike, option, "", direction, bias_details)
 
 
-def evaluate_bootstrap_entry(state: dict, symbol: str, category: str) -> EntryDecision:
+def evaluate_bootstrap_entry(state: dict, symbol: str, category: str,
+                             strategy_id: Optional[str] = "bootstrap") -> EntryDecision:
     # Bootstrap pipeline: skips signal validity and signal filters (no overtake event).
-    from strategy.direction_prediction  import predict_direction
     from strategy.instrument_selection  import select_instrument
 
     filters_cfg = state["config"]["strategy"]["entry_filters"]
-    dir_cfg     = state["config"]["strategy"]["direction_prediction"]
 
     with state["locks"]["market_data"]:
         stock = state["market_data"]["stocks"].get(symbol, {})
@@ -122,13 +148,18 @@ def evaluate_bootstrap_entry(state: dict, symbol: str, category: str) -> EntryDe
     if ltp <= 0:
         return EntryDecision(False, "", 0, {}, "NO_LTP")
 
-    option_type, direction, bias_details = predict_direction(state, symbol, category)
+    option_type, direction, bias_details, dir_cfg = _resolve_direction_for(
+        state, symbol, category, strategy_id)
+    if not option_type:
+        return EntryDecision(False, "", 0, {}, "DIRECTION_NEUTRAL_REJECTED",
+                             direction, bias_details)
 
     passed, reason = check_direction_conflict(direction, category, dir_cfg)
     if not passed:
         return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
-    option, strike, reason = select_instrument(state, symbol, option_type, ltp)
+    option, strike, reason = select_instrument(state, symbol, option_type, ltp,
+                                               cfg=_instrument_cfg_for(state, strategy_id))
     if option is None:
         return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 

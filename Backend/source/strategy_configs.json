@@ -133,5 +133,285 @@
     "starting_capital": "500000",
     "simulate_charges": true,
     "show_realistic_pnl": true
+  },
+  "strategies": {
+    "bootstrap": {
+      "name": "Bootstrap Orders",
+      "description": "Enters the top gainer (CE) and top loser (PE) at market open, gated on the first live post-open tick of the stock and the selected strike (optionally every subscribed strike).",
+      "direction": {
+        "mode": "post_settlement_bias",
+        "allow_neutral": false,
+        "post_settlement_bias": {
+          "bucket": "ITM",
+          "strike_offset": 0,
+          "threshold_pct": 0.5,
+          "strike_count": 3
+        },
+        "strike_imbalance": {
+          "threshold": 0.15
+        },
+        "opening_flow": {
+          "min_abs_nd": 0
+        },
+        "gap_direction": {
+          "threshold_pct": 0.0
+        },
+        "flow_confirm": {
+          "min_abs_nd": 0
+        },
+        "velocity_confirm": {
+          "min_abs_dv": 0.0
+        },
+        "fr_side": {
+          "min_fr_gap": 0.0
+        },
+        "momentum_confirmed": {
+          "min_fr_gap": 0.0
+        },
+        "composite": {
+          "min_votes": 2
+        }
+      },
+      "instrument_selection": {
+        "strike_offset": 2,
+        "order_placement": {
+          "entry_price_source": "bid",
+          "entry_slippage_buffer_pct": 0.3,
+          "exit_price_source": "ask",
+          "exit_slippage_buffer_pct": 0.5,
+          "disable_slippage_when_no_orderbook": false,
+          "entry_validity": "IOC",
+          "exit_validity": "DAY"
+        },
+        "strike_reference": "ITM"
+      },
+      "exit_conditions": {
+        "stop_loss": {
+          "enabled": false,
+          "percentage": -20
+        },
+        "target": {
+          "enabled": false,
+          "percentage": 30
+        },
+        "trailing_stop": {
+          "enabled": true,
+          "activation_pct": 10,
+          "trail_distance_pct": 3
+        },
+        "time_exit": {
+          "enabled": true,
+          "holding_seconds": 4800
+        },
+        "eod_exit": {
+          "enabled": true,
+          "square_off_time": "15:28:00"
+        },
+        "dynamic_exit": {
+          "enabled": false
+        },
+        "trailing_target": {
+          "enabled": true,
+          "activation_pct": 10,
+          "extend_distance_pct": 5,
+          "max_extension_pct": 30
+        }
+      },
+      "positions": {
+        "position_size_lots": 1,
+        "max_positions_per_symbol": 1
+      },
+      "enabled": true,
+      "entry": {
+        "wait_for_first_tick": true,
+        "wait_for_all_strikes": false,
+        "entry_window_seconds": 60
+      }
+    },
+    "leaderboard_overtake": {
+      "name": "TG/TL Leaderboard Overtake",
+      "description": "Enters when a new symbol takes rank 1 on the top-gainer or top-loser price leaderboard (classic rank momentum).",
+      "direction": {
+        "mode": "post_settlement_bias",
+        "allow_neutral": false,
+        "post_settlement_bias": {
+          "bucket": "ITM",
+          "strike_offset": 0,
+          "threshold_pct": 0.5,
+          "strike_count": 3
+        },
+        "strike_imbalance": {
+          "threshold": 0.15
+        },
+        "opening_flow": {
+          "min_abs_nd": 0
+        },
+        "gap_direction": {
+          "threshold_pct": 0.0
+        },
+        "flow_confirm": {
+          "min_abs_nd": 0
+        },
+        "velocity_confirm": {
+          "min_abs_dv": 0.0
+        },
+        "fr_side": {
+          "min_fr_gap": 0.0
+        },
+        "momentum_confirmed": {
+          "min_fr_gap": 0.0
+        },
+        "composite": {
+          "min_votes": 2
+        }
+      },
+      "instrument_selection": {
+        "strike_offset": 2,
+        "order_placement": {
+          "entry_price_source": "bid",
+          "entry_slippage_buffer_pct": 0.3,
+          "exit_price_source": "ask",
+          "exit_slippage_buffer_pct": 0.5,
+          "disable_slippage_when_no_orderbook": false,
+          "entry_validity": "IOC",
+          "exit_validity": "DAY"
+        },
+        "strike_reference": "ITM"
+      },
+      "exit_conditions": {
+        "stop_loss": {
+          "enabled": false,
+          "percentage": -20
+        },
+        "target": {
+          "enabled": false,
+          "percentage": 30
+        },
+        "trailing_stop": {
+          "enabled": true,
+          "activation_pct": 10,
+          "trail_distance_pct": 3
+        },
+        "time_exit": {
+          "enabled": true,
+          "holding_seconds": 4800
+        },
+        "eod_exit": {
+          "enabled": true,
+          "square_off_time": "15:28:00"
+        },
+        "dynamic_exit": {
+          "enabled": false
+        },
+        "trailing_target": {
+          "enabled": true,
+          "activation_pct": 10,
+          "extend_distance_pct": 5,
+          "max_extension_pct": 30
+        }
+      },
+      "positions": {
+        "position_size_lots": 1,
+        "max_positions_per_symbol": 1
+      },
+      "enabled": true,
+      "entry": {
+        "uses_global_entry_filters": true
+      }
+    },
+    "volume_overtake": {
+      "name": "Volume Ratio Overtake",
+      "description": "Enters when a new symbol takes rank 1 on the option-volume Flow-Ratio leaderboard (aggressor-classified CE/PE flow).",
+      "direction": {
+        "mode": "fr_side",
+        "allow_neutral": false,
+        "post_settlement_bias": {
+          "bucket": "ITM",
+          "strike_offset": 0,
+          "threshold_pct": 0.5,
+          "strike_count": 3
+        },
+        "strike_imbalance": {
+          "threshold": 0.15
+        },
+        "opening_flow": {
+          "min_abs_nd": 0
+        },
+        "gap_direction": {
+          "threshold_pct": 0.0
+        },
+        "flow_confirm": {
+          "min_abs_nd": 0
+        },
+        "velocity_confirm": {
+          "min_abs_dv": 0.0
+        },
+        "fr_side": {
+          "min_fr_gap": 0.0
+        },
+        "momentum_confirmed": {
+          "min_fr_gap": 0.0
+        },
+        "composite": {
+          "min_votes": 2
+        }
+      },
+      "instrument_selection": {
+        "strike_offset": 2,
+        "order_placement": {
+          "entry_price_source": "bid",
+          "entry_slippage_buffer_pct": 0.3,
+          "exit_price_source": "ask",
+          "exit_slippage_buffer_pct": 0.5,
+          "disable_slippage_when_no_orderbook": false,
+          "entry_validity": "IOC",
+          "exit_validity": "DAY"
+        },
+        "strike_reference": "ITM"
+      },
+      "exit_conditions": {
+        "stop_loss": {
+          "enabled": false,
+          "percentage": -20
+        },
+        "target": {
+          "enabled": false,
+          "percentage": 30
+        },
+        "trailing_stop": {
+          "enabled": true,
+          "activation_pct": 10,
+          "trail_distance_pct": 3
+        },
+        "time_exit": {
+          "enabled": true,
+          "holding_seconds": 4800
+        },
+        "eod_exit": {
+          "enabled": true,
+          "square_off_time": "15:28:00"
+        },
+        "dynamic_exit": {
+          "enabled": false
+        },
+        "trailing_target": {
+          "enabled": true,
+          "activation_pct": 10,
+          "extend_distance_pct": 5,
+          "max_extension_pct": 30
+        }
+      },
+      "positions": {
+        "position_size_lots": 1,
+        "max_positions_per_symbol": 1
+      },
+      "enabled": false,
+      "entry": {
+        "min_total_volume": 5000,
+        "cooldown_seconds": 120,
+        "symbol_cooldown_seconds": 300,
+        "min_fr_gap": 0.0
+      }
+    }
   }
 }

@@ -10,6 +10,7 @@ import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { ReportsPage } from "./pages/ReportsPage";
 import { StatusPage } from "./pages/StatusPage";
 import { StrategyPage } from "./pages/StrategyPage";
+import { ControlsPage } from "./pages/ControlsPage";
 import { SystemPage } from "./pages/SystemPage";
 import { CredentialsPage } from "./pages/CredentialsPage";
 import { LogsPage } from "./pages/LogsPage";
@@ -22,7 +23,8 @@ const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: string }> = [
   { id: "analytics", label: "Analytics", icon: "\u25C8" },
   { id: "reports", label: "Reports", icon: "\u25A4" },
   { id: "status", label: "Status", icon: "\u25CE" },
-  { id: "strategy", label: "Strategy", icon: "\u27E1" },
+  { id: "strategy", label: "Strategies", icon: "\u27E1" },
+  { id: "controls", label: "Controls", icon: "\u2699" },
   { id: "system", label: "System", icon: "\u2630" },
   { id: "credentials", label: "Credentials", icon: "\u26BF" },
   { id: "logs", label: "Logs", icon: "\u2261" },
@@ -30,14 +32,15 @@ const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: string }> = [
 ];
 
 const PAGE_META: Record<NavPage, { title: string; sub: string }> = {
-  dashboard: { title: "Dashboard", sub: "System overview and live controls" },
+  dashboard: { title: "Dashboard", sub: "System overview \u2014 Nifty 50 constituents algo setup" },
   trades: { title: "Trades", sub: "Active and closed positions" },
   analytics: { title: "Analytics", sub: "Overtake logs and leaderboard snapshots" },
   reports: { title: "Reports", sub: "Historical session reports" },
   status: { title: "Status", sub: "Service health and runtime info" },
-  strategy: { title: "Strategy", sub: "Strategy configuration" },
+  strategy: { title: "Strategies", sub: "Per-strategy configuration \u2014 each strategy owns its full config" },
+  controls: { title: "Controls", sub: "Trading actions, kill switch, and broker controls" },
   system: { title: "System", sub: "System configuration" },
-  credentials: { title: "Credentials", sub: "API keys and service accounts" },
+  credentials: { title: "Credentials", sub: "Account profiles and service credentials" },
   logs: { title: "Logs", sub: "Structured log viewer" },
   connections: { title: "Connections", sub: "Connectivity tests and system controls" },
 };
@@ -141,8 +144,6 @@ function renderPage(
           daySummary={state.daySummary}
           activePositions={state.activePositions}
           closedPositions={state.closedPositions}
-          onControl={(action) => actions.runControl(action)}
-          onKillSwitch={() => actions.runControl("killSwitch")}
         />
       );
     case "trades":
@@ -162,6 +163,14 @@ function renderPage(
       );
     case "strategy":
       return <StrategyPage />;
+    case "controls":
+      return (
+        <ControlsPage
+          status={state.status}
+          activeCount={state.activePositions.length}
+          onControl={(action) => actions.runControl(action)}
+        />
+      );
     case "system":
       return <SystemPage />;
     case "credentials":

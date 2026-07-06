@@ -96,6 +96,21 @@ def load_configs(state: Dict[str, Any]) -> None:
     normalize_strategy_config(state["config"]["strategy"])
     state["config"]["mode"] = state["config"]["strategy"].get("trading_mode", {}).get("mode", "paper").upper()
 
+    # Per-strategy config blocks: seed/complete "strategies" from the global
+    # sections (identical behavior on first boot) and persist the migrated
+    # file so the UI can edit each strategy's own block. Existing values are
+    # never overwritten — only missing keys are added.
+    try:
+        from strategy.strategy_registry import ensure_strategy_configs
+        if ensure_strategy_configs(state):
+            merged = dict(strategy_config)
+            merged["strategies"] = state["config"]["strategy"]["strategies"]
+            with open(strategy_config_path, "w", encoding="utf-8") as f:
+                json.dump(merged, f, indent=2)
+            log.info("strategy_configs.json migrated: per-strategy blocks seeded")
+    except Exception as e:
+        log.warning(f"per-strategy config migration skipped: {e}")
+
     # Expose paper_trading at top level for convenient access without deep nesting.
     # Canonical path: state["config"]["strategy"]["paper_trading"]
     # Shortcut path:  state["config"]["paper_trading"]
@@ -161,6 +176,7 @@ def _load_categorical_system_config(state: Dict[str, Any], sc: Dict[str, Any]) -
     state["config"]["background_service"]  = services.get("background_service",  {})
     state["config"]["resume"]              = services.get("resume",              {})
     state["config"]["system_status"]       = services.get("system_status",       {})
+    state["config"]["portfolio_stream"]    = services.get("portfolio_stream",    {})
 
     # --- api_server ---
     state["config"]["api_server"] = sc.get("api_server", {})
@@ -227,6 +243,21 @@ def _load_credentials(state: Dict[str, Any], source_dir: Path, log) -> None:
         if "upstox" not in state["config"]["credentials"]:
             state["config"]["credentials"]["upstox"] = {}
         state["config"]["credentials"]["upstox"].update(upstox_creds.get("upstox", {}))
+
+        # Account profiles: credentials.json may hold multiple named credential
+        # sets under "profiles" with "active_profile" selecting one. The active
+        # profile's keys override the flat legacy "upstox" block, which remains
+        # both the fallback and the format older files keep working with.
+        profiles = upstox_creds.get("profiles")
+        active   = upstox_creds.get("active_profile", "")
+        if isinstance(profiles, dict) and profiles:
+            state["config"]["credentials"]["profiles"]      = profiles
+            state["config"]["credentials"]["active_profile"] = active
+            chosen = profiles.get(active) if active else None
+            if isinstance(chosen, dict) and chosen:
+                state["config"]["credentials"]["upstox"].update(
+                    {k: v for k, v in chosen.items() if v not in (None, "")})
+                log.info(f"credentials: active profile '{active}' applied")
 
         gs_from_main = upstox_creds.get("google_sheets", {})
         if gs_from_main:

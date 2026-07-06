@@ -273,6 +273,18 @@ def _fetch_capital(state: Dict[str, Any]) -> None:
                 equity = cap_data.get("equity", {})
                 if equity:
                     state["capital"]["equity"].update(equity)
+                    # Capture the FIRST margin reading of the session as the
+                    # day's starting capital, so the dashboard can show
+                    # starting vs current instead of the same number thrice.
+                    session_date = state.get("system", {}).get("session_date", "")
+                    starts = state["capital"].setdefault("session_start", {})
+                    if session_date and session_date not in starts:
+                        avail = equity.get("available_margin", 0.0)
+                        if avail:
+                            starts[session_date] = avail
+                            # keep only recent entries
+                            for k in sorted(starts)[:-7]:
+                                starts.pop(k, None)
                 commodity = cap_data.get("commodity", {})
                 if commodity:
                     state["capital"]["commodity"].update(commodity)
@@ -436,10 +448,12 @@ def _save_day_summary(state: Dict[str, Any]) -> None:
         with state["locks"]["capital"]:
             if mode == "live":
                 equity = state["capital"].get("equity", {})
+                avail  = equity.get("available_margin", 0.0)
+                start  = state["capital"].get("session_start", {}).get(sess_date, 0.0) or avail
                 cap_data = {
-                    "starting":                equity.get("available_margin", 0.0),
-                    "current":                 equity.get("available_margin", 0.0),
-                    "broker_available_margin":  equity.get("available_margin", 0.0),
+                    "starting":                start,
+                    "current":                 avail,
+                    "broker_available_margin": avail,
                     "used_margin":             equity.get("used_margin", 0.0),
                 }
             else:

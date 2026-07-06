@@ -144,6 +144,12 @@
     "system_status": {
       "enabled": true,
       "update_interval_seconds": 10
+    },
+    "portfolio_stream": {
+      "_doc": "Live order-update stream (Upstox portfolio websocket). Cache + UI only \u2014 order confirmation still uses the proven REST poll.",
+      "enabled": true,
+      "reconnect_min_s": 2,
+      "reconnect_max_s": 60
     }
   },
   "api_server": {

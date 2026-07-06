@@ -2,9 +2,42 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { SwitchField, InputField, SelectField, FormSection } from "../components/FormField";
 import { useRuntimeActions } from "../state/RuntimeContext";
 
-const TABS = [
-  "Trading Mode", "Leaderboard", "Entry Filters", "Direction", "Instruments", "Exit", "Positions",
-] as const;
+/*
+ * Strategies page — one tab per strategy, each strategy owns its FULL
+ * configuration (enabled, direction logic, entry gates, instrument
+ * selection, exit conditions, sizing). The Global tab holds only what is
+ * genuinely shared: trading mode, ranking engine, worker/monitor settings,
+ * order-confirmation budgets, and the global entry-filter pipeline the
+ * leaderboard-overtake strategy runs through.
+ */
+
+const TABS = ["Bootstrap Orders", "Leaderboard Overtake", "Volume Overtake", "Global"] as const;
+
+const STRATEGY_TABS: Record<string, string> = {
+  "Bootstrap Orders": "bootstrap",
+  "Leaderboard Overtake": "leaderboard_overtake",
+  "Volume Overtake": "volume_overtake",
+};
+
+const DIRECTION_MODES: Record<string, string[]> = {
+  bootstrap: ["basic", "post_settlement_bias", "strike_imbalance", "opening_flow", "gap_direction"],
+  leaderboard_overtake: ["basic", "post_settlement_bias", "flow_confirm", "nd_direction", "velocity_confirm"],
+  volume_overtake: ["fr_side", "nd_direction", "momentum_confirmed", "composite"],
+};
+
+const MODE_DESC: Record<string, string> = {
+  basic: "GAINER → CE, LOSER → PE. Pure category mapping.",
+  post_settlement_bias: "CE vs PE premium sums vs the 09:09 settlement snapshot.",
+  strike_imbalance: "Best-bid vs best-ask depth imbalance aggregated across every subscribed strike.",
+  opening_flow: "Sign of Net Delta (CEΔ−PEΔ) from aggressor-classified option flow.",
+  gap_direction: "Open gap: LTP vs previous close beyond a threshold %.",
+  flow_confirm: "Category direction, only when Net Delta agrees.",
+  nd_direction: "Trade the Net Delta sign regardless of category.",
+  velocity_confirm: "Category direction, only when Delta Velocity agrees (fresh flow).",
+  fr_side: "Flow Ratio side: FR > 1 → CE, FR < 1 → PE.",
+  momentum_confirmed: "Flow Ratio side, requiring DV and DA to agree.",
+  composite: "Majority vote of FR side, ND sign, and DV sign.",
+};
 
 function setNested(obj: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
   const clone = structuredClone(obj);
@@ -45,7 +78,6 @@ export function StrategyPage() {
     });
   }, [actions]);
 
-  /* Local-only patch (no network call, just marks dirty) */
   const onPatch = useCallback(
     async (keyPath: string, value: unknown): Promise<{ ok?: boolean }> => {
       setConfig((prev) => {
@@ -58,7 +90,6 @@ export function StrategyPage() {
     [],
   );
 
-  /* Save entire config to backend */
   async function handleSave() {
     if (!config) return;
     setSaving(true);
@@ -79,8 +110,183 @@ export function StrategyPage() {
     );
   }
 
+  const hasBlocks = typeof getNestedValue(config, "strategies.bootstrap") === "object";
   const tradingMode = String(getNestedValue(config, "trading_mode.mode") ?? "paper");
-  const directionMode = String(getNestedValue(config, "direction_prediction.mode") ?? "basic");
+
+  /* ── Reusable per-strategy sections ─────────────────────────── */
+
+  function directionSection(sid: string) {
+    const base = `strategies.${sid}.direction`;
+    const mode = String(getNestedValue(config!, `${base}.mode`) ?? "basic");
+    return (
+      <>
+        <FormSection title="DIRECTION LOGIC">
+          <SelectField label="Mode" desc={MODE_DESC[mode] ?? ""} keyPath={`${base}.mode`} config={config!} onPatch={onPatch} options={DIRECTION_MODES[sid]} />
+          <SwitchField label="Reject on Neutral" desc="NEUTRAL rejects the entry instead of falling back to GAINER→CE / LOSER→PE" keyPath={`${base}.reject_on_neutral`} config={config!} onPatch={onPatch} />
+        </FormSection>
+
+        {mode === "post_settlement_bias" && (
+          <FormSection title="POST-SETTLEMENT BIAS PARAMS">
+            <SelectField label="Bucket" keyPath={`${base}.post_settlement_bias.bucket`} config={config!} onPatch={onPatch} options={["ATM", "OTM", "ITM"]} />
+            <InputField label="Strike Count" keyPath={`${base}.post_settlement_bias.strike_count`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Threshold %" keyPath={`${base}.post_settlement_bias.threshold_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+          </FormSection>
+        )}
+        {mode === "strike_imbalance" && (
+          <FormSection title="STRIKE IMBALANCE PARAMS">
+            <InputField label="Threshold" desc="Net depth pressure needed (0–1); e.g. 0.15" keyPath={`${base}.strike_imbalance.threshold`} config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+        )}
+        {(mode === "opening_flow" || mode === "nd_direction") && (
+          <FormSection title="NET DELTA PARAMS">
+            <InputField label="Min |ND|" desc="Minimum absolute Net Delta (contracts) before a side is picked" keyPath={`${base}.${mode}.min_abs_nd`} config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+        )}
+        {mode === "gap_direction" && (
+          <FormSection title="GAP DIRECTION PARAMS">
+            <InputField label="Threshold %" desc="Minimum open gap vs prev close" keyPath={`${base}.gap_direction.threshold_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+          </FormSection>
+        )}
+        {mode === "flow_confirm" && (
+          <FormSection title="FLOW CONFIRM PARAMS">
+            <InputField label="Min |ND|" keyPath={`${base}.flow_confirm.min_abs_nd`} config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+        )}
+        {mode === "velocity_confirm" && (
+          <FormSection title="VELOCITY CONFIRM PARAMS">
+            <InputField label="Min |DV|" desc="Minimum Delta Velocity (contracts/sec)" keyPath={`${base}.velocity_confirm.min_abs_dv`} config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+        )}
+        {(mode === "fr_side" || mode === "momentum_confirmed") && (
+          <FormSection title="FLOW RATIO PARAMS">
+            <InputField label="Min FR Gap" desc="FR must lead 1.0 by this much (0 = any lead)" keyPath={`${base}.${mode}.min_fr_gap`} config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+        )}
+        {mode === "composite" && (
+          <FormSection title="COMPOSITE PARAMS">
+            <InputField label="Min Votes" desc="Votes (of FR/ND/DV) needed for a side" keyPath={`${base}.composite.min_votes`} config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+        )}
+      </>
+    );
+  }
+
+  function instrumentSection(sid: string) {
+    const base = `strategies.${sid}.instrument_selection`;
+    return (
+      <FormSection title="INSTRUMENT SELECTION">
+        <SelectField label="Strike Reference" keyPath={`${base}.strike_reference`} config={config!} onPatch={onPatch} options={["ATM", "OTM", "ITM"]} />
+        <InputField label="Strike Offset" keyPath={`${base}.strike_offset`} config={config!} onPatch={onPatch} type="number" width="sm" />
+        <SelectField label="Entry Price Source" keyPath={`${base}.order_placement.entry_price_source`} config={config!} onPatch={onPatch} options={["ask", "mid", "bid", "ltp"]} />
+        <InputField label="Entry Slippage %" keyPath={`${base}.order_placement.entry_slippage_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+        <SelectField label="Exit Price Source" keyPath={`${base}.order_placement.exit_price_source`} config={config!} onPatch={onPatch} options={["bid", "mid", "ask", "ltp"]} />
+        <InputField label="Exit Slippage %" keyPath={`${base}.order_placement.exit_slippage_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+      </FormSection>
+    );
+  }
+
+  function exitSections(sid: string) {
+    const base = `strategies.${sid}.exit_conditions`;
+    return (
+      <>
+        <FormSection title="STOP LOSS (Priority 1)">
+          <SwitchField label="Enabled" keyPath={`${base}.stop_loss.enabled`} config={config!} onPatch={onPatch} />
+          <InputField label="Percentage" desc="e.g. -8.0 = exit at 8% loss" keyPath={`${base}.stop_loss.percentage`} config={config!} onPatch={onPatch} type="number" suffix="% (negative)" />
+        </FormSection>
+        <FormSection title="TAKE PROFIT (Priority 2)">
+          <SwitchField label="Enabled" keyPath={`${base}.target.enabled`} config={config!} onPatch={onPatch} />
+          <InputField label="Percentage" keyPath={`${base}.target.percentage`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+        </FormSection>
+        <FormSection title="TRAILING STOP (Priority 3)">
+          <SwitchField label="Enabled" keyPath={`${base}.trailing_stop.enabled`} config={config!} onPatch={onPatch} />
+          <InputField label="Activation %" keyPath={`${base}.trailing_stop.activation_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+          <InputField label="Trail Distance %" keyPath={`${base}.trailing_stop.trail_distance_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+        </FormSection>
+        <FormSection title="TRAILING TARGET (Priority 4)">
+          <SwitchField label="Enabled" keyPath={`${base}.trailing_target.enabled`} config={config!} onPatch={onPatch} />
+          <InputField label="Activation %" keyPath={`${base}.trailing_target.activation_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+          <InputField label="Extend Distance %" keyPath={`${base}.trailing_target.extend_distance_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+          <InputField label="Max Extension %" keyPath={`${base}.trailing_target.max_extension_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+        </FormSection>
+        <FormSection title="TIME EXIT (Priority 5)">
+          <SwitchField label="Enabled" keyPath={`${base}.time_exit.enabled`} config={config!} onPatch={onPatch} />
+          <InputField label="Holding Time" keyPath={`${base}.time_exit.holding_seconds`} config={config!} onPatch={onPatch} type="number" suffix="seconds" />
+        </FormSection>
+        <FormSection title="EOD SQUARE-OFF (Priority 6)">
+          <SwitchField label="Enabled" keyPath={`${base}.eod_exit.enabled`} config={config!} onPatch={onPatch} />
+          <InputField label="Square-Off Time" desc="HH:MM:SS format" keyPath={`${base}.eod_exit.square_off_time`} config={config!} onPatch={onPatch} />
+        </FormSection>
+      </>
+    );
+  }
+
+  function sizingSection(sid: string) {
+    const base = `strategies.${sid}.positions`;
+    return (
+      <FormSection title="POSITION SIZING">
+        <InputField label="Position Size (Lots)" keyPath={`${base}.position_size_lots`} config={config!} onPatch={onPatch} type="number" width="sm" />
+        <InputField label="Max Per Symbol" keyPath={`${base}.max_positions_per_symbol`} config={config!} onPatch={onPatch} type="number" width="sm" />
+      </FormSection>
+    );
+  }
+
+  function strategyTab(sid: string) {
+    if (!hasBlocks) {
+      return (
+        <p className="text-muted" style={{ padding: 16 }}>
+          Per-strategy blocks not present yet — they are seeded automatically on the next backend restart.
+        </p>
+      );
+    }
+    return (
+      <>
+        <FormSection title="STRATEGY">
+          <SwitchField
+            label="Strategy Enabled"
+            desc={String(getNestedValue(config!, `strategies.${sid}.description`) ?? "")}
+            keyPath={`strategies.${sid}.enabled`}
+            config={config!}
+            onPatch={onPatch}
+          />
+        </FormSection>
+
+        {sid === "bootstrap" && (
+          <FormSection title="ENTRY GATES">
+            <SwitchField label="Wait for First Tick" desc="Hold entry until the stock has a live post-open tick" keyPath={`strategies.${sid}.entry.wait_for_first_tick`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Wait for ALL Strikes" desc="Hold entry until every subscribed strike has a live post-9:15 tick (for strike-aggregating direction logics)" keyPath={`strategies.${sid}.entry.wait_for_all_strikes`} config={config!} onPatch={onPatch} />
+            <InputField label="Entry Window" desc="Seconds after market open in which bootstrap may fire" keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
+          </FormSection>
+        )}
+
+        {sid === "volume_overtake" && (
+          <FormSection title="ENTRY GATES">
+            <InputField label="Category Cooldown" desc="Min gap between entries on the same FR side" keyPath={`strategies.${sid}.entry.cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
+            <InputField label="Symbol Cooldown" keyPath={`strategies.${sid}.entry.symbol_cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
+            <InputField label="Min FR Gap" desc="New leader's FR must be at least this far from 1.0" keyPath={`strategies.${sid}.entry.min_fr_gap`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Min Total Volume" desc="Flow-Ratio leaderboard eligibility (contracts)" keyPath="option_flow.min_total_volume" config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+        )}
+
+        {sid === "leaderboard_overtake" && (
+          <FormSection title="ENTRY GATES">
+            <SwitchField label="Discard Churn Overtakes" desc="Block ping-pong rank-1 re-entries (global entry-filter pipeline)" keyPath="entry_filters.discard_overtakes.enabled" config={config!} onPatch={onPatch} />
+            <SwitchField label="Reject Pair Flip" keyPath="entry_filters.discard_overtakes.reject_pair_flip" config={config!} onPatch={onPatch} />
+            <InputField label="Pair Cooldown" keyPath="entry_filters.discard_overtakes.pair_cooldown_seconds" config={config!} onPatch={onPatch} type="number" suffix="sec" />
+            <InputField label="Symbol Cooldown" keyPath="entry_filters.discard_overtakes.symbol_cooldown_seconds" config={config!} onPatch={onPatch} type="number" suffix="sec" />
+            <SwitchField label="Change % Threshold" keyPath="entry_filters.change_pct_threshold.enabled" config={config!} onPatch={onPatch} />
+            <SwitchField label="Premium Range Filter" keyPath="entry_filters.premium.enabled" config={config!} onPatch={onPatch} />
+            <InputField label="Min LTP" keyPath="entry_filters.premium.min_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
+            <InputField label="Max LTP" keyPath="entry_filters.premium.max_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
+          </FormSection>
+        )}
+
+        {directionSection(sid)}
+        {instrumentSection(sid)}
+        {sizingSection(sid)}
+        {exitSections(sid)}
+      </>
+    );
+  }
 
   return (
     <div className="page-stack">
@@ -104,10 +310,13 @@ export function StrategyPage() {
         ))}
       </div>
 
+      {/* Strategy tabs */}
+      {STRATEGY_TABS[tab] && strategyTab(STRATEGY_TABS[tab])}
+
       {/* ============================================================
-          TAB: Trading Mode (merged with Paper Trading + Order Placement)
+          TAB: Global — genuinely shared settings only
           ============================================================ */}
-      {tab === "Trading Mode" && (
+      {tab === "Global" && (
         <>
           <FormSection title="EXECUTION MODE">
             <SelectField label="Trading Mode" desc="Paper: simulated fills. Live: real broker orders." keyPath="trading_mode.mode" config={config} onPatch={onPatch} options={["paper", "live"]} />
@@ -121,120 +330,6 @@ export function StrategyPage() {
             </FormSection>
           )}
 
-        </>
-      )}
-
-      {/* ============================================================
-          TAB: Leaderboard (simplified)
-          ============================================================ */}
-      {tab === "Leaderboard" && (
-        <FormSection title="RANKING ENGINE">
-          <SwitchField label="Enabled" keyPath="leaderboard.enabled" config={config} onPatch={onPatch} />
-          <SwitchField label="Exclude Circuit Limits" keyPath="leaderboard.exclude_circuit_limits" config={config} onPatch={onPatch} />
-          <InputField label="Circuit Limit Threshold" keyPath="leaderboard.circuit_limit_threshold_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-          <SwitchField label="Exclude Suspended Stocks" desc="Filter zero-volume stocks" keyPath="leaderboard.exclude_suspended_stocks" config={config} onPatch={onPatch} />
-        </FormSection>
-      )}
-
-      {/* ============================================================
-          TAB: Entry Filters (simplified - removed Spread, Volume)
-          ============================================================ */}
-      {tab === "Entry Filters" && (
-        <>
-          <FormSection title="BOOTSTRAP ORDERS">
-            <SwitchField label="Enabled" desc="Fire signals at market open without waiting for overtake" keyPath="entry_filters.bootstrap_orders.enabled" config={config} onPatch={onPatch} />
-            <SwitchField label="Wait for First Tick" keyPath="entry_filters.bootstrap_orders.wait_for_first_tick" config={config} onPatch={onPatch} />
-          </FormSection>
-          <FormSection title="CHANGE % THRESHOLD">
-            <SwitchField label="Enabled" keyPath="entry_filters.change_pct_threshold.enabled" config={config} onPatch={onPatch} />
-            <SelectField label="Mode" keyPath="entry_filters.change_pct_threshold.mode" config={config} onPatch={onPatch} options={["custom", "auto_premarket"]} />
-            <InputField label="Gainer Min %" keyPath="entry_filters.change_pct_threshold.gainer_min_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-            <InputField label="Loser Min %" keyPath="entry_filters.change_pct_threshold.loser_min_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-          </FormSection>
-          <FormSection title="DISCARD OVERTAKES">
-            <SwitchField label="Enabled" desc="Block ping-pong rank-1 re-entries" keyPath="entry_filters.discard_overtakes.enabled" config={config} onPatch={onPatch} />
-            <SwitchField label="Reject Pair Flip" keyPath="entry_filters.discard_overtakes.reject_pair_flip" config={config} onPatch={onPatch} />
-            <InputField label="Pair Cooldown" keyPath="entry_filters.discard_overtakes.pair_cooldown_seconds" config={config} onPatch={onPatch} type="number" suffix="sec" />
-            <InputField label="Symbol Cooldown" keyPath="entry_filters.discard_overtakes.symbol_cooldown_seconds" config={config} onPatch={onPatch} type="number" suffix="sec" />
-          </FormSection>
-          <FormSection title="PREMIUM RANGE">
-            <SwitchField label="Enabled" keyPath="entry_filters.premium.enabled" config={config} onPatch={onPatch} />
-            <InputField label="Min LTP" keyPath="entry_filters.premium.min_ltp" config={config} onPatch={onPatch} type="number" suffix="INR" />
-            <InputField label="Max LTP" keyPath="entry_filters.premium.max_ltp" config={config} onPatch={onPatch} type="number" suffix="INR" />
-          </FormSection>
-        </>
-      )}
-
-      {/* ============================================================
-          TAB: Direction (single section, no ring_buffer_bias)
-          ============================================================ */}
-      {tab === "Direction" && (
-        <>
-          <FormSection title="DIRECTION PREDICTION">
-            <SelectField label="Mode" keyPath="direction_prediction.mode" config={config} onPatch={onPatch} options={["basic", "post_settlement_bias"]} />
-            <SwitchField label="Allow Neutral" desc="NEUTRAL falls back to basic category direction" keyPath="direction_prediction.allow_neutral" config={config} onPatch={onPatch} />
-          </FormSection>
-
-          {directionMode === "post_settlement_bias" && (
-            <FormSection title="POST-SETTLEMENT BIAS CONFIG">
-              <SelectField label="Bucket" keyPath="direction_prediction.post_settlement_bias.bucket" config={config} onPatch={onPatch} options={["ATM", "OTM", "ITM"]} />
-              <InputField label="Strike Count" keyPath="direction_prediction.post_settlement_bias.strike_count" config={config} onPatch={onPatch} type="number" width="sm" />
-              <InputField label="Threshold %" keyPath="direction_prediction.post_settlement_bias.threshold_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-            </FormSection>
-          )}
-        </>
-      )}
-
-      {/* ============================================================
-          TAB: Instruments (simplified - always custom, no dynamic)
-          ============================================================ */}
-      {tab === "Instruments" && (
-        <FormSection title="STRIKE SELECTION">
-          <InputField label="Strike Offset" keyPath="instrument_selection.strike_offset" config={config} onPatch={onPatch} type="number" width="sm" />
-          <SelectField label="Strike Reference" keyPath="instrument_selection.strike_reference" config={config} onPatch={onPatch} options={["ATM", "OTM", "ITM"]} />
-        </FormSection>
-      )}
-
-      {/* ============================================================
-          TAB: Exit
-          ============================================================ */}
-      {tab === "Exit" && (
-        <>
-          <FormSection title="STOP LOSS (Priority 1)">
-            <SwitchField label="Enabled" keyPath="exit_conditions.stop_loss.enabled" config={config} onPatch={onPatch} />
-            <InputField label="Percentage" desc="e.g. -8.0 = exit at 8% loss" keyPath="exit_conditions.stop_loss.percentage" config={config} onPatch={onPatch} type="number" suffix="% (negative)" />
-          </FormSection>
-          <FormSection title="TAKE PROFIT (Priority 2)">
-            <SwitchField label="Enabled" keyPath="exit_conditions.target.enabled" config={config} onPatch={onPatch} />
-            <InputField label="Percentage" keyPath="exit_conditions.target.percentage" config={config} onPatch={onPatch} type="number" suffix="%" />
-          </FormSection>
-          <FormSection title="TRAILING STOP -- TSL (Priority 3)">
-            <SwitchField label="Enabled" keyPath="exit_conditions.trailing_stop.enabled" config={config} onPatch={onPatch} />
-            <InputField label="Activation %" keyPath="exit_conditions.trailing_stop.activation_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-            <InputField label="Trail Distance %" keyPath="exit_conditions.trailing_stop.trail_distance_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-          </FormSection>
-          <FormSection title="TRAILING TARGET (Priority 4)">
-            <SwitchField label="Enabled" keyPath="exit_conditions.trailing_target.enabled" config={config} onPatch={onPatch} />
-            <InputField label="Activation %" keyPath="exit_conditions.trailing_target.activation_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-            <InputField label="Extend Distance %" keyPath="exit_conditions.trailing_target.extend_distance_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-            <InputField label="Max Extension %" keyPath="exit_conditions.trailing_target.max_extension_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-          </FormSection>
-          <FormSection title="TIME EXIT (Priority 5)">
-            <SwitchField label="Enabled" keyPath="exit_conditions.time_exit.enabled" config={config} onPatch={onPatch} />
-            <InputField label="Holding Time" keyPath="exit_conditions.time_exit.holding_seconds" config={config} onPatch={onPatch} type="number" suffix="seconds" />
-          </FormSection>
-          <FormSection title="EOD SQUARE-OFF (Priority 6)">
-            <SwitchField label="Enabled" keyPath="exit_conditions.eod_exit.enabled" config={config} onPatch={onPatch} />
-            <InputField label="Square-Off Time" desc="HH:MM:SS format" keyPath="exit_conditions.eod_exit.square_off_time" config={config} onPatch={onPatch} />
-          </FormSection>
-        </>
-      )}
-
-      {/* ============================================================
-          TAB: Positions
-          ============================================================ */}
-      {tab === "Positions" && (
-        <>
           {tradingMode === "live" && (
             <FormSection title="LIVE ORDER SETTINGS">
               <SwitchField label="Place Actual Orders" desc="Send real orders to broker" keyPath="trading_mode.place_actual_orders" config={config} onPatch={onPatch} />
@@ -242,18 +337,15 @@ export function StrategyPage() {
             </FormSection>
           )}
 
-          <FormSection title="ORDER PLACEMENT">
-            <SelectField label="Entry Price Source" keyPath="instrument_selection.order_placement.entry_price_source" config={config} onPatch={onPatch} options={["ask", "mid", "bid", "ltp"]} />
-            <InputField label="Entry Slippage %" keyPath="instrument_selection.order_placement.entry_slippage_buffer_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-            <SelectField label="Exit Price Source" keyPath="instrument_selection.order_placement.exit_price_source" config={config} onPatch={onPatch} options={["bid", "mid", "ask", "ltp"]} />
-            <InputField label="Exit Slippage %" keyPath="instrument_selection.order_placement.exit_slippage_buffer_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
-            <SwitchField label="Disable Slippage (No OB)" desc="Disable slippage buffer when orderbook is unavailable" keyPath="instrument_selection.order_placement.disable_slippage_when_no_orderbook" config={config} onPatch={onPatch} />
+          <FormSection title="RANKING ENGINE">
+            <SwitchField label="Leaderboard Enabled" keyPath="leaderboard.enabled" config={config} onPatch={onPatch} />
+            <SwitchField label="Exclude Circuit Limits" keyPath="leaderboard.exclude_circuit_limits" config={config} onPatch={onPatch} />
+            <InputField label="Circuit Limit Threshold" keyPath="leaderboard.circuit_limit_threshold_pct" config={config} onPatch={onPatch} type="number" suffix="%" />
+            <SwitchField label="Exclude Suspended Stocks" desc="Filter zero-volume stocks" keyPath="leaderboard.exclude_suspended_stocks" config={config} onPatch={onPatch} />
           </FormSection>
 
-          <FormSection title="POSITION LIMITS">
-            <InputField label="Max Positions" desc="Concurrent open positions" keyPath="positions.max_positions" config={config} onPatch={onPatch} type="number" width="sm" />
-            <InputField label="Position Size (Lots)" keyPath="positions.position_size_lots" config={config} onPatch={onPatch} type="number" width="sm" />
-            <InputField label="Max Per Symbol" keyPath="positions.max_positions_per_symbol" config={config} onPatch={onPatch} type="number" width="sm" />
+          <FormSection title="POSITION WORKERS">
+            <InputField label="Max Positions" desc="Concurrent position worker slots (all strategies combined)" keyPath="positions.max_positions" config={config} onPatch={onPatch} type="number" width="sm" />
             <InputField label="Monitor Interval" keyPath="positions.monitor_interval_ms" config={config} onPatch={onPatch} type="number" width="sm" suffix="ms" />
           </FormSection>
 

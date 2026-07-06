@@ -308,5 +308,38 @@ export class ApiClient {
     const root = this.getBaseUrl().trim().replace(/\/+$/, "");
     return `${root}/reports/${date}/download`;
   }
+
+  getStrategiesStatus() {
+    return this.request<{ strategies: StrategyStatus[] }>("GET", "/strategies/status");
+  }
+
+  getStaticIp() {
+    return this.request<{ ok: boolean; registered?: Record<string, unknown>; public_ip?: string; message?: string }>(
+      "GET", "/control/static_ip", { timeoutMs: 15000 });
+  }
+
+  updateStaticIp(primaryIp: string, secondaryIp?: string) {
+    return this.request<ControlResult & { tokens_invalidated?: boolean }>(
+      "POST", "/control/static_ip",
+      { body: { primary_ip: primaryIp, secondary_ip: secondaryIp || "" }, timeoutMs: 15000 });
+  }
+
+  /** ws:// URL for the backend push channel (same host/port as the REST base). */
+  getWsUrl(): string {
+    const root = this.getBaseUrl().trim().replace(/\/+$/, "");
+    return root.replace(/^http/, "ws") + "/ws";
+  }
+}
+
+export interface StrategyStatus {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  active: number;
+  closed: number;
+  failed: number;
+  pnl_realized: number;
+  pnl_unrealized: number;
 }
 

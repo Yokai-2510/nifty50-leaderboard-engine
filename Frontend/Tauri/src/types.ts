@@ -5,6 +5,7 @@ export type NavPage =
   | "reports"
   | "status"
   | "strategy"
+  | "controls"
   | "system"
   | "credentials"
   | "logs"
@@ -169,6 +170,8 @@ export interface RuntimeState {
   lastStatusAt: string | null;
   lastError: string | null;
   initialLoadComplete: boolean;
+  /** True while the backend /ws push channel is live (status polling paused). */
+  wsConnected: boolean;
 }
 
 export interface AuthResult {

@@ -38,10 +38,10 @@ export function LoginPage({
       <section className="login-container">
         {/* ── Left: Greeting ────────────────────────────────────── */}
         <div className="login-greeting">
-          <div className="brand-mark">RM</div>
-          <h1>Rank Momentum</h1>
+          <div className="brand-mark">OT</div>
+          <h1>Obsidian Trading Terminal</h1>
           <p className="login-subtitle">
-            HFT Momentum v2 — Automated Nifty 50 options trading system powered by rank-1 overtake signals.
+            Nifty 50 Constituents Algo Trading Setup — bootstrap, leaderboard-overtake, and volume-ratio-overtake strategies.
           </p>
           {username && (
             <div className="login-user-greeting">

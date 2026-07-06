@@ -18,10 +18,10 @@ export function Sidebar({ current, connected, items, onSelect, onLogout }: Sideb
   return (
     <aside className="sidebar">
       <div className="brand">
-        <div className="brand-mark">RM</div>
+        <div className="brand-mark">OT</div>
         <div className="brand-text">
-          <h1>Rank Momentum</h1>
-          <p>HFT Momentum v3</p>
+          <h1>Obsidian</h1>
+          <p>Trading Terminal</p>
         </div>
       </div>
 

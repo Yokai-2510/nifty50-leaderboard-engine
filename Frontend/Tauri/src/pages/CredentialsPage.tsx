@@ -3,10 +3,13 @@ import { useRuntimeActions } from "../state/RuntimeContext";
 import { FormSection, PasswordField } from "../components/FormField";
 
 /* ──────────────────────────────────────────────────────────────
-   Credentials Page — Upstox credential editor only.
-   Edits are LOCAL-only until Save is pressed.
-   Uses useRuntimeActions() so polls never cause re-renders.
+   Credentials Page — account profiles + Upstox credential editor.
+   Multiple named credential sets live under `profiles`; the active
+   profile's values are applied over the flat `upstox` block by the
+   backend loader. Edits are LOCAL-only until Save is pressed.
    ────────────────────────────────────────────────────────────── */
+
+const PROFILE_KEYS = ["api_key", "api_secret", "redirect_uri", "totp_key", "mobile_no", "pin"] as const;
 
 function setNested(obj: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
   const clone = structuredClone(obj);
@@ -34,6 +37,7 @@ export function CredentialsPage() {
   const [testing, setTesting] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connectResult, setConnectResult] = useState<{ ok: boolean; label: string } | null>(null);
+  const [newProfileName, setNewProfileName] = useState("");
 
   const loadedRef = useRef(false);
 
@@ -123,6 +127,50 @@ export function CredentialsPage() {
     setConnecting(false);
   }
 
+  /* -- Profiles ------------------------------------------------- */
+  const profiles = (configData?.profiles ?? {}) as Record<string, Record<string, unknown>>;
+  const activeProfile = String(configData?.active_profile ?? "");
+
+  function saveCurrentAsProfile(name: string) {
+    setConfigData((prev) => {
+      if (!prev) return prev;
+      const upstox = (prev.upstox ?? {}) as Record<string, unknown>;
+      const snapshot: Record<string, unknown> = {};
+      PROFILE_KEYS.forEach((k) => { snapshot[k] = upstox[k] ?? ""; });
+      const nextProfiles = { ...((prev.profiles ?? {}) as Record<string, unknown>), [name]: snapshot };
+      return { ...prev, profiles: nextProfiles, active_profile: name };
+    });
+    setNewProfileName("");
+    setDirty(true);
+  }
+
+  function activateProfile(name: string) {
+    setConfigData((prev) => {
+      if (!prev) return prev;
+      const prof = ((prev.profiles ?? {}) as Record<string, Record<string, unknown>>)[name];
+      if (!prof) return prev;
+      const upstox = { ...((prev.upstox ?? {}) as Record<string, unknown>) };
+      PROFILE_KEYS.forEach((k) => {
+        const v = prof[k];
+        if (v !== undefined && v !== "") upstox[k] = v;
+      });
+      return { ...prev, upstox, active_profile: name };
+    });
+    setDirty(true);
+  }
+
+  function deleteProfile(name: string) {
+    setConfigData((prev) => {
+      if (!prev) return prev;
+      const nextProfiles = { ...((prev.profiles ?? {}) as Record<string, unknown>) };
+      delete nextProfiles[name];
+      const next: Record<string, unknown> = { ...prev, profiles: nextProfiles };
+      if (String(prev.active_profile ?? "") === name) next.active_profile = "";
+      return next;
+    });
+    setDirty(true);
+  }
+
   /* -- Render --------------------------------------------------- */
   if (loading || !configData) {
     return (
@@ -194,8 +242,54 @@ export function CredentialsPage() {
         </div>
       </div>
 
-      {/* -- Upstox API Credentials -------------------------------- */}
-      <FormSection title="UPSTOX API">
+      {/* -- Account Profiles --------------------------------------- */}
+      <FormSection title="ACCOUNT PROFILES">
+        <div style={{ gridColumn: "1 / -1" }}>
+          <p className="text-muted" style={{ fontSize: 12, marginBottom: 12 }}>
+            Named credential sets. <strong>Activate</strong> copies a profile into the active
+            credentials below; <strong>Save as profile</strong> stores the current form under a
+            name. Changes apply after Save (the backend re-reads on restart / Connect Upstox).
+          </p>
+          {Object.keys(profiles).length === 0 && (
+            <p className="text-muted" style={{ fontSize: 12, marginBottom: 12 }}>No profiles yet.</p>
+          )}
+          {Object.entries(profiles).map(([name, prof]) => (
+            <div key={name} className="card" style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", marginBottom: 8 }}>
+              <span style={{ fontWeight: 700 }}>{name}</span>
+              {activeProfile === name && <span className="badge green" style={{ fontSize: 10 }}>ACTIVE</span>}
+              <span className="text-muted text-mono" style={{ fontSize: 11, marginRight: "auto" }}>
+                key …{String((prof as Record<string, unknown>).api_key ?? "").slice(-4)} · mob …{String((prof as Record<string, unknown>).mobile_no ?? "").slice(-4)}
+              </span>
+              <button type="button" className="btn ghost sm" disabled={activeProfile === name} onClick={() => activateProfile(name)}>
+                Activate
+              </button>
+              <button type="button" className="btn danger sm" onClick={() => deleteProfile(name)}>
+                Delete
+              </button>
+            </div>
+          ))}
+          <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 10 }}>
+            <input
+              type="text"
+              value={newProfileName}
+              placeholder="Profile name (e.g. main-account)"
+              onChange={(e) => setNewProfileName(e.target.value)}
+              style={{ minWidth: 240 }}
+            />
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={!newProfileName.trim()}
+              onClick={() => saveCurrentAsProfile(newProfileName.trim())}
+            >
+              Save current as profile
+            </button>
+          </div>
+        </div>
+      </FormSection>
+
+      {/* -- Upstox API Credentials (active set) -------------------- */}
+      <FormSection title={`UPSTOX API${activeProfile ? ` — ACTIVE PROFILE: ${activeProfile}` : ""}`}>
         <PasswordField
           label="API Key"
           desc="Your Upstox API key"

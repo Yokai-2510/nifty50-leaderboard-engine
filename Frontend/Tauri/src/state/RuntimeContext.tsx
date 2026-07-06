@@ -8,7 +8,7 @@ import {
   useState,
   type PropsWithChildren,
 } from "react";
-import { ApiClient } from "../api/client";
+import { ApiClient, type StrategyStatus } from "../api/client";
 import { useAppConfig } from "./AppConfigContext";
 import type {
   BackendStatus,
@@ -51,6 +51,9 @@ export interface RuntimeActions {
   setAutoContinue: (enabled: boolean) => Promise<ControlResult>;
   validateCreds: () => Promise<ControlResult>;
   retryPhase1: () => Promise<ControlResult>;
+  getStrategiesStatus: () => Promise<StrategyStatus[]>;
+  getStaticIp: () => Promise<{ ok: boolean; registered?: Record<string, unknown>; public_ip?: string; message?: string } | null>;
+  updateStaticIp: (primaryIp: string, secondaryIp?: string) => Promise<ControlResult & { tokens_invalidated?: boolean }>;
 }
 
 /* ──────────────────────────────────────────────────────────────
@@ -72,6 +75,7 @@ const RuntimeStateContext = createContext<RuntimeState>({
   lastStatusAt: null,
   lastError: null,
   initialLoadComplete: false,
+  wsConnected: false,
 });
 
 const RuntimeActionsContext = createContext<RuntimeActions>(null!);
@@ -196,6 +200,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     lastStatusAt: null,
     lastError: null,
     initialLoadComplete: false,
+    wsConnected: false,
   });
 
   const statusInFlightRef = useRef(false);
@@ -305,9 +310,77 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     await Promise.all([refreshStatus(), refreshDiskData()]);
   }, [refreshStatus, refreshDiskData]);
 
-  /* ── Status polling loop ────────────────────────────────────── */
+  /* ── WebSocket push channel (live updates without polling) ──── */
+  // Connects to the backend /ws and streams status + summary updates.
+  // While connected, the /status polling loop pauses; the moment the
+  // socket drops, polling resumes automatically (fallback-first design).
   useEffect(() => {
     if (!state.authenticated || !config.preferences.autoRefresh) return;
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let retryTimer: number | null = null;
+
+    const connect = () => {
+      if (disposed) return;
+      try {
+        ws = new WebSocket(client.getWsUrl());
+      } catch {
+        retryTimer = window.setTimeout(connect, 5000);
+        return;
+      }
+      ws.onopen = () => {
+        if (disposed || !ws) return;
+        ws.send(JSON.stringify({ subscribe: ["status", "summary"] }));
+        setState((prev) => ({ ...prev, wsConnected: true, connected: true }));
+      };
+      ws.onmessage = (event) => {
+        if (disposed) return;
+        try {
+          const msg = JSON.parse(String(event.data));
+          if (msg.topic === "status" && msg.data) {
+            const data = msg.data as Record<string, unknown>;
+            if (typeof data.session_date === "string" && data.session_date) {
+              sessionDateRef.current = data.session_date;
+            }
+            const nextActive = (Array.isArray(data.positions_active) ? data.positions_active : []) as PositionRecord[];
+            setState((prev) => ({
+              ...prev,
+              connected: true,
+              // WS payload is a subset of /status — merge over the last full
+              // status so fields it doesn't carry (heartbeats, preflight, …)
+              // survive until the next REST refresh.
+              status: { ...(prev.status ?? {}), ...data } as BackendStatus,
+              activePositions: nextActive,
+              lastStatusAt: new Date().toISOString(),
+              lastError: null,
+            }));
+          } else if (msg.topic === "summary" && msg.data) {
+            setState((prev) => ({ ...prev, daySummary: msg.data as DaySummary }));
+          }
+        } catch { /* malformed frame — ignore */ }
+      };
+      const onDown = () => {
+        if (disposed) return;
+        setState((prev) => ({ ...prev, wsConnected: false }));
+        retryTimer = window.setTimeout(connect, 5000);
+      };
+      ws.onclose = onDown;
+      ws.onerror = () => { try { ws?.close(); } catch { /* noop */ } };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      try { ws?.close(); } catch { /* noop */ }
+      setState((prev) => ({ ...prev, wsConnected: false }));
+    };
+  }, [state.authenticated, config.preferences.autoRefresh, client]);
+
+  /* ── Status polling loop (fallback when the WS is down) ─────── */
+  useEffect(() => {
+    if (!state.authenticated || !config.preferences.autoRefresh) return;
+    if (state.wsConnected) return;   // push channel active — no polling needed
     let cancelled = false;
     let failures = 0;
     let timerId: number | null = null;
@@ -323,7 +396,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     };
     void run();
     return () => { cancelled = true; if (timerId) window.clearTimeout(timerId); };
-  }, [state.authenticated, config.preferences.autoRefresh, config.polling.statusMs, refreshStatus]);
+  }, [state.authenticated, state.wsConnected, config.preferences.autoRefresh, config.polling.statusMs, refreshStatus]);
 
   /* ── Disk data polling loop — summary + closed positions ── */
   useEffect(() => {
@@ -581,6 +654,25 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     }
   }, [client, refreshNow]);
 
+  const getStrategiesStatus = useCallback(async (): Promise<StrategyStatus[]> => {
+    try {
+      const result = await client.getStrategiesStatus();
+      return result?.strategies ?? [];
+    } catch { return []; }
+  }, [client]);
+
+  const getStaticIp = useCallback(async () => {
+    try { return await client.getStaticIp(); } catch { return null; }
+  }, [client]);
+
+  const updateStaticIp = useCallback(async (primaryIp: string, secondaryIp?: string) => {
+    try {
+      return await client.updateStaticIp(primaryIp, secondaryIp) ?? { ok: false, message: "No response" };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }, [client]);
+
   /* ── Stable actions ref (never changes identity) ────────────── */
   const actionsRef = useRef<RuntimeActions>(null!);
   actionsRef.current = {
@@ -591,6 +683,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getReportPositions, getReportTrades, getReportSignals, getReportOverview, getReportDownloadUrl, setAutoContinue,
     validateCreds, retryPhase1,
     getOptionVolume, getReportPositionsFull,
+    getStrategiesStatus, getStaticIp, updateStaticIp,
   };
 
   const stableActions = useMemo<RuntimeActions>(() => ({
@@ -620,6 +713,9 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     setAutoContinue: (e) => actionsRef.current.setAutoContinue(e),
     validateCreds: () => actionsRef.current.validateCreds(),
     retryPhase1: () => actionsRef.current.retryPhase1(),
+    getStrategiesStatus: () => actionsRef.current.getStrategiesStatus(),
+    getStaticIp: () => actionsRef.current.getStaticIp(),
+    updateStaticIp: (p, s) => actionsRef.current.updateStaticIp(p, s),
   }), []);
 
   return (

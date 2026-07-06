@@ -7,7 +7,7 @@
     "distDir": "../dist"
   },
   "package": {
-    "productName": "Rank Momentum Desktop",
+    "productName": "Obsidian Trading Terminal",
     "version": "0.1.0"
   },
   "tauri": {
@@ -32,7 +32,7 @@
     },
     "windows": [
       {
-        "title": "Rank Momentum Desktop",
+        "title": "Obsidian Trading Terminal",
         "width": 1380,
         "height": 900,
         "resizable": true,

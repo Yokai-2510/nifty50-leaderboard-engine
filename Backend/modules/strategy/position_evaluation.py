@@ -153,7 +153,11 @@ def _is_position_active(state: dict, symbol: str) -> bool:
 
 def monitor_position(state: dict, position: dict, worker_id: int) -> bool:
     # Tight loop: checks exit triggers on every iteration.
-    exits_cfg  = state["config"]["strategy"]["exit_conditions"]
+    # Exit conditions are per-strategy: each strategy block owns a full
+    # exit_conditions section (global section is the fallback).
+    from strategy.strategy_registry import exit_conditions_for
+    strategy_id = position.get("position_details", {}).get("strategy_id", "leaderboard_overtake")
+    exits_cfg  = exit_conditions_for(state, strategy_id)
     monitor_ms = state["config"]["strategy"]["positions"].get("monitor_interval_ms", 25) / 1000.0
 
     while state["system"]["is_running"]:

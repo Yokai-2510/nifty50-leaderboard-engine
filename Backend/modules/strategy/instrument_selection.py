@@ -34,10 +34,14 @@ def select_instrument(
     symbol:      str,
     option_type: str,
     ltp:         float,
+    cfg:         dict = None,
 ) -> tuple:
     # Returns (option_dict, strike, reject_reason).
     # option_dict is None on failure; reject_reason is "" on success.
-    cfg = state["config"]["strategy"]["instrument_selection"]
+    # cfg: per-strategy instrument_selection block; None → global section
+    # (identical behavior for callers that don't pass one).
+    if cfg is None:
+        cfg = state["config"]["strategy"]["instrument_selection"]
 
     with state["locks"]["market_data"]:
         option_chain = state["market_data"]["options"].get(symbol, {}).get(option_type, {})
