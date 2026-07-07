@@ -78,6 +78,7 @@ export interface PositionRecord {
     outcome?: string | null;
     created_at_ist?: string;
     closed_at_ist?: string;
+    strategy_id?: string;
   };
   instrument_details?: {
     symbol?: string;

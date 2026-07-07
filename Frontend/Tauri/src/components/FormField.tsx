@@ -99,6 +99,18 @@ export function InputField({ label, desc, keyPath, config, onPatch, type = "text
 }
 
 /* ── Select / Dropdown ────────────────────────────────────────── */
+/** Human-readable label for a raw option value: underscores become spaces
+ *  and words are title-cased; all-caps tokens (ATM/OTM/ITM/IOC) stay as-is.
+ *  Display-only — the raw value is what gets saved. */
+export function prettyOption(value: string): string {
+  if (!value) return value;
+  if (/^[A-Z0-9]+$/.test(value)) return value;
+  return value
+    .split(/[_\s]+/)
+    .map((w) => (/^[A-Z0-9]+$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(" ");
+}
+
 interface SelectProps extends BaseProps {
   options: string[];
   width?: string;
@@ -122,7 +134,7 @@ export function SelectField({ label, desc, keyPath, config, onPatch, options, wi
           value={value}
           onChange={handleChange}
         >
-          {options.map((o) => <option key={o} value={o}>{o}</option>)}
+          {options.map((o) => <option key={o} value={o}>{prettyOption(o)}</option>)}
         </select>
       </div>
     </div>

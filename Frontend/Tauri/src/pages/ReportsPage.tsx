@@ -14,6 +14,7 @@ const REPORT_TABS: { id: ReportTab; label: string }[] = [
 /* -- Trades Detail columns ------------------------------------- */
 const TRADE_COLUMNS = [
   { key: "symbol", label: "Symbol" },
+  { key: "strategy", label: "Strategy" },
   { key: "category", label: "Category" },
   { key: "option_type", label: "Type" },
   { key: "strike", label: "Strike" },
@@ -86,6 +87,7 @@ function tradeRowFields(pos: PositionRecord): Record<string, unknown> {
   const pd   = pos.position_details ?? {};
   return {
     symbol:      inst.symbol ?? inst.trading_symbol ?? "",
+    strategy:    pd.strategy_id ?? "",
     category:    pd.category ?? "",
     option_type: inst.option_type ?? "",
     strike:      inst.strike ?? 0,
@@ -171,6 +173,12 @@ function renderCellValue(col: { key: string }, row: Record<string, unknown>): Re
     const s = String(val ?? "-");
     const isPass = s.toUpperCase() === "PASSED" || s.toUpperCase() === "ACCEPTED";
     return <span className={`badge ${isPass ? "green" : "red"}`}>{s}</span>;
+  }
+  if (col.key === "strategy") {
+    const s = String(val ?? "");
+    if (!s) return "—";
+    const label = s.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    return <span className="badge blue" style={{ fontSize: 10 }}>{label}</span>;
   }
   if (col.key === "pnl_pct" && isNum) {
     const v = val as number;

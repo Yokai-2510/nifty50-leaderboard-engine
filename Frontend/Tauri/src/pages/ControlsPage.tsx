@@ -71,13 +71,24 @@ export function ControlsPage({ status, activeCount, onControl }: ControlsPagePro
     setBusy(null);
   }
 
+  function friendlyIpError(message: string | undefined): string {
+    const raw = message || "Failed to load";
+    if (/UDAPI100050|invalid token|401/i.test(raw)) {
+      return "Broker token expired or not yet issued — registered IPs will show after the next login (pre-market auth around 08:00 IST).";
+    }
+    if (/No access token/i.test(raw)) {
+      return "Not authenticated with the broker yet — registered IPs will show after the next login (pre-market auth around 08:00 IST).";
+    }
+    return raw;
+  }
+
   async function loadStaticIp() {
     setIpState((prev) => ({ ...prev, loading: true, error: null }));
     const res = await actions.getStaticIp();
     if (res && res.ok) {
       setIpState({ loading: false, registered: res.registered ?? null, publicIp: res.public_ip ?? "", error: null });
     } else {
-      setIpState({ loading: false, registered: null, publicIp: res?.public_ip ?? "", error: res?.message || "Failed to load" });
+      setIpState({ loading: false, registered: null, publicIp: res?.public_ip ?? "", error: friendlyIpError(res?.message) });
     }
   }
 
@@ -214,10 +225,20 @@ export function ControlsPage({ status, activeCount, onControl }: ControlsPagePro
           <input
             type="text"
             value={newIp}
-            placeholder="New primary IP (e.g. 13.235.100.86)"
+            placeholder={ipState.publicIp ? `New primary IP (this server: ${ipState.publicIp})` : "New primary IP (e.g. 13.235.100.86)"}
             onChange={(e) => setNewIp(e.target.value)}
-            style={{ minWidth: 260 }}
+            style={{ minWidth: 300 }}
           />
+          {ipState.publicIp && newIp.trim() !== ipState.publicIp && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              title="Fill with this server's current public IP"
+              onClick={() => setNewIp(ipState.publicIp)}
+            >
+              Use this server&apos;s IP ({ipState.publicIp})
+            </button>
+          )}
           <button
             type="button"
             className="btn danger sm"

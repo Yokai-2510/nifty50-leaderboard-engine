@@ -153,6 +153,7 @@ function reportTradeToPosition(row: Record<string, unknown>, date: string, index
       outcome: stringFrom(row.outcome) || null,
       created_at_ist: entryTime,
       closed_at_ist: exitTime,
+      strategy_id: stringFrom(row.strategy),
     },
     instrument_details: {
       symbol,

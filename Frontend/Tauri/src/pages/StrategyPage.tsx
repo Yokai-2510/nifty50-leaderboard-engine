@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { SwitchField, InputField, SelectField, FormSection } from "../components/FormField";
+import { SwitchField, InputField, SelectField, FormSection, prettyOption } from "../components/FormField";
 import { useRuntimeActions } from "../state/RuntimeContext";
 
 /*
@@ -18,6 +18,9 @@ const STRATEGY_TABS: Record<string, string> = {
   "Leaderboard Overtake": "leaderboard_overtake",
   "Volume Overtake": "volume_overtake",
 };
+
+/** Category sub-tabs inside every strategy tab. */
+const CATEGORIES = ["Entry", "Direction", "Instrument", "Exits", "Sizing"] as const;
 
 const DIRECTION_MODES: Record<string, string[]> = {
   bootstrap: ["basic", "post_settlement_bias", "strike_imbalance", "opening_flow", "gap_direction"],
@@ -63,6 +66,7 @@ export function StrategyPage() {
   const [config, setConfig] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<(typeof TABS)[number]>(TABS[0]);
+  const [subTab, setSubTab] = useState<(typeof CATEGORIES)[number]>(CATEGORIES[0]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
@@ -123,6 +127,26 @@ export function StrategyPage() {
         <FormSection title="DIRECTION LOGIC">
           <SelectField label="Mode" desc={MODE_DESC[mode] ?? ""} keyPath={`${base}.mode`} config={config!} onPatch={onPatch} options={DIRECTION_MODES[sid]} />
           <SwitchField label="Reject on Neutral" desc="NEUTRAL rejects the entry instead of falling back to GAINER→CE / LOSER→PE" keyPath={`${base}.reject_on_neutral`} config={config!} onPatch={onPatch} />
+        </FormSection>
+
+        <FormSection title="AVAILABLE METHODS">
+          <div style={{ gridColumn: "1 / -1" }}>
+            {DIRECTION_MODES[sid].map((m) => (
+              <div
+                key={m}
+                style={{
+                  display: "flex", gap: 12, alignItems: "baseline", padding: "7px 4px",
+                  borderLeft: m === mode ? "2px solid var(--accent)" : "2px solid transparent",
+                  paddingLeft: 10, opacity: m === mode ? 1 : 0.75,
+                }}
+              >
+                <span style={{ fontWeight: 600, fontSize: 12, minWidth: 170 }}>
+                  {prettyOption(m)}{m === mode ? "  ✓" : ""}
+                </span>
+                <span className="text-muted" style={{ fontSize: 12 }}>{MODE_DESC[m]}</span>
+              </div>
+            ))}
+          </div>
         </FormSection>
 
         {mode === "post_settlement_bias" && (
@@ -230,6 +254,40 @@ export function StrategyPage() {
     );
   }
 
+  function entrySection(sid: string) {
+    if (sid === "bootstrap") {
+      return (
+        <FormSection title="ENTRY GATES">
+          <SwitchField label="Wait for First Tick" desc="Hold entry until the stock has a live post-open tick" keyPath={`strategies.${sid}.entry.wait_for_first_tick`} config={config!} onPatch={onPatch} />
+          <SwitchField label="Wait for ALL Strikes" desc="Hold entry until every subscribed strike has a live post-9:15 tick (for strike-aggregating direction logics)" keyPath={`strategies.${sid}.entry.wait_for_all_strikes`} config={config!} onPatch={onPatch} />
+          <InputField label="Entry Window" desc="Seconds after market open in which bootstrap may fire" keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
+        </FormSection>
+      );
+    }
+    if (sid === "volume_overtake") {
+      return (
+        <FormSection title="ENTRY GATES">
+          <InputField label="Category Cooldown" desc="Min gap between entries on the same FR side" keyPath={`strategies.${sid}.entry.cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
+          <InputField label="Symbol Cooldown" desc="Min gap before re-entering the same symbol" keyPath={`strategies.${sid}.entry.symbol_cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
+          <InputField label="Min FR Gap" desc="New leader's Flow Ratio must be at least this far from 1.0" keyPath={`strategies.${sid}.entry.min_fr_gap`} config={config!} onPatch={onPatch} type="number" width="sm" />
+          <InputField label="Min Total Volume" desc="Flow-Ratio leaderboard eligibility (contracts)" keyPath="option_flow.min_total_volume" config={config!} onPatch={onPatch} type="number" width="sm" />
+        </FormSection>
+      );
+    }
+    return (
+      <FormSection title="ENTRY GATES">
+        <SwitchField label="Discard Churn Overtakes" desc="Block ping-pong rank-1 re-entries" keyPath="entry_filters.discard_overtakes.enabled" config={config!} onPatch={onPatch} />
+        <SwitchField label="Reject Pair Flip" desc="Block A→B immediately after B→A" keyPath="entry_filters.discard_overtakes.reject_pair_flip" config={config!} onPatch={onPatch} />
+        <InputField label="Pair Cooldown" desc="Min gap between the same pair triggering" keyPath="entry_filters.discard_overtakes.pair_cooldown_seconds" config={config!} onPatch={onPatch} type="number" suffix="sec" />
+        <InputField label="Symbol Cooldown" desc="Min gap for the same symbol regardless of pair" keyPath="entry_filters.discard_overtakes.symbol_cooldown_seconds" config={config!} onPatch={onPatch} type="number" suffix="sec" />
+        <SwitchField label="Change % Threshold" desc="Reject if the stock hasn't moved enough from prev close" keyPath="entry_filters.change_pct_threshold.enabled" config={config!} onPatch={onPatch} />
+        <SwitchField label="Premium Range Filter" desc="Reject options with LTP outside the workable range" keyPath="entry_filters.premium.enabled" config={config!} onPatch={onPatch} />
+        <InputField label="Min LTP" keyPath="entry_filters.premium.min_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
+        <InputField label="Max LTP" keyPath="entry_filters.premium.max_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
+      </FormSection>
+    );
+  }
+
   function strategyTab(sid: string) {
     if (!hasBlocks) {
       return (
@@ -250,40 +308,20 @@ export function StrategyPage() {
           />
         </FormSection>
 
-        {sid === "bootstrap" && (
-          <FormSection title="ENTRY GATES">
-            <SwitchField label="Wait for First Tick" desc="Hold entry until the stock has a live post-open tick" keyPath={`strategies.${sid}.entry.wait_for_first_tick`} config={config!} onPatch={onPatch} />
-            <SwitchField label="Wait for ALL Strikes" desc="Hold entry until every subscribed strike has a live post-9:15 tick (for strike-aggregating direction logics)" keyPath={`strategies.${sid}.entry.wait_for_all_strikes`} config={config!} onPatch={onPatch} />
-            <InputField label="Entry Window" desc="Seconds after market open in which bootstrap may fire" keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
-          </FormSection>
-        )}
+        {/* Category sub-tabs — one concern per view instead of one long stack */}
+        <div className="tab-bar" style={{ marginBottom: 12 }}>
+          {CATEGORIES.map((c) => (
+            <button key={c} type="button" className={`tab-btn${subTab === c ? " active" : ""}`} onClick={() => setSubTab(c)}>
+              {c}
+            </button>
+          ))}
+        </div>
 
-        {sid === "volume_overtake" && (
-          <FormSection title="ENTRY GATES">
-            <InputField label="Category Cooldown" desc="Min gap between entries on the same FR side" keyPath={`strategies.${sid}.entry.cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
-            <InputField label="Symbol Cooldown" keyPath={`strategies.${sid}.entry.symbol_cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
-            <InputField label="Min FR Gap" desc="New leader's FR must be at least this far from 1.0" keyPath={`strategies.${sid}.entry.min_fr_gap`} config={config!} onPatch={onPatch} type="number" width="sm" />
-            <InputField label="Min Total Volume" desc="Flow-Ratio leaderboard eligibility (contracts)" keyPath="option_flow.min_total_volume" config={config!} onPatch={onPatch} type="number" width="sm" />
-          </FormSection>
-        )}
-
-        {sid === "leaderboard_overtake" && (
-          <FormSection title="ENTRY GATES">
-            <SwitchField label="Discard Churn Overtakes" desc="Block ping-pong rank-1 re-entries (global entry-filter pipeline)" keyPath="entry_filters.discard_overtakes.enabled" config={config!} onPatch={onPatch} />
-            <SwitchField label="Reject Pair Flip" keyPath="entry_filters.discard_overtakes.reject_pair_flip" config={config!} onPatch={onPatch} />
-            <InputField label="Pair Cooldown" keyPath="entry_filters.discard_overtakes.pair_cooldown_seconds" config={config!} onPatch={onPatch} type="number" suffix="sec" />
-            <InputField label="Symbol Cooldown" keyPath="entry_filters.discard_overtakes.symbol_cooldown_seconds" config={config!} onPatch={onPatch} type="number" suffix="sec" />
-            <SwitchField label="Change % Threshold" keyPath="entry_filters.change_pct_threshold.enabled" config={config!} onPatch={onPatch} />
-            <SwitchField label="Premium Range Filter" keyPath="entry_filters.premium.enabled" config={config!} onPatch={onPatch} />
-            <InputField label="Min LTP" keyPath="entry_filters.premium.min_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
-            <InputField label="Max LTP" keyPath="entry_filters.premium.max_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
-          </FormSection>
-        )}
-
-        {directionSection(sid)}
-        {instrumentSection(sid)}
-        {sizingSection(sid)}
-        {exitSections(sid)}
+        {subTab === "Entry" && entrySection(sid)}
+        {subTab === "Direction" && directionSection(sid)}
+        {subTab === "Instrument" && instrumentSection(sid)}
+        {subTab === "Exits" && exitSections(sid)}
+        {subTab === "Sizing" && sizingSection(sid)}
       </>
     );
   }
@@ -304,7 +342,12 @@ export function StrategyPage() {
 
       <div className="tab-bar">
         {TABS.map((t) => (
-          <button key={t} type="button" className={`tab-btn${tab === t ? " active" : ""}`} onClick={() => setTab(t)}>
+          <button
+            key={t}
+            type="button"
+            className={`tab-btn${tab === t ? " active" : ""}`}
+            onClick={() => { setTab(t); setSubTab(CATEGORIES[0]); }}
+          >
             {t}
           </button>
         ))}

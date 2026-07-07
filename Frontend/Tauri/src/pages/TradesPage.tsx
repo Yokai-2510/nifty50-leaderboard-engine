@@ -169,6 +169,17 @@ function isExitInProgress(pos: PositionRecord): boolean {
   );
 }
 
+const STRATEGY_LABELS: Record<string, string> = {
+  bootstrap: "Bootstrap",
+  leaderboard_overtake: "Leaderboard OT",
+  volume_overtake: "Volume OT",
+};
+
+function strategyLabel(id: string | undefined): string {
+  if (!id) return "—";
+  return STRATEGY_LABELS[id] ?? id.replace(/_/g, " ").replace(/\w/g, (c) => c.toUpperCase());
+}
+
 export function TradesPage({ active, closed, onExit }: TradesPageProps) {
   const [tab, setTab] = useState<"active" | "closed">("active");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -190,7 +201,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
     setTimeout(() => setToast(null), 4000);
   }
 
-  const CLOSED_COL_COUNT = 11;
+  const CLOSED_COL_COUNT = 12;
 
   return (
     <div className="page-stack">
@@ -214,6 +225,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
               <thead>
                 <tr>
                   <th>Symbol</th>
+                  <th>Strategy</th>
                   <th>Type</th>
                   <th>Strike</th>
                   <th>Entry</th>
@@ -227,7 +239,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
               <tbody>
                 {active.length === 0 ? (
                   <tr>
-                    <td colSpan={9} style={{ textAlign: "center", padding: "40px 16px" }}>
+                    <td colSpan={10} style={{ textAlign: "center", padding: "40px 16px" }}>
                       <span className="text-muted">No active positions</span>
                     </td>
                   </tr>
@@ -244,6 +256,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                     return (
                       <tr key={id}>
                         <td style={{ fontWeight: 600 }}>{instrument.symbol ?? instrument.trading_symbol ?? "-"}</td>
+                        <td><span className="badge blue" style={{ fontSize: 10 }}>{strategyLabel(meta.strategy_id)}</span></td>
                         <td>
                           <span className={`badge ${instrument.option_type === "CE" ? "green" : "red"}`}>
                             {instrument.option_type ?? "-"}
@@ -288,6 +301,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                 <tr>
                   <th>Mode</th>
                   <th>Symbol</th>
+                  <th>Strategy</th>
                   <th>Type</th>
                   <th>Strike</th>
                   <th>Entry</th>
@@ -321,6 +335,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                       <tr key={id} style={{ cursor: "pointer" }}>
                         <td><span className="badge yellow">{(meta.mode ?? "paper").toUpperCase()}</span></td>
                         <td>{instrument.symbol ?? instrument.trading_symbol ?? "-"}</td>
+                        <td><span className="badge blue" style={{ fontSize: 10 }}>{strategyLabel(meta.strategy_id)}</span></td>
                         <td><span className={`badge ${instrument.option_type === "CE" ? "green" : "red"}`}>{instrument.option_type ?? "-"}</span></td>
                         <td>{instrument.strike ?? "-"}</td>
                         <td>{formatRupee(entry.filled_price ?? 0)}</td>

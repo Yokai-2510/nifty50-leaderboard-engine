@@ -97,6 +97,7 @@ def _slim_position(p: dict) -> dict:
         "signal_details": {
             "direction_mode":   adv.get("direction_mode", ""),
             "direction_raw":    adv.get("direction_raw", ""),
+            "bias_calculation": adv.get("bias_calculation", {}),
             "is_bootstrap":     bool(not ot),
             "overtake_event": {
                 "old_rank":        ot.get("old_rank"),
@@ -1050,6 +1051,7 @@ def _build_app():
                         opt = row.get("option_type", "")
                         trades.append({
                             "symbol":      row.get("symbol", ""),
+                            "strategy":    row.get("strategy_id", ""),
                             "category":    row.get("category", ""),
                             "option_type": opt,
                             "strike":      row.get("strike", ""),

@@ -72,6 +72,7 @@ def _append_to_summary_csv(state: Dict[str, Any], position: Dict[str, Any]) -> N
         # Identity
         "position_id":    pd.get("id",        ""),
         "signal_id":      pd.get("signal_id", ""),
+        "strategy_id":    pd.get("strategy_id", ""),
         "mode":           pd.get("mode",      ""),
         "category":       pd.get("category",  ""),
         "direction":      pd.get("direction", ""),
