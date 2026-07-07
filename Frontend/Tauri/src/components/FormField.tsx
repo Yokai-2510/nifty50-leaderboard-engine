@@ -114,8 +114,10 @@ export function prettyOption(value: string): string {
 interface SelectProps extends BaseProps {
   options: string[];
   width?: string;
+  /** Optional explicit display labels per raw value (falls back to prettyOption). */
+  optionLabels?: Record<string, string>;
 }
-export function SelectField({ label, desc, keyPath, config, onPatch, options, width }: SelectProps) {
+export function SelectField({ label, desc, keyPath, config, onPatch, options, width, optionLabels }: SelectProps) {
   const value = String(getNestedValue(config, keyPath) ?? options[0] ?? "");
 
   const handleChange = useCallback(async (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -134,7 +136,7 @@ export function SelectField({ label, desc, keyPath, config, onPatch, options, wi
           value={value}
           onChange={handleChange}
         >
-          {options.map((o) => <option key={o} value={o}>{prettyOption(o)}</option>)}
+          {options.map((o) => <option key={o} value={o}>{optionLabels?.[o] ?? prettyOption(o)}</option>)}
         </select>
       </div>
     </div>

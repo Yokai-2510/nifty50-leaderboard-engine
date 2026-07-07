@@ -142,21 +142,24 @@ export function DashboardPage({ status, daySummary, activePositions, closedPosit
     return () => { cancelled = true; };
   }, [actions, sessionDate, closedCount, closedPositions.length]);
 
-  // Capital from daySummary
+  // Capital from daySummary. IMPORTANT: 0 or negative are REAL values (a
+  // drained/dummy account has negative available margin) — only undefined
+  // means "no data". Rendering used to hide anything <= 0 as "—".
   const cap = daySummary?.capital;
-  const startingCapital = cap?.starting ?? 0;
-  const currentCapital = cap?.current ?? 0;
-  const brokerFunds = cap?.broker_available_margin ?? 0;
+  const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  const startingCapital = isNum(cap?.starting) ? cap.starting : null;
+  const currentCapital = isNum(cap?.current) ? cap.current : null;
+  const brokerFunds = isNum(cap?.broker_available_margin) ? cap.broker_available_margin : null;
 
   // PnL from daySummary (disk, updated every 5s)
   const totalPnl = daySummary?.pnl?.total ?? 0;
-  const charges = daySummary?.pnl?.charges_simulated ?? 0;
-  const walletRealistic = startingCapital > 0 && currentCapital > 0
+  const charges = isNum(daySummary?.pnl?.charges_simulated) ? daySummary.pnl.charges_simulated : null;
+  const walletRealistic = startingCapital !== null && currentCapital !== null && startingCapital !== 0
     ? currentCapital - startingCapital
     : null;
   const totalRealistic = closedPositions.length > 0
     ? closedPositions.reduce((sum, pos) => sum + positionRealisticPnl(pos), 0)
-    : walletRealistic ?? (totalPnl - charges);
+    : walletRealistic ?? (totalPnl - (charges ?? 0));
 
   // Stats from daySummary
   const stats = daySummary?.stats ?? {};
@@ -217,6 +220,11 @@ export function DashboardPage({ status, daySummary, activePositions, closedPosit
           {status?.mode && <span className={`badge ${modeBadge(status.mode)}`} style={{ marginLeft: 4 }}>{status.mode.toUpperCase()}</span>}
           {status?.session_date && <span className="text-muted text-sm" style={{ marginLeft: 8 }}>{status.session_date}</span>}
         </div>
+        {daySummary?.is_previous_session && daySummary?.date && (
+          <span className="badge yellow" title="Today's session has not started — showing the last completed session">
+            LAST SESSION: {daySummary.date}
+          </span>
+        )}
         <span className={`badge ${autoContinue ? "green" : "neutral"}`}>{autoContinue ? "AUTO-TRADE ON" : "AUTO-TRADE OFF"}</span>
         <span className="text-muted text-xs">Actions moved to the Controls page</span>
       </div>
@@ -344,10 +352,10 @@ export function DashboardPage({ status, daySummary, activePositions, closedPosit
         {/* Capital Card */}
         <div className="info-card">
           <div className="info-card-header">Capital</div>
-          <div className="info-row"><span className="info-label">Starting</span><span className="info-value">{startingCapital > 0 ? fmt(startingCapital) : "\u2014"}</span></div>
-          <div className="info-row"><span className="info-label">Current</span><span className={`info-value ${pnlClass(currentCapital - startingCapital)}`}>{currentCapital > 0 ? fmt(currentCapital) : "\u2014"}</span></div>
-          <div className="info-row"><span className="info-label">Broker Funds</span><span className="info-value">{brokerFunds > 0 ? fmt(brokerFunds) : "\u2014"}</span></div>
-          <div className="info-row"><span className="info-label">Charges</span><span className="info-value text-warning">{charges > 0 ? fmt(charges) : "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Starting</span><span className={`info-value ${startingCapital !== null && startingCapital < 0 ? "text-danger" : ""}`}>{startingCapital !== null ? fmt(startingCapital) : "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Current</span><span className={`info-value ${startingCapital !== null && currentCapital !== null ? pnlClass(currentCapital - startingCapital) : ""}`}>{currentCapital !== null ? fmt(currentCapital) : "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Broker Funds</span><span className={`info-value ${brokerFunds !== null && brokerFunds < 0 ? "text-danger" : ""}`}>{brokerFunds !== null ? fmt(brokerFunds) : "\u2014"}</span></div>
+          <div className="info-row"><span className="info-label">Charges</span><span className="info-value text-warning">{charges !== null ? fmt(charges) : "\u2014"}</span></div>
         </div>
 
         {/* Session Card */}

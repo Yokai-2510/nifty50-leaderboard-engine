@@ -40,6 +40,8 @@ export interface BackendStatus {
 export interface DaySummary {
   date?: string;
   mode?: string;
+  /** True when the backend fell back to the latest previous session (overnight / pre-market). */
+  is_previous_session?: boolean;
   updated_at_epoch?: number;
   updated_at_ist?: string;
   positions?: {
