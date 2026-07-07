@@ -232,6 +232,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                   <th>LTP</th>
                   <th>Lots</th>
                   <th>PnL %</th>
+                  <th>Entry Time</th>
                   <th style={{ textAlign: "center" }}>Action</th>
                   <th style={{ width: 32 }}></th>
                 </tr>
@@ -239,7 +240,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
               <tbody>
                 {active.length === 0 ? (
                   <tr>
-                    <td colSpan={10} style={{ textAlign: "center", padding: "40px 16px" }}>
+                    <td colSpan={11} style={{ textAlign: "center", padding: "40px 16px" }}>
                       <span className="text-muted">No active positions</span>
                     </td>
                   </tr>
@@ -269,6 +270,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                         <td className={pnlPct >= 0 ? "text-success" : "text-danger"} style={{ fontWeight: 700 }}>
                           {formatPnlPct(pnlPct)}
                         </td>
+                        <td className="text-mono text-xs">{formatTradeTime(entry.fill_time_ist)}</td>
                         <td style={{ textAlign: "center" }}>
                           <button
                             type="button"

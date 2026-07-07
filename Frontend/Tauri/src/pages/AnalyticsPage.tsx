@@ -154,10 +154,15 @@ export function AnalyticsPage() {
   // Use ref to hold data so auto-refresh doesn't cause full re-mount
   const dataRef = useRef(data);
   dataRef.current = data;
-  const ovRef = useRef(optionVolume);
-  ovRef.current = optionVolume;
-  const voRef = useRef(volumeOvertakes);
-  voRef.current = volumeOvertakes;
+  // "Loaded once" flags — the spinner (which unmounts the whole panel) may
+  // only ever show on the FIRST load of a tab. Gating on data length was a
+  // bug: with 0 rows every poll re-triggered loading and remounted the
+  // container every 2s. Fingerprints skip setState entirely when the
+  // payload hasn't changed, so only real value changes re-render.
+  const ovLoadedRef = useRef(false);
+  const ovFpRef = useRef("");
+  const voLoadedRef = useRef(false);
+  const voFpRef = useRef("");
 
   const loadLiveLeaderboard = useCallback(async () => {
     // Only show loading spinner on first load, not on refresh
@@ -196,24 +201,41 @@ export function AnalyticsPage() {
   }, [actions]);
 
   const loadVolumeOvertakes = useCallback(async () => {
-    if (!voRef.current.length) setLoading(true);
+    if (!voLoadedRef.current) setLoading(true);
     try {
       const result = await actions.getVolumeOvertakeLogs();
-      setVolumeOvertakes(result ?? []);
+      const rows = result ?? [];
+      const fp = JSON.stringify(rows);
+      if (fp !== voFpRef.current) {
+        voFpRef.current = fp;
+        setVolumeOvertakes(rows);
+      }
     } catch { /* keep previous data */ }
-    setLoading(false);
+    if (!voLoadedRef.current) {
+      voLoadedRef.current = true;
+      setLoading(false);
+    }
   }, [actions]);
 
   const loadOptionVolume = useCallback(async () => {
-    // Spinner only on first load; subsequent refreshes update data in place.
-    if (!ovRef.current.length) setLoading(true);
+    // Spinner only on the FIRST load of the tab; polls update values in place
+    // and skip setState entirely when the payload is unchanged.
+    if (!ovLoadedRef.current) setLoading(true);
     try {
       const result = await actions.getOptionVolume();
-      setOptionVolume(result?.rows ?? []);
-      const lu = result?.last_updated as string | undefined;
-      setLastUpdated(lu ?? new Date().toLocaleTimeString("en-IN", { hour12: false }));
+      const rows = result?.rows ?? [];
+      const fp = JSON.stringify(rows);
+      if (fp !== ovFpRef.current) {
+        ovFpRef.current = fp;
+        setOptionVolume(rows);
+        const lu = result?.last_updated as string | undefined;
+        setLastUpdated(lu ?? new Date().toLocaleTimeString("en-IN", { hour12: false }));
+      }
     } catch { /* keep previous data */ }
-    setLoading(false);
+    if (!ovLoadedRef.current) {
+      ovLoadedRef.current = true;
+      setLoading(false);
+    }
   }, [actions]);
 
   useEffect(() => {
@@ -222,6 +244,10 @@ export function AnalyticsPage() {
     setVolumeOvertakes([]);
     setOptionVolume([]);
     setLastUpdated(null);
+    ovLoadedRef.current = false;
+    ovFpRef.current = "";
+    voLoadedRef.current = false;
+    voFpRef.current = "";
     if (tab === "live_lb") void loadLiveLeaderboard();
     else if (tab === "overtakes") void loadOvertakes();
     else if (tab === "volume_overtakes") void loadVolumeOvertakes();

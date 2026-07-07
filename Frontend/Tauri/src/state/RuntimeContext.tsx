@@ -268,9 +268,11 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
 
       const nextSummaryFp = summaryFingerprint(summary);
       let nextClosed: PositionRecord[] = [];
+      let closedFetchOk = false;
       try {
         const closedResult = await client.getTodayClosedPositions();
         nextClosed = closedResult?.positions ?? [];
+        closedFetchOk = true;
       } catch {
         nextClosed = [];
       }
@@ -284,11 +286,16 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
           nextClosed = (reportTrades?.trades ?? []).map((row, index) =>
             reportTradeToPosition(row, sessionDate, index, summary?.mode ?? "paper"),
           );
+          if (nextClosed.length > 0) closedFetchOk = true;
         } catch {
-          nextClosed = [];
+          /* keep whatever we already have */
         }
       }
 
+      // A failed/timed-out fetch must NEVER wipe an already-loaded closed
+      // list back to empty — during the market-open load spike the API can
+      // exceed the client timeout and the old code blanked the tab.
+      const skipClosedUpdate = !closedFetchOk && nextClosed.length === 0;
       const closedFp = positionsFingerprint(nextClosed);
 
       setState((prev) => ({
@@ -296,12 +303,16 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
         daySummary: summary
           ? nextSummaryFp === summaryFpRef.current ? prev.daySummary : summary
           : prev.daySummary,
-        closedPositions: closedFp === closedFpRef.current ? prev.closedPositions : nextClosed,
+        closedPositions: skipClosedUpdate || closedFp === closedFpRef.current
+          ? prev.closedPositions
+          : nextClosed,
       }));
       if (summary) {
         summaryFpRef.current = nextSummaryFp;
       }
-      closedFpRef.current = closedFp;
+      if (!skipClosedUpdate) {
+        closedFpRef.current = closedFp;
+      }
     } finally {
       diskInFlightRef.current = false;
     }

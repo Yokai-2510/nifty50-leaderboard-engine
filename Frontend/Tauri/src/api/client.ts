@@ -269,11 +269,13 @@ export class ApiClient {
   }
 
   getTodaySummary() {
-    return this.request<DaySummary>("GET", "/today/summary");
+    // Generous timeout: these disk-scan endpoints share the GIL with the
+    // trading engine and can respond slowly during the market-open storm.
+    return this.request<DaySummary>("GET", "/today/summary", { timeoutMs: 15000 });
   }
 
   getTodayClosedPositions() {
-    return this.request<PositionListResponse>("GET", "/today/positions/closed");
+    return this.request<PositionListResponse>("GET", "/today/positions/closed", { timeoutMs: 15000 });
   }
 
   getTodayOvertakes() {
