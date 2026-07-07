@@ -201,7 +201,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
     setTimeout(() => setToast(null), 4000);
   }
 
-  const CLOSED_COL_COUNT = 12;
+  const CLOSED_COL_COUNT = 13;
 
   return (
     <div className="page-stack">
@@ -232,6 +232,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                   <th>LTP</th>
                   <th>Lots</th>
                   <th>PnL %</th>
+                  <th>P&amp;L</th>
                   <th>Entry Time</th>
                   <th style={{ textAlign: "center" }}>Action</th>
                   <th style={{ width: 32 }}></th>
@@ -240,7 +241,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
               <tbody>
                 {active.length === 0 ? (
                   <tr>
-                    <td colSpan={11} style={{ textAlign: "center", padding: "40px 16px" }}>
+                    <td colSpan={12} style={{ textAlign: "center", padding: "40px 16px" }}>
                       <span className="text-muted">No active positions</span>
                     </td>
                   </tr>
@@ -269,6 +270,9 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                         <td>{instrument.quantity ?? "-"}</td>
                         <td className={pnlPct >= 0 ? "text-success" : "text-danger"} style={{ fontWeight: 700 }}>
                           {formatPnlPct(pnlPct)}
+                        </td>
+                        <td className={(stats.pnl ?? 0) >= 0 ? "text-success" : "text-danger"} style={{ fontWeight: 700 }}>
+                          {formatRupee(stats.pnl ?? 0)}
                         </td>
                         <td className="text-mono text-xs">{formatTradeTime(entry.fill_time_ist)}</td>
                         <td style={{ textAlign: "center" }}>
@@ -309,6 +313,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                   <th>Entry</th>
                   <th>Exit</th>
                   <th>PnL %</th>
+                  <th>P&amp;L</th>
                   <th>Trigger</th>
                   <th>Entry Time</th>
                   <th>Exit Time</th>
@@ -343,6 +348,9 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                         <td>{formatRupee(entry.filled_price ?? 0)}</td>
                         <td>{formatRupee(exit.filled_price ?? 0)}</td>
                         <td className={pnlPct >= 0 ? "text-success" : "text-danger"}>{formatPnlPct(pnlPct)}</td>
+                        <td className={(stats.final_pnl ?? stats.pnl ?? 0) >= 0 ? "text-success" : "text-danger"} style={{ fontWeight: 700 }}>
+                          {formatRupee(stats.final_pnl ?? stats.pnl ?? 0)}
+                        </td>
                         <td>{exit.trigger ?? "-"}</td>
                         <td className="text-mono text-xs">{formatTradeTime(entry.fill_time_ist)}</td>
                         <td className="text-mono text-xs">{formatTradeTime(exit.fill_time_ist)}</td>
