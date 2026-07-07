@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
+import { useRuntimeActions } from "../state/RuntimeContext";
 import type { ControlResult, PositionRecord } from "../types";
 
 /* ── Position Detail Modal (active trades — tab-based) ─────── */
@@ -182,6 +183,21 @@ function strategyLabel(id: string | undefined): string {
 
 export function TradesPage({ active, closed, onExit }: TradesPageProps) {
   const [tab, setTab] = useState<"active" | "closed">("active");
+  const actions = useRuntimeActions();
+
+  // Keep closed positions fresh while this page is open, independent of the
+  // global auto-refresh preference — the API can refuse connections in
+  // bursts (it shares a process with the live engine), so a page-local
+  // retry loop guarantees the data eventually lands and stays.
+  useEffect(() => {
+    let cancelled = false;
+    const tick = async () => {
+      try { await actions.refreshDiskNow(); } catch { /* next tick retries */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => { if (!cancelled) void tick(); }, 4000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [actions]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const [detailPos, setDetailPos] = useState<PositionRecord | null>(null);

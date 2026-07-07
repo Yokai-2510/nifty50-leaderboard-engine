@@ -28,6 +28,9 @@ export interface RuntimeActions {
   login: (baseUrl: string, username: string, password: string) => Promise<boolean>;
   logout: () => void;
   refreshNow: () => Promise<void>;
+  /** Re-fetch disk data (summary + closed positions) on demand — used by
+   *  pages that must stay fresh regardless of the auto-refresh preference. */
+  refreshDiskNow: () => Promise<void>;
   runConnectivityTest: () => Promise<ConnectivityResult | null>;
   runControl: (action: "start" | "stop" | "exitAll" | "shutdown" | "restart" | "killSwitch") => Promise<ControlResult>;
   exitPosition: (positionId: string) => Promise<ControlResult>;
@@ -326,8 +329,11 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   // Connects to the backend /ws and streams status + summary updates.
   // While connected, the /status polling loop pauses; the moment the
   // socket drops, polling resumes automatically (fallback-first design).
+  // Deliberately NOT gated on the auto-refresh preference: the push channel
+  // is the replacement for polling, and a live trading UI must never be
+  // frozen on a stale login snapshot.
   useEffect(() => {
-    if (!state.authenticated || !config.preferences.autoRefresh) return;
+    if (!state.authenticated) return;
     let disposed = false;
     let ws: WebSocket | null = null;
     let retryTimer: number | null = null;
@@ -441,8 +447,18 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
           setState((prev) => ({ ...prev, authenticated: true, authBusy: false, authError: null, connected: true }));
           try {
             await refreshNow();
-            setState((prev) => ({ ...prev, initialLoadComplete: true }));
-          } catch { /* polling will retry */ }
+          } catch { /* retried below */ }
+          setState((prev) => ({ ...prev, initialLoadComplete: true }));
+          // The API shares a process with the trading engine and can refuse
+          // connections in bursts under load — one failed login-time fetch
+          // must not leave the app on a stale snapshot, so retry a few times
+          // regardless of the auto-refresh preference.
+          void (async () => {
+            for (let attempt = 0; attempt < 3; attempt++) {
+              await new Promise((resolve) => setTimeout(resolve, 4000));
+              try { await refreshNow(); } catch { /* next attempt */ }
+            }
+          })();
           return true;
         }
         setState((prev) => ({ ...prev, authenticated: false, authBusy: false, authError: result?.message || "Invalid credentials", connected: false }));
@@ -688,7 +704,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
   /* ── Stable actions ref (never changes identity) ────────────── */
   const actionsRef = useRef<RuntimeActions>(null!);
   actionsRef.current = {
-    login, logout, refreshNow, runConnectivityTest, runControl,
+    login, logout, refreshNow, refreshDiskNow: refreshDiskData, runConnectivityTest, runControl,
     exitPosition, loadConfigFile, saveConfigFile, patchConfigLive,
     loadLogFiles, loadLogContent, getMarketData,
     getSnapshotData, getOvertakeLogs, getVolumeOvertakeLogs, getReportDates,
@@ -702,6 +718,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     login: (...a) => actionsRef.current.login(...a),
     logout: () => actionsRef.current.logout(),
     refreshNow: () => actionsRef.current.refreshNow(),
+    refreshDiskNow: () => actionsRef.current.refreshDiskNow(),
     runConnectivityTest: () => actionsRef.current.runConnectivityTest(),
     runControl: (a) => actionsRef.current.runControl(a),
     exitPosition: (id) => actionsRef.current.exitPosition(id),
