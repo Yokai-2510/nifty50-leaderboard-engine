@@ -57,24 +57,44 @@ function RootContent() {
   );
 
   /* ── Auto-download Excel report after market close ──────────── */
+  // Fires ONLY on an observed open→closed transition within this app
+  // session. Logging in while the market is already closed must never
+  // trigger it — and the file is fetched as a blob because browsers ignore
+  // the download attribute on cross-origin URLs and would NAVIGATE to the
+  // API (blank JSON page) instead of downloading.
   const autoDownloadedRef = useRef<string | null>(null);
+  const wasMarketOpenRef = useRef(false);
   useEffect(() => {
     const marketStatus = state.status?.market_status?.toLowerCase() ?? "";
     const sessionDate = state.status?.session_date ?? "";
+    const isOpen = marketStatus === "open" || marketStatus === "market_open" || marketStatus.includes("pre");
     const isClosed = marketStatus === "closed" || marketStatus === "market_closed";
 
-    if (!isClosed || !sessionDate || autoDownloadedRef.current === sessionDate) return;
+    if (isOpen) {
+      wasMarketOpenRef.current = true;
+      return;
+    }
+    if (!isClosed || !wasMarketOpenRef.current || !sessionDate || autoDownloadedRef.current === sessionDate) return;
     autoDownloadedRef.current = sessionDate;
+    wasMarketOpenRef.current = false;
 
     const url = actions.getReportDownloadUrl(sessionDate);
-    // Attempt download — if file doesn't exist, the backend will 404 (no-op)
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `report_${sessionDate}.xlsx`;
-    link.style.display = "none";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    void (async () => {
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) return; // report not generated yet — skip silently
+        const blob = await resp.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = `report_${sessionDate}.xlsx`;
+        link.style.display = "none";
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(objectUrl);
+      } catch { /* network hiccup — never disturb the UI for a convenience download */ }
+    })();
   }, [state.status?.market_status, state.status?.session_date, actions]);
 
   async function handleLogin(host: string, username: string, password: string) {
