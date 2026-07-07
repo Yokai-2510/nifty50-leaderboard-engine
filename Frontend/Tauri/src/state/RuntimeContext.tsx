@@ -240,15 +240,16 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
       const raw = status as Record<string, unknown>;
       const nextActive = (Array.isArray(raw?.positions_active) ? raw.positions_active : []) as PositionRecord[];
 
+      const shouldSetStatus = Boolean(nextFp) && nextFp !== statusFpRef.current;
       setState((prev) => ({
         ...prev,
         connected: true,
-        status: nextFp && nextFp === statusFpRef.current ? prev.status : status,
+        status: shouldSetStatus ? status : prev.status,
         activePositions: nextActive,
         lastStatusAt: new Date().toISOString(),
         lastError: null,
       }));
-      if (nextFp && nextFp !== statusFpRef.current) statusFpRef.current = nextFp;
+      if (shouldSetStatus) statusFpRef.current = nextFp;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setState((prev) => ({ ...prev, connected: false, lastError: message }));
@@ -301,14 +302,18 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
       const skipClosedUpdate = !closedFetchOk && nextClosed.length === 0;
       const closedFp = positionsFingerprint(nextClosed);
 
+      // IMPORTANT: decide once, BEFORE queueing setState, and hand the
+      // updater a constant. Comparing against the ref INSIDE the updater
+      // raced: React 18 runs updaters at commit time, after the ref below
+      // had already been advanced — the comparison then always read "same"
+      // and the state never took the new data (closed list stuck empty).
+      const shouldSetSummary = summary !== null && nextSummaryFp !== summaryFpRef.current;
+      const shouldSetClosed = !skipClosedUpdate && closedFp !== closedFpRef.current;
+
       setState((prev) => ({
         ...prev,
-        daySummary: summary
-          ? nextSummaryFp === summaryFpRef.current ? prev.daySummary : summary
-          : prev.daySummary,
-        closedPositions: skipClosedUpdate || closedFp === closedFpRef.current
-          ? prev.closedPositions
-          : nextClosed,
+        daySummary: shouldSetSummary ? summary : prev.daySummary,
+        closedPositions: shouldSetClosed ? nextClosed : prev.closedPositions,
       }));
       if (summary) {
         summaryFpRef.current = nextSummaryFp;
