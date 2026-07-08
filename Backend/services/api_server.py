@@ -109,6 +109,40 @@ def _slim_position(p: dict) -> dict:
     }
 
 
+def _overtakes_from_state(state: dict) -> list:
+    """Authoritative price-overtake events straight from the in-memory tracker
+    (state["strategy"]["overtake_history"]). Carries the real change_pct /
+    old_rank / previous_rank_1 the tracker recorded — unlike the CSV
+    reconstruction, which loses change_pct for the early-session rows and keeps
+    only the first (pre-tick) occurrence per symbol. Returns [] if the history
+    is empty (e.g. just after a restart) so the caller can fall back to disk."""
+    try:
+        with state["locks"]["strategy"]:
+            history = list(state["strategy"].get("overtake_history", []))
+    except Exception:
+        return []
+    out = []
+    for o in history:
+        out.append({
+            "timestamp_ist":   o.get("timestamp_ist", ""),
+            "category":        o.get("category", ""),
+            "symbol":          o.get("symbol", ""),
+            "prev_rank":       o.get("old_rank"),
+            "new_rank":        o.get("new_rank", 1),
+            "change_pct":      o.get("change_pct"),
+            "ltp":             o.get("ltp"),
+            "previous_rank_1": o.get("previous_rank_1", ""),
+        })
+    return out
+
+
+def _load_overtakes(state: dict) -> list:
+    """Price overtake events — prefer the in-memory tracker, fall back to the
+    signals-CSV reconstruction after a restart clears the history."""
+    live = _overtakes_from_state(state)
+    return live if live else _load_overtakes_from_disk(state)
+
+
 def _load_overtakes_from_disk(state: dict) -> list:
     """Fallback: reconstruct unique overtake events from today's signals CSV.
 
@@ -332,7 +366,7 @@ def _build_app():
     @app.get("/today/overtakes")
     def today_overtakes():
         """Read overtake events from today's signals CSV (disk only)."""
-        overtakes = _load_overtakes_from_disk(_state_ref)
+        overtakes = _load_overtakes(_state_ref)
         return {"overtakes": overtakes}
 
     # ── Market Data ─────────────────────────────────────────────────────────
@@ -956,7 +990,7 @@ def _build_app():
     @app.get("/analytics/overtakes")
     def get_overtakes():
         """Return today's overtake events from disk (signals CSV)."""
-        overtakes = _load_overtakes_from_disk(_state_ref)
+        overtakes = _load_overtakes(_state_ref)
         return {"overtakes": overtakes}
 
     @app.get("/analytics/insights")
