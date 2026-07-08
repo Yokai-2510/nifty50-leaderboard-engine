@@ -108,15 +108,14 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict,
     if not passed:
         return EntryDecision(False, "", 0, {}, reason)
 
-    # 4. Direction prediction -> CE or PE (per-strategy when strategy_id given)
+    # 4. Direction -> CE or PE. Direction NEVER discards; it always resolves to
+    #    a side (NEUTRAL falls back to the category default inside resolve).
     option_type, direction, bias_details, dir_cfg = _resolve_direction_for(
         state, symbol, category, strategy_id)
-    if not option_type:
-        return EntryDecision(False, "", 0, {}, "DIRECTION_NEUTRAL_REJECTED",
-                             direction, bias_details)
 
-    # 5. Direction conflict check
-    passed, reason = check_direction_conflict(direction, category, dir_cfg)
+    # 5. Per-strategy Entry Filters (these — not direction — decide whether to
+    #    actually enter: flow-agreement, velocity-agreement, etc.).
+    passed, reason = check_strategy_entry_filters(state, symbol, option_type, strategy_id)
     if not passed:
         return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
@@ -150,11 +149,9 @@ def evaluate_bootstrap_entry(state: dict, symbol: str, category: str,
 
     option_type, direction, bias_details, dir_cfg = _resolve_direction_for(
         state, symbol, category, strategy_id)
-    if not option_type:
-        return EntryDecision(False, "", 0, {}, "DIRECTION_NEUTRAL_REJECTED",
-                             direction, bias_details)
 
-    passed, reason = check_direction_conflict(direction, category, dir_cfg)
+    # Per-strategy Entry Filters decide whether to enter (direction never discards).
+    passed, reason = check_strategy_entry_filters(state, symbol, option_type, strategy_id)
     if not passed:
         return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
@@ -168,6 +165,47 @@ def evaluate_bootstrap_entry(state: dict, symbol: str, category: str,
         return EntryDecision(False, option_type, strike, {}, reason, direction, bias_details)
 
     return EntryDecision(True, option_type, strike, option, "", direction, bias_details)
+
+
+# ---------------------------------------------------------------------------
+# Per-strategy Entry Filters — the ONLY place direction-adjacent gating lives.
+# Direction decides the side; these decide whether to actually enter.
+# ---------------------------------------------------------------------------
+
+def check_strategy_entry_filters(state: dict, symbol: str, option_type: str,
+                                 strategy_id: Optional[str]) -> tuple:
+    # Applies the strategy's own flow-based entry filters. Each is independently
+    # toggled and rejects with a reason when the flow disagrees with the side
+    # that direction picked. Returns (passed, reject_reason).
+    if not strategy_id:
+        return True, ""
+    from strategy.strategy_registry import strategy_cfg
+    ef = strategy_cfg(state, strategy_id).get("entry_filters", {})
+    if not ef:
+        return True, ""
+
+    with state["locks"]["market_data"]:
+        row = dict(state["market_data"].get("option_flow", {}).get("rows", {}).get(symbol, {}))
+
+    want_bull = option_type == "CE"
+
+    fa = ef.get("flow_agreement", {})
+    if fa.get("enabled", False):
+        nd = float(row.get("nd", 0) or 0)
+        min_abs = float(fa.get("min_abs_nd", 0) or 0)
+        agrees = (nd > 0) if want_bull else (nd < 0)
+        if not agrees or abs(nd) < min_abs:
+            return False, f"FLOW_DISAGREES_ND:{nd:.0f}"
+
+    va = ef.get("velocity_agreement", {})
+    if va.get("enabled", False):
+        dv = float(row.get("dv", 0) or 0)
+        min_abs = float(va.get("min_abs_dv", 0) or 0)
+        agrees = (dv > 0) if want_bull else (dv < 0)
+        if not agrees or abs(dv) < min_abs:
+            return False, f"VELOCITY_DISAGREES_DV:{dv:.1f}"
+
+    return True, ""
 
 
 # ---------------------------------------------------------------------------

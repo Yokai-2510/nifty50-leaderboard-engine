@@ -315,6 +315,10 @@ export class ApiClient {
     return this.request<{ strategies: StrategyStatus[] }>("GET", "/strategies/status");
   }
 
+  getInsights() {
+    return this.request<InsightsResponse>("GET", "/analytics/insights", { timeoutMs: 15000 });
+  }
+
   getStaticIp() {
     return this.request<{ ok: boolean; registered?: Record<string, unknown>; public_ip?: string; message?: string }>(
       "GET", "/control/static_ip", { timeoutMs: 15000 });
@@ -343,5 +347,11 @@ export interface StrategyStatus {
   failed: number;
   pnl_realized: number;
   pnl_unrealized: number;
+}
+
+export interface InsightsResponse {
+  overall: Record<string, unknown>;
+  by_strategy: Record<string, unknown>[];
+  by_date: Record<string, unknown>[];
 }
 

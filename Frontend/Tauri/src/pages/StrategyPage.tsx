@@ -22,72 +22,38 @@ const STRATEGY_TABS: Record<string, string> = {
 /** Category sub-tabs inside every strategy tab. */
 const CATEGORIES = ["Entry", "Direction", "Instrument", "Exits", "Sizing"] as const;
 
+// Direction ONLY decides CE vs PE and never discards — NEUTRAL falls back to
+// the category default. Gating lives in Entry Filters (a separate section).
 const DIRECTION_MODES: Record<string, string[]> = {
-  bootstrap: ["basic", "post_settlement_bias", "strike_imbalance", "opening_flow", "gap_direction"],
-  leaderboard_overtake: ["basic", "post_settlement_bias", "flow_confirm", "nd_direction", "velocity_confirm"],
-  volume_overtake: ["fr_side", "nd_direction", "momentum_confirmed", "composite"],
+  bootstrap: ["gap_direction", "post_settlement_bias", "strike_imbalance", "opening_flow"],
+  leaderboard_overtake: ["gap_direction", "post_settlement_bias", "nd_direction"],
+  volume_overtake: ["fr_side", "nd_direction"],
 };
 
 /** Display names for direction methods (raw config values unchanged). */
 const MODE_LABELS: Record<string, string> = {
-  basic: "Basic (Category)",
   post_settlement_bias: "Post Settlement Bias",
   strike_imbalance: "Strike Depth Imbalance",
   opening_flow: "Opening Flow (Net Delta)",
   gap_direction: "Gap Direction",
-  flow_confirm: "Flow Confirm (Net Delta)",
   nd_direction: "Net Delta",
-  velocity_confirm: "Velocity Confirm (DV)",
   fr_side: "Volume Flow Ratio",
-  momentum_confirmed: "Momentum Confirmed (FR + DV + DA)",
-  composite: "Composite Vote",
 };
 
+// Concise, clear descriptions — one or two sentences on how the side is chosen.
 const MODE_DESC: Record<string, string> = {
-  basic:
-    "Pure category mapping: the top GAINER buys a Call, the top LOSER buys a Put. " +
-    "No market-data analysis is involved — it always yields a side and can never be NEUTRAL. " +
-    "The reference behavior every other method falls back to.",
-  post_settlement_bias:
-    "Compares how CE vs PE premiums have moved since the 09:09 pre-market settlement snapshot: " +
-    "premiums are summed across the configured strike bucket (ATM / OTM / ITM × strike count) and the " +
-    "percentage change of the call sum is measured against the put sum. Calls inflating faster by more " +
-    "than the threshold → BULLISH (CE); puts faster → BEARISH (PE); inside the threshold → NEUTRAL.",
-  strike_imbalance:
-    "Order-book demand across the whole chain: best-bid vs best-ask quantities are aggregated over every " +
-    "subscribed strike, giving a bid/ask pressure score per side. Call-book pressure minus put-book pressure " +
-    "beyond the threshold picks the side. Works best with 'Wait for ALL Strikes' enabled so no stale " +
-    "pre-open books enter the sum.",
-  opening_flow:
-    "Reads the aggressor-classified executed option flow accumulated since open. Net Delta = " +
-    "(CE buys − CE sells) − (PE buys − PE sells) in contracts: positive means call buyers are dominating → CE; " +
-    "negative means put buyers dominate → PE. Below Min |ND| the read is NEUTRAL.",
   gap_direction:
-    "Trades the opening gap: the stock's LTP vs its previous close. A gap up beyond the threshold % → CE, " +
-    "a gap down beyond it → PE, anything inside the band → NEUTRAL. Simple continuation logic for the 09:15 entry.",
-  flow_confirm:
-    "Keeps the category direction (GAINER → CE, LOSER → PE) but only enters when the option flow agrees: " +
-    "a gainer needs positive Net Delta (call buying), a loser needs negative. Disagreement → NEUTRAL — " +
-    "a confirmation filter, not a new direction source.",
+    "Gap vs previous close. Gap up beyond the threshold → CE, gap down → PE; inside the band falls back to GAINER→CE / LOSER→PE.",
+  post_settlement_bias:
+    "Compares CE vs PE premium change since the 09:09 snapshot (summed over the chosen strike bucket). Calls rising faster → CE, puts faster → PE.",
+  strike_imbalance:
+    "Best-bid vs best-ask depth summed across all strikes. Stronger call-book demand → CE, stronger put-book → PE.",
+  opening_flow:
+    "Net Delta = CE net-buys − PE net-buys (contracts). Positive → CE, negative → PE.",
   nd_direction:
-    "Ignores gainer/loser entirely and trades the Net Delta sign directly: when institutions are net " +
-    "buying calls (ND > 0) it buys the CE even on the loser; when puts lead (ND < 0) it buys the PE. " +
-    "Min |ND| filters out noise-level flow.",
-  velocity_confirm:
-    "Category direction gated on Delta Velocity — the per-second rate of change of Net Delta. " +
-    "Requires FRESH flow in the same direction right now (not just an accumulated total from earlier), " +
-    "so it avoids entering after the flow has already stalled.",
+    "Trades the Net Delta sign directly, ignoring gainer/loser. ND > 0 → CE, ND < 0 → PE.",
   fr_side:
-    "Volume Flow Ratio = bullish flow (CE buys + PE sells) ÷ bearish flow (CE sells + PE buys), from " +
-    "aggressor-classified volume. FR above 1 + gap → CE; below 1 − gap → PE; inside the band → NEUTRAL. " +
-    "This is the same ratio that drives the Volume Overtake leaderboard.",
-  momentum_confirmed:
-    "Volume Flow Ratio side, additionally requiring Delta Velocity AND Delta Acceleration to point the " +
-    "same way — the flow must not only lead but be strengthening. The strictest flow filter; fewer, " +
-    "higher-conviction entries.",
-  composite:
-    "Majority vote of three independent flow signals: Flow Ratio side, Net Delta sign, and Delta Velocity " +
-    "sign. A side needs at least Min Votes and must beat the opposite side's count; ties → NEUTRAL.",
+    "Volume Flow Ratio = bullish flow ÷ bearish flow. FR above 1 → CE, below 1 → PE. Same ratio as the Volume Overtake leaderboard.",
 };
 
 /** Parameter fields per method — rendered for EVERY method of a strategy so
@@ -95,32 +61,23 @@ const MODE_DESC: Record<string, string> = {
 const MODE_PARAMS: Record<string, { key: string; label: string; desc: string; type: "number" | "select"; options?: string[]; suffix?: string }[]> = {
   post_settlement_bias: [
     { key: "bucket", label: "Bucket", desc: "Which strikes to sum premiums over", type: "select", options: ["ATM", "OTM", "ITM"] },
-    { key: "strike_count", label: "Strike Count", desc: "Strikes included per side (ignored for ATM)", type: "number" },
-    { key: "threshold_pct", label: "Threshold %", desc: "Min CE-vs-PE premium change differential", type: "number", suffix: "%" },
+    { key: "strike_count", label: "Strike Count", desc: "Strikes per side (ignored for ATM)", type: "number" },
+    { key: "threshold_pct", label: "Threshold %", desc: "Min CE-vs-PE premium change gap", type: "number", suffix: "%" },
   ],
   strike_imbalance: [
-    { key: "threshold", label: "Threshold", desc: "Net depth pressure needed, 0–1 scale (e.g. 0.15)", type: "number" },
+    { key: "threshold", label: "Threshold", desc: "Depth pressure needed, 0–1 (e.g. 0.15)", type: "number" },
   ],
   opening_flow: [
-    { key: "min_abs_nd", label: "Min |Net Delta|", desc: "Minimum absolute ND (contracts) before a side is picked", type: "number" },
+    { key: "min_abs_nd", label: "Min |Net Delta|", desc: "Min absolute ND (contracts) to pick a side", type: "number" },
   ],
   gap_direction: [
-    { key: "threshold_pct", label: "Threshold %", desc: "Minimum open gap vs previous close", type: "number", suffix: "%" },
+    { key: "threshold_pct", label: "Threshold %", desc: "Min gap vs previous close", type: "number", suffix: "%" },
   ],
-  flow_confirm: [
-    { key: "min_abs_nd", label: "Min |Net Delta|", desc: "ND must agree with the category by at least this much", type: "number" },
-  ],
-  velocity_confirm: [
-    { key: "min_abs_dv", label: "Min |Delta Velocity|", desc: "Minimum DV (contracts/sec) agreeing with the category", type: "number" },
+  nd_direction: [
+    { key: "min_abs_nd", label: "Min |Net Delta|", desc: "Min absolute ND (contracts) to pick a side", type: "number" },
   ],
   fr_side: [
-    { key: "min_fr_gap", label: "Min FR Gap", desc: "Flow Ratio must lead 1.0 by this much (0 = any lead)", type: "number" },
-  ],
-  momentum_confirmed: [
-    { key: "min_fr_gap", label: "Min FR Gap", desc: "Flow Ratio must lead 1.0 by this much before DV/DA are checked", type: "number" },
-  ],
-  composite: [
-    { key: "min_votes", label: "Min Votes", desc: "Votes (of FR / ND / DV) needed for a side, 1–3", type: "number" },
+    { key: "min_fr_gap", label: "Min FR Gap", desc: "How far FR must lead 1.0 (0 = any lead)", type: "number" },
   ],
 };
 
@@ -201,28 +158,22 @@ export function StrategyPage() {
 
   /* ── Reusable per-strategy sections ─────────────────────────── */
 
-  function modeParamKeyPath(base: string, mode: string, paramKey: string): string {
-    // nd_direction shares the opening_flow parameter shape but stores its own block
-    return `${base}.${mode}.${paramKey}`;
-  }
-
   function directionSection(sid: string) {
     const base = `strategies.${sid}.direction`;
-    const mode = String(getNestedValue(config!, `${base}.mode`) ?? "basic");
+    const mode = String(getNestedValue(config!, `${base}.mode`) ?? DIRECTION_MODES[sid][0]);
     const modeLabel = (m: string) => MODE_LABELS[m] ?? prettyOption(m);
     return (
       <>
         <FormSection title="DIRECTION LOGIC">
           <SelectField
             label="Active Method"
-            desc={MODE_DESC[mode] ?? ""}
+            desc="Direction only decides CE vs PE — it never rejects a signal. Whether to enter is decided by Entry Filters."
             keyPath={`${base}.mode`}
             config={config!}
             onPatch={onPatch}
             options={DIRECTION_MODES[sid]}
             optionLabels={MODE_LABELS}
           />
-          <SwitchField label="Reject on Neutral" desc="When a method reads NEUTRAL, reject the entry instead of falling back to the category default (GAINER→CE / LOSER→PE)" keyPath={`${base}.reject_on_neutral`} config={config!} onPatch={onPatch} />
         </FormSection>
 
         <FormSection title="AVAILABLE METHODS">
@@ -236,36 +187,48 @@ export function StrategyPage() {
                   paddingLeft: 10, opacity: m === mode ? 1 : 0.8,
                 }}
               >
-                <span style={{ fontWeight: 600, fontSize: 12, minWidth: 220, flexShrink: 0 }}>
+                <span style={{ fontWeight: 600, fontSize: 12, minWidth: 180, flexShrink: 0 }}>
                   {modeLabel(m)}{m === mode ? "  ✓" : ""}
                 </span>
-                <span className="text-muted" style={{ fontSize: 12, lineHeight: 1.55 }}>{MODE_DESC[m]}</span>
+                <span className="text-muted" style={{ fontSize: 12, lineHeight: 1.55, maxWidth: 560 }}>{MODE_DESC[m]}</span>
               </div>
             ))}
           </div>
         </FormSection>
 
         {/* Parameter card for EVERY method — each direction's config is always
-            visible and editable; the active method is marked. nd_direction is
-            parameterised the same as opening_flow. */}
+            visible and editable; the active method is marked. */}
         {DIRECTION_MODES[sid].map((m) => {
-          const params = m === "nd_direction"
-            ? [{ key: "min_abs_nd", label: "Min |Net Delta|", desc: "Minimum absolute ND (contracts) before a side is picked", type: "number" as const }]
-            : MODE_PARAMS[m];
+          const params = MODE_PARAMS[m];
           if (!params || params.length === 0) return null;
           return (
             <FormSection key={m} title={`${modeLabel(m).toUpperCase()} — PARAMETERS${m === mode ? "  (ACTIVE)" : ""}`}>
               {params.map((p) =>
                 p.type === "select" ? (
-                  <SelectField key={p.key} label={p.label} desc={p.desc} keyPath={modeParamKeyPath(base, m, p.key)} config={config!} onPatch={onPatch} options={p.options ?? []} />
+                  <SelectField key={p.key} label={p.label} desc={p.desc} keyPath={`${base}.${m}.${p.key}`} config={config!} onPatch={onPatch} options={p.options ?? []} />
                 ) : (
-                  <InputField key={p.key} label={p.label} desc={p.desc} keyPath={modeParamKeyPath(base, m, p.key)} config={config!} onPatch={onPatch} type="number" width="sm" suffix={p.suffix} />
+                  <InputField key={p.key} label={p.label} desc={p.desc} keyPath={`${base}.${m}.${p.key}`} config={config!} onPatch={onPatch} type="number" width="sm" suffix={p.suffix} />
                 ),
               )}
             </FormSection>
           );
         })}
       </>
+    );
+  }
+
+  function entryFiltersSection(sid: string) {
+    const base = `strategies.${sid}.entry_filters`;
+    return (
+      <FormSection title="FLOW ENTRY FILTERS">
+        <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
+          Filters decide whether to enter (direction already picked the side). Each rejects the signal when live flow disagrees with the chosen side.
+        </div>
+        <SwitchField label="Require Net Delta Agreement" desc="Enter only if Net Delta agrees with the side (CE needs ND>0, PE needs ND<0)" keyPath={`${base}.flow_agreement.enabled`} config={config!} onPatch={onPatch} />
+        <InputField label="Min |Net Delta|" desc="Minimum absolute ND (contracts) required" keyPath={`${base}.flow_agreement.min_abs_nd`} config={config!} onPatch={onPatch} type="number" width="sm" />
+        <SwitchField label="Require Delta Velocity Agreement" desc="Enter only if Delta Velocity (fresh flow) agrees with the side" keyPath={`${base}.velocity_agreement.enabled`} config={config!} onPatch={onPatch} />
+        <InputField label="Min |Delta Velocity|" desc="Minimum absolute DV (contracts/sec) required" keyPath={`${base}.velocity_agreement.min_abs_dv`} config={config!} onPatch={onPatch} type="number" width="sm" />
+      </FormSection>
     );
   }
 
@@ -331,34 +294,47 @@ export function StrategyPage() {
   function entrySection(sid: string) {
     if (sid === "bootstrap") {
       return (
-        <FormSection title="ENTRY GATES">
-          <SwitchField label="Wait for First Tick" desc="Hold entry until the stock has a live post-open tick" keyPath={`strategies.${sid}.entry.wait_for_first_tick`} config={config!} onPatch={onPatch} />
-          <SwitchField label="Wait for ALL Strikes" desc="Hold entry until every subscribed strike has a live post-9:15 tick (for strike-aggregating direction logics)" keyPath={`strategies.${sid}.entry.wait_for_all_strikes`} config={config!} onPatch={onPatch} />
-          <InputField label="Entry Window" desc="Seconds after market open in which bootstrap may fire" keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
-        </FormSection>
+        <>
+          <FormSection title="FIRING WINDOW">
+            <InputField label="Fire After" desc="Wait this many seconds past 09:15 before firing (avoids brokers treating 09:15:00.000 as an AMO)" keyPath={`strategies.${sid}.entry.fire_after_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
+            <InputField label="Deadline" desc="Stop trying this many seconds after 09:15 (guards mid-day restart re-fires)" keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
+          </FormSection>
+          <FormSection title="TICK GATES">
+            <SwitchField label="Wait for First Tick" desc="Hold entry until the stock has a live post-open tick" keyPath={`strategies.${sid}.entry.wait_for_first_tick`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Wait for ALL Strikes" desc="Wait until every subscribed strike has a post-9:15 tick (for strike-aggregating direction). Does NOT reject — proceeds after the timeout below." keyPath={`strategies.${sid}.entry.wait_for_all_strikes`} config={config!} onPatch={onPatch} />
+            <InputField label="All-Strikes Timeout" desc="Max seconds to wait for strike ticks; after this, fire anyway with whatever arrived" keyPath={`strategies.${sid}.entry.all_strikes_timeout_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
+          </FormSection>
+          {entryFiltersSection(sid)}
+        </>
       );
     }
     if (sid === "volume_overtake") {
       return (
-        <FormSection title="ENTRY GATES">
-          <InputField label="Category Cooldown" desc="Min gap between entries on the same FR side" keyPath={`strategies.${sid}.entry.cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
-          <InputField label="Symbol Cooldown" desc="Min gap before re-entering the same symbol" keyPath={`strategies.${sid}.entry.symbol_cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
-          <InputField label="Min FR Gap" desc="New leader's Flow Ratio must be at least this far from 1.0" keyPath={`strategies.${sid}.entry.min_fr_gap`} config={config!} onPatch={onPatch} type="number" width="sm" />
-          <InputField label="Min Total Volume" desc="Flow-Ratio leaderboard eligibility (contracts)" keyPath="option_flow.min_total_volume" config={config!} onPatch={onPatch} type="number" width="sm" />
-        </FormSection>
+        <>
+          <FormSection title="ENTRY GATES">
+            <InputField label="Category Cooldown" desc="Min gap between entries on the same FR side" keyPath={`strategies.${sid}.entry.cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
+            <InputField label="Symbol Cooldown" desc="Min gap before re-entering the same symbol" keyPath={`strategies.${sid}.entry.symbol_cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
+            <InputField label="Min FR Gap" desc="New leader's Flow Ratio must be at least this far from 1.0" keyPath={`strategies.${sid}.entry.min_fr_gap`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Min Total Volume" desc="Flow-Ratio leaderboard eligibility (contracts)" keyPath="option_flow.min_total_volume" config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+          {entryFiltersSection(sid)}
+        </>
       );
     }
     return (
-      <FormSection title="ENTRY GATES">
-        <SwitchField label="Discard Churn Overtakes" desc="Block ping-pong rank-1 re-entries" keyPath="entry_filters.discard_overtakes.enabled" config={config!} onPatch={onPatch} />
-        <SwitchField label="Reject Pair Flip" desc="Block A→B immediately after B→A" keyPath="entry_filters.discard_overtakes.reject_pair_flip" config={config!} onPatch={onPatch} />
-        <InputField label="Pair Cooldown" desc="Min gap between the same pair triggering" keyPath="entry_filters.discard_overtakes.pair_cooldown_seconds" config={config!} onPatch={onPatch} type="number" suffix="sec" />
-        <InputField label="Symbol Cooldown" desc="Min gap for the same symbol regardless of pair" keyPath="entry_filters.discard_overtakes.symbol_cooldown_seconds" config={config!} onPatch={onPatch} type="number" suffix="sec" />
-        <SwitchField label="Change % Threshold" desc="Reject if the stock hasn't moved enough from prev close" keyPath="entry_filters.change_pct_threshold.enabled" config={config!} onPatch={onPatch} />
-        <SwitchField label="Premium Range Filter" desc="Reject options with LTP outside the workable range" keyPath="entry_filters.premium.enabled" config={config!} onPatch={onPatch} />
-        <InputField label="Min LTP" keyPath="entry_filters.premium.min_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
-        <InputField label="Max LTP" keyPath="entry_filters.premium.max_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
-      </FormSection>
+      <>
+        <FormSection title="OVERTAKE GATES">
+          <SwitchField label="Discard Churn Overtakes" desc="Block ping-pong rank-1 re-entries" keyPath="entry_filters.discard_overtakes.enabled" config={config!} onPatch={onPatch} />
+          <SwitchField label="Reject Pair Flip" desc="Block A→B immediately after B→A" keyPath="entry_filters.discard_overtakes.reject_pair_flip" config={config!} onPatch={onPatch} />
+          <InputField label="Pair Cooldown" desc="Min gap between the same pair triggering" keyPath="entry_filters.discard_overtakes.pair_cooldown_seconds" config={config!} onPatch={onPatch} type="number" suffix="sec" />
+          <InputField label="Symbol Cooldown" desc="Min gap for the same symbol regardless of pair" keyPath="entry_filters.discard_overtakes.symbol_cooldown_seconds" config={config!} onPatch={onPatch} type="number" suffix="sec" />
+          <SwitchField label="Change % Threshold" desc="Reject if the stock hasn't moved enough from prev close" keyPath="entry_filters.change_pct_threshold.enabled" config={config!} onPatch={onPatch} />
+          <SwitchField label="Premium Range Filter" desc="Reject options with LTP outside the workable range" keyPath="entry_filters.premium.enabled" config={config!} onPatch={onPatch} />
+          <InputField label="Min LTP" keyPath="entry_filters.premium.min_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
+          <InputField label="Max LTP" keyPath="entry_filters.premium.max_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
+        </FormSection>
+        {entryFiltersSection(sid)}
+      </>
     );
   }
 
@@ -379,6 +355,14 @@ export function StrategyPage() {
             keyPath={`strategies.${sid}.enabled`}
             config={config!}
             onPatch={onPatch}
+          />
+          <SelectField
+            label="Trading Mode"
+            desc="Per-strategy: Paper simulates fills locally; Live places real broker orders. Independent of the other strategies."
+            keyPath={`strategies.${sid}.trading_mode.mode`}
+            config={config!}
+            onPatch={onPatch}
+            options={["paper", "live"]}
           />
         </FormSection>
 

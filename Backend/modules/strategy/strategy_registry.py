@@ -54,18 +54,30 @@ STRATEGY_META = {
     },
 }
 
-# Direction modes selectable per strategy. Every mode is available to every
-# strategy; these lists are what the UI offers as sensible choices.
+# Direction modes selectable per strategy. Direction ONLY decides CE vs PE and
+# NEVER discards a signal (NEUTRAL falls back to the category default). Anything
+# that gates whether to enter lives in Entry Filters, not here — so the old
+# "confirm"/"composite" modes are gone (their agreement checks are now filters).
 DIRECTION_MODES = {
     "bootstrap": [
-        "basic", "post_settlement_bias", "strike_imbalance", "opening_flow", "gap_direction",
+        "gap_direction", "post_settlement_bias", "strike_imbalance", "opening_flow",
     ],
     "leaderboard_overtake": [
-        "basic", "post_settlement_bias", "flow_confirm", "nd_direction", "velocity_confirm",
+        "gap_direction", "post_settlement_bias", "nd_direction",
     ],
     "volume_overtake": [
-        "fr_side", "nd_direction", "momentum_confirmed", "composite",
+        "fr_side", "nd_direction",
     ],
+}
+
+# Direction modes that were removed (were really filters or duplicates). Any
+# saved config referencing one is remapped to the strategy's default so the UI
+# never shows an invalid selection.
+_REMOVED_MODES = {"basic", "flow_confirm", "velocity_confirm", "momentum_confirmed", "composite"}
+_DEFAULT_MODE = {
+    "bootstrap": "gap_direction",
+    "leaderboard_overtake": "gap_direction",
+    "volume_overtake": "fr_side",
 }
 
 
@@ -73,25 +85,29 @@ DIRECTION_MODES = {
 # Seeding / migration
 # ---------------------------------------------------------------------------
 
-def _seed_direction(scfg: Dict[str, Any]) -> Dict[str, Any]:
-    # Seed from the global direction_prediction section → identical behavior.
+def _seed_direction(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
+    # Direction picks CE vs PE only. Default is gap_direction (a superset of the
+    # old category mapping) for stock strategies, fr_side for volume.
     g = scfg.get("direction_prediction", {})
     block = {
-        "mode":          g.get("mode", "basic"),
-        "allow_neutral": g.get("allow_neutral", False),
+        "mode":                 _DEFAULT_MODE.get(sid, "gap_direction"),
         "post_settlement_bias": copy.deepcopy(g.get("post_settlement_bias", {})),
-        # New-mode parameters (used only when the matching mode is selected)
-        "strike_imbalance": {"threshold": 0.15},
-        "opening_flow":     {"min_abs_nd": 0},
-        "gap_direction":    {"threshold_pct": 0.0},
-        "flow_confirm":     {"min_abs_nd": 0},
-        "velocity_confirm": {"min_abs_dv": 0.0},
-        "fr_side":          {"min_fr_gap": 0.0},
-        "momentum_confirmed": {"min_fr_gap": 0.0},
-        "composite":        {"min_votes": 2},
+        "strike_imbalance":     {"threshold": 0.15},
+        "opening_flow":         {"min_abs_nd": 0},
+        "gap_direction":        {"threshold_pct": 0.0},
+        "nd_direction":         {"min_abs_nd": 0},
+        "fr_side":              {"min_fr_gap": 0.0},
     }
     block["post_settlement_bias"].pop("_doc", None)
     return block
+
+
+def _seed_entry_filters() -> Dict[str, Any]:
+    # Flow-based gating that decides whether to ENTER (direction never discards).
+    return {
+        "flow_agreement":     {"enabled": False, "min_abs_nd": 0},
+        "velocity_agreement": {"enabled": False, "min_abs_dv": 0},
+    }
 
 
 def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -102,7 +118,9 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
     block: Dict[str, Any] = {
         "name":        STRATEGY_META[sid]["name"],
         "description": STRATEGY_META[sid]["description"],
-        "direction":   _seed_direction(scfg),
+        "trading_mode": {"mode": scfg.get("trading_mode", {}).get("mode", "paper")},
+        "direction":   _seed_direction(sid, scfg),
+        "entry_filters": _seed_entry_filters(),
         "instrument_selection": copy.deepcopy(scfg.get("instrument_selection", {})),
         "exit_conditions":      copy.deepcopy(scfg.get("exit_conditions", {})),
         "positions": {
@@ -121,9 +139,11 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
     if sid == "bootstrap":
         block["enabled"] = bool(bootstrap_g.get("enabled", True))
         block["entry"] = {
-            "wait_for_first_tick":  bool(bootstrap_g.get("wait_for_first_tick", True)),
-            "wait_for_all_strikes": False,
-            "entry_window_seconds": 60,
+            "wait_for_first_tick":       bool(bootstrap_g.get("wait_for_first_tick", True)),
+            "wait_for_all_strikes":      False,
+            "all_strikes_timeout_seconds": 30,
+            "fire_after_seconds":        3,
+            "entry_window_seconds":      180,
         }
     elif sid == "leaderboard_overtake":
         block["enabled"] = bool(scfg.get("leaderboard", {}).get("enabled", True))
@@ -134,7 +154,6 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
         }
     else:  # volume_overtake — NEW strategy, ships disabled
         block["enabled"] = False
-        block["direction"]["mode"] = "fr_side"
         block["entry"] = {
             "min_total_volume":        5000,
             "cooldown_seconds":        120,
@@ -143,6 +162,36 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     return block
+
+
+def _normalize_modes(state: Dict[str, Any]) -> bool:
+    # (a) Remap any saved direction.mode that references a removed mode to the
+    #     strategy default, so the UI never shows an invalid selection.
+    # (b) Repair an incoherent bootstrap fire window: a window shorter than the
+    #     all-strikes wait (or the AMO latency floor) can never fire — this is
+    #     the footgun that killed bootstrap on 2026-07-07 (window was 1s). Bump
+    #     it to a sane value instead of silently never firing.
+    changed = False
+    strategies = state["config"].get("strategy", {}).get("strategies", {})
+    for sid, block in strategies.items():
+        if not isinstance(block, dict):
+            continue
+        d = block.get("direction")
+        if isinstance(d, dict) and d.get("mode") in _REMOVED_MODES:
+            d["mode"] = _DEFAULT_MODE.get(sid, "gap_direction")
+            changed = True
+
+    boot = strategies.get("bootstrap", {})
+    entry = boot.get("entry") if isinstance(boot, dict) else None
+    if isinstance(entry, dict):
+        fire_after = float(entry.get("fire_after_seconds", 3) or 0)
+        all_wait   = float(entry.get("all_strikes_timeout_seconds", 30) or 0)
+        window     = float(entry.get("entry_window_seconds", 180) or 0)
+        floor = max(fire_after + all_wait + 30.0, 60.0)
+        if window < floor:
+            entry["entry_window_seconds"] = 180
+            changed = True
+    return changed
 
 
 def ensure_strategy_configs(state: Dict[str, Any]) -> bool:
@@ -166,6 +215,9 @@ def ensure_strategy_configs(state: Dict[str, Any]) -> bool:
                 changed = True
 
     scfg["strategies"] = strategies
+    # Remap any removed direction modes to the current defaults.
+    if _normalize_modes(state):
+        changed = True
     return changed
 
 
@@ -223,6 +275,21 @@ def exit_conditions_for(state: Dict[str, Any], sid: str) -> Dict[str, Any]:
     if isinstance(block, dict) and block:
         return block
     return state["config"].get("strategy", {}).get("exit_conditions", {})
+
+
+def trading_mode_for(state: Dict[str, Any], sid: str) -> Dict[str, Any]:
+    # Per-strategy paper/live mode. The mode comes from the strategy block (or
+    # the global section as fallback); the derived booleans follow from it, with
+    # require_broker_confirmation inherited from the global section for live.
+    g = state["config"].get("strategy", {}).get("trading_mode", {})
+    block = strategy_cfg(state, sid).get("trading_mode") or {}
+    mode = str(block.get("mode") or g.get("mode", "paper")).lower()
+    live = mode == "live"
+    return {
+        "mode": mode,
+        "place_actual_orders": live,
+        "require_broker_confirmation": bool(g.get("require_broker_confirmation", True)) if live else False,
+    }
 
 
 def positions_cfg_for(state: Dict[str, Any], sid: str) -> Dict[str, Any]:

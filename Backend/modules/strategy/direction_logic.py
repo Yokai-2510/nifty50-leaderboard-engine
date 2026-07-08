@@ -90,17 +90,18 @@ def resolve_direction(
 
     details["direction_raw"] = direction
 
+    # Direction ALWAYS resolves to a side — it never discards a signal. When a
+    # method reads NEUTRAL we fall back to the category default (GAINER→CE /
+    # LOSER→PE). Whether to actually enter is decided separately by the
+    # strategy's Entry Filters, not here.
     if direction == "BULLISH":
         option_type = "CE"
     elif direction == "BEARISH":
         option_type = "PE"
-    else:  # NEUTRAL
-        if dir_cfg.get("reject_on_neutral", False):
-            details["option_type"] = ""
-            return "", "NEUTRAL", details
+    else:  # NEUTRAL → category fallback
         option_type = "CE" if category == "GAINER" else "PE"
-        if not quiet and mode != "basic":
-            _log.info(f"direction NEUTRAL ({mode}) — falling back to basic: {category} -> {option_type}")
+        if not quiet and mode not in ("basic", "gap_direction"):
+            _log.debug(f"direction NEUTRAL ({mode}) — category fallback: {category} -> {option_type}")
 
     details["option_type"] = option_type
     return option_type, direction, details

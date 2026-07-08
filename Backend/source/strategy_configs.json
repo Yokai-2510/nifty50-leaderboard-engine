@@ -170,6 +170,9 @@
         },
         "composite": {
           "min_votes": 2
+        },
+        "nd_direction": {
+          "min_abs_nd": 0
         }
       },
       "instrument_selection": {
@@ -225,7 +228,22 @@
       "entry": {
         "wait_for_first_tick": true,
         "wait_for_all_strikes": false,
-        "entry_window_seconds": 60
+        "entry_window_seconds": 180,
+        "all_strikes_timeout_seconds": 30,
+        "fire_after_seconds": 3
+      },
+      "entry_filters": {
+        "flow_agreement": {
+          "enabled": false,
+          "min_abs_nd": 0
+        },
+        "velocity_agreement": {
+          "enabled": false,
+          "min_abs_dv": 0
+        }
+      },
+      "trading_mode": {
+        "mode": "live"
       }
     },
     "leaderboard_overtake": {
@@ -263,6 +281,9 @@
         },
         "composite": {
           "min_votes": 2
+        },
+        "nd_direction": {
+          "min_abs_nd": 0
         }
       },
       "instrument_selection": {
@@ -317,6 +338,19 @@
       "enabled": true,
       "entry": {
         "uses_global_entry_filters": true
+      },
+      "entry_filters": {
+        "flow_agreement": {
+          "enabled": false,
+          "min_abs_nd": 0
+        },
+        "velocity_agreement": {
+          "enabled": false,
+          "min_abs_dv": 0
+        }
+      },
+      "trading_mode": {
+        "mode": "live"
       }
     },
     "volume_overtake": {
@@ -354,6 +388,9 @@
         },
         "composite": {
           "min_votes": 2
+        },
+        "nd_direction": {
+          "min_abs_nd": 0
         }
       },
       "instrument_selection": {
@@ -411,6 +448,19 @@
         "cooldown_seconds": 120,
         "symbol_cooldown_seconds": 300,
         "min_fr_gap": 0.0
+      },
+      "entry_filters": {
+        "flow_agreement": {
+          "enabled": false,
+          "min_abs_nd": 0
+        },
+        "velocity_agreement": {
+          "enabled": false,
+          "min_abs_dv": 0
+        }
+      },
+      "trading_mode": {
+        "mode": "live"
       }
     }
   }

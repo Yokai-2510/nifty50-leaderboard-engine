@@ -57,6 +57,7 @@ export interface RuntimeActions {
   getStrategiesStatus: () => Promise<StrategyStatus[]>;
   getStaticIp: () => Promise<{ ok: boolean; registered?: Record<string, unknown>; public_ip?: string; message?: string } | null>;
   updateStaticIp: (primaryIp: string, secondaryIp?: string) => Promise<ControlResult & { tokens_invalidated?: boolean }>;
+  getInsights: () => Promise<{ overall: Record<string, unknown>; by_strategy: Record<string, unknown>[]; by_date: Record<string, unknown>[] } | null>;
 }
 
 /* ──────────────────────────────────────────────────────────────
@@ -706,6 +707,10 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     }
   }, [client]);
 
+  const getInsights = useCallback(async () => {
+    try { return await client.getInsights(); } catch { return null; }
+  }, [client]);
+
   /* ── Stable actions ref (never changes identity) ────────────── */
   const actionsRef = useRef<RuntimeActions>(null!);
   actionsRef.current = {
@@ -716,7 +721,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getReportPositions, getReportTrades, getReportSignals, getReportOverview, getReportDownloadUrl, setAutoContinue,
     validateCreds, retryPhase1,
     getOptionVolume, getReportPositionsFull,
-    getStrategiesStatus, getStaticIp, updateStaticIp,
+    getStrategiesStatus, getStaticIp, updateStaticIp, getInsights,
   };
 
   const stableActions = useMemo<RuntimeActions>(() => ({
@@ -750,6 +755,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getStrategiesStatus: () => actionsRef.current.getStrategiesStatus(),
     getStaticIp: () => actionsRef.current.getStaticIp(),
     updateStaticIp: (p, s) => actionsRef.current.updateStaticIp(p, s),
+    getInsights: () => actionsRef.current.getInsights(),
   }), []);
 
   return (

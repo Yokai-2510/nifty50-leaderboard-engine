@@ -126,9 +126,16 @@ def _try_bootstrap(state: dict) -> None:
         state["strategy"]["state"]["market_open_bootstrap_done"] = True
         return
 
-    window_seconds = float(entry_cfg.get("entry_window_seconds", 60) or 60)
+    # Two timing knobs defining the firing window after 09:15:00:
+    #   fire_after_seconds  — intentional latency floor. Do NOT fire before this
+    #       many seconds have elapsed; some brokers treat a 09:15:00.000 order as
+    #       an AMO (after-market order), so a small delay avoids that. Default 3s.
+    #   entry_window_seconds — deadline. Stop retrying after this many seconds
+    #       (guards mid-day restart re-fires). Must be > all_strikes_timeout_seconds
+    #       so the tick-wait can complete. Default 180s.
+    fire_after_seconds = float(entry_cfg.get("fire_after_seconds", 3) or 0)
+    window_seconds     = float(entry_cfg.get("entry_window_seconds", 180) or 180)
 
-    # Time guard: only fire within the entry window of market open (default 09:15:00)
     now_ist = datetime.now(_IST)
     market_open_str = state.get("config", {}).get("market", {}).get("market_open", "09:15:00")
     try:
@@ -137,9 +144,15 @@ def _try_bootstrap(state: dict) -> None:
     except Exception:
         market_open_time = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
     seconds_since_open = (now_ist - market_open_time).total_seconds()
+
+    # Intentional-latency floor: wait it out, do NOT mark done (keep retrying).
+    if 0 <= seconds_since_open < fire_after_seconds:
+        return
+
+    # Deadline: past the window, give up for the day.
     if seconds_since_open < 0 or seconds_since_open > window_seconds:
         _log.info(f"BOOTSTRAP skipped: {seconds_since_open:.0f}s from market open "
-                  f"(only allowed within {window_seconds:.0f}s)")
+                  f"(fire window {fire_after_seconds:.0f}s–{window_seconds:.0f}s)")
         state["strategy"]["state"]["market_open_bootstrap_done"] = True
         return
 
@@ -162,6 +175,11 @@ def _try_bootstrap(state: dict) -> None:
     market_open_epoch = market_open_time.timestamp()
     entered = state["strategy"]["state"].setdefault("bootstrap_entered", [])
     wait_all_strikes = bool(entry_cfg.get("wait_for_all_strikes", False))
+    # How long to WAIT for every strike to receive its first post-open tick.
+    # This never rejects — once the timeout elapses bootstrap proceeds with
+    # whatever ticks have arrived. Default 30s.
+    all_strikes_timeout = float(entry_cfg.get("all_strikes_timeout_seconds", 30) or 0)
+    all_strikes_ready = (not wait_all_strikes) or (seconds_since_open >= all_strikes_timeout)
 
     for entry_data, category in [(gainers[0], "GAINER"), (losers[0], "LOSER")]:
         if category in entered:
@@ -175,10 +193,13 @@ def _try_bootstrap(state: dict) -> None:
         if not _tick_is_fresh(stock_ltt, market_open_epoch):
             continue  # no live stock tick yet — retry next cycle (window-guarded)
 
-        # Gate 1b (optional): every subscribed strike must have a live post-open
-        # tick — for strike-aggregating direction logics (configurable).
-        if wait_all_strikes and not _all_strikes_ticked(state, symbol, market_open_epoch):
-            continue  # retry next cycle within the entry window
+        # Gate 1b (optional): WAIT for every subscribed strike to receive a
+        # post-open tick — for strike-aggregating direction logics. This is a
+        # timed wait, NOT a rejection: keep retrying until all strikes have
+        # ticked OR all_strikes_timeout_seconds elapses, then proceed anyway.
+        if wait_all_strikes and not all_strikes_ready \
+                and not _all_strikes_ticked(state, symbol, market_open_epoch):
+            continue  # keep waiting for ticks (bounded by all_strikes_timeout)
 
         decision = evaluate_bootstrap_entry(state, symbol, category)
 
@@ -214,7 +235,7 @@ def _try_bootstrap(state: dict) -> None:
             _log.info(f"BOOTSTRAP {symbol} ({category}) → {decision.option_type} "
                       f"@ {signal['entry_price']} (first live tick confirmed)")
         else:
-            _write_rejected_csv(state, symbol, category, {}, decision.reject_reason, snapshots_path)
+            _write_rejected_csv(state, symbol, category, {}, decision.reject_reason, snapshots_path, strategy_id="bootstrap")
             entered.append(category)
             _log.info(f"BOOTSTRAP {symbol} ({category}) rejected: {decision.reject_reason}")
 
@@ -274,7 +295,7 @@ def _process_overtake_queue(state: dict) -> None:
                 with state["locks"]["strategy"]:
                     item["status"]        = "REJECTED"
                     item["reject_reason"] = f"STALE_TICK:{reason}"
-                _write_rejected_csv(state, symbol, category, overtake, f"STALE_TICK:{reason}", snapshots_path)
+                _write_rejected_csv(state, symbol, category, overtake, f"STALE_TICK:{reason}", snapshots_path, strategy_id="leaderboard_overtake")
                 _log.info(f"SIGNAL {symbol} ({category}) blocked: stale/invalid tick ({reason})")
                 continue
             signal = _build_signal(symbol, category, decision, overtake, detect_epoch,
@@ -291,7 +312,7 @@ def _process_overtake_queue(state: dict) -> None:
                 item["reject_reason"] = decision.reject_reason
             with state["locks"]["signals"]:
                 state["signals"]["stats"]["total_rejected"] += 1
-            _write_rejected_csv(state, symbol, category, overtake, decision.reject_reason, snapshots_path)
+            _write_rejected_csv(state, symbol, category, overtake, decision.reject_reason, snapshots_path, strategy_id="leaderboard_overtake")
             _log.debug(f"SIGNAL {symbol} ({category}) rejected: {decision.reject_reason}")
 
 
@@ -373,7 +394,7 @@ def _process_volume_overtakes(state: dict) -> None:
             ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
             if not ok:
                 _write_rejected_csv(state, symbol, category, evt,
-                                    f"STALE_TICK:{reason}", snapshots_path)
+                                    f"STALE_TICK:{reason}", snapshots_path, strategy_id="volume_overtake")
                 continue
             signal = _build_signal(symbol, category, decision, evt, detect_epoch,
                                    is_bootstrap=False, bias_data=bias_data,
@@ -386,7 +407,7 @@ def _process_volume_overtakes(state: dict) -> None:
             with state["locks"]["signals"]:
                 state["signals"]["stats"]["total_rejected"] += 1
             _write_rejected_csv(state, symbol, category, evt,
-                                decision.reject_reason, snapshots_path)
+                                decision.reject_reason, snapshots_path, strategy_id="volume_overtake")
             _log.debug(f"VOLUME OVERTAKE {symbol} ({vol_category}) rejected: "
                        f"{decision.reject_reason}")
 
@@ -458,6 +479,7 @@ def _write_signal_csv(state: dict, signal: dict, snapshots_path: str) -> None:
 
         row = {
             "signal_id":             signal["signal_id"],
+            "strategy_id":           signal.get("strategy_id", ""),
             "timestamp_epoch":       signal["timestamp"],
             "timestamp_ist":         signal["timestamp_ist"],
             "overtake_detect_epoch": signal["overtake_detect_epoch"],
@@ -497,7 +519,8 @@ def _write_rejected_csv(
     category:       str,
     overtake:       dict,
     reject_reason:  str,
-    snapshots_path: str
+    snapshots_path: str,
+    strategy_id:    str = "",
 ) -> None:
     try:
         filepath    = Path(snapshots_path) / "signals_summary.csv"
@@ -507,6 +530,7 @@ def _write_rejected_csv(
 
         row = {
             "signal_id":             f"REJ_{int(now * 1000)}_{symbol}",
+            "strategy_id":           strategy_id,
             "timestamp_epoch":       now,
             "timestamp_ist":         datetime.fromtimestamp(now, tz=_IST).isoformat(timespec="milliseconds"),
             "overtake_detect_epoch": overtake.get("timestamp", now),

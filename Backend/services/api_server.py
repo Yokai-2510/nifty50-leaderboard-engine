@@ -132,6 +132,11 @@ def _load_overtakes_from_disk(state: dict) -> list:
             try:
                 with open(csv_path, "r", encoding="utf-8") as f:
                     for row in _csv.DictReader(f):
+                        # The price Overtake Logs are price-leaderboard events
+                        # only. Volume-Overtake signals live in their own tab —
+                        # exclude them so they don't appear here with a blank %.
+                        if row.get("strategy_id", "") == "volume_overtake":
+                            continue
                         ts = row.get("overtake_detect_epoch", "")
                         sym = row.get("symbol", "")
                         key = f"{ts}_{sym}"
@@ -954,6 +959,87 @@ def _build_app():
         overtakes = _load_overtakes_from_disk(_state_ref)
         return {"overtakes": overtakes}
 
+    @app.get("/analytics/insights")
+    def analytics_insights():
+        """Historical performance aggregated across ALL sessions: overall
+        totals, a per-strategy breakdown, and a per-date P&L series. Reads the
+        immutable positions_summary.csv from every data/{date}/strategies/*
+        folder."""
+        import csv as _csv
+
+        overall = {"trades": 0, "wins": 0, "losses": 0, "pnl": 0.0,
+                   "gross_profit": 0.0, "gross_loss": 0.0, "charges": 0.0}
+        by_strategy: Dict[str, Dict[str, float]] = {}
+        by_date: Dict[str, Dict[str, float]] = {}
+
+        data_dir = ROOT / "data"
+        if not data_dir.exists():
+            return {"overall": overall, "by_strategy": [], "by_date": []}
+
+        for date_dir in sorted(data_dir.iterdir()):
+            if not date_dir.is_dir() or len(date_dir.name) != 10 or date_dir.name[4] != "-":
+                continue
+            strats = date_dir / "strategies"
+            if not strats.exists():
+                continue
+            date_pnl = 0.0
+            date_trades = 0
+            for strat_dir in sorted(strats.iterdir()):
+                csv_path = strat_dir / "orders" / "positions_summary.csv"
+                if not csv_path.exists():
+                    continue
+                try:
+                    with open(csv_path, "r", encoding="utf-8") as f:
+                        for row in _csv.DictReader(f):
+                            pnl = float(row["pnl"]) if row.get("pnl") else 0.0
+                            charges = float(row.get("charges_simulated", 0) or 0)
+                            outcome = (row.get("outcome") or "").upper()
+                            sid = row.get("strategy_id", "") or "unknown"
+                            s = by_strategy.setdefault(sid, {
+                                "trades": 0, "wins": 0, "losses": 0, "pnl": 0.0,
+                                "gross_profit": 0.0, "gross_loss": 0.0})
+                            s["trades"] += 1; s["pnl"] += pnl
+                            overall["trades"] += 1; overall["pnl"] += pnl
+                            overall["charges"] += charges
+                            date_pnl += pnl; date_trades += 1
+                            if outcome == "WIN" or (not outcome and pnl > 0):
+                                s["wins"] += 1; s["gross_profit"] += pnl
+                                overall["wins"] += 1; overall["gross_profit"] += pnl
+                            elif outcome == "LOSS" or (not outcome and pnl < 0):
+                                s["losses"] += 1; s["gross_loss"] += pnl
+                                overall["losses"] += 1; overall["gross_loss"] += pnl
+                except Exception:
+                    continue
+            if date_trades > 0:
+                by_date[date_dir.name] = {"pnl": round(date_pnl, 2), "trades": date_trades}
+
+        def _finish(d: Dict[str, float]) -> Dict[str, Any]:
+            t = d.get("trades", 0)
+            w = d.get("wins", 0)
+            gl = d.get("gross_loss", 0.0)
+            gp = d.get("gross_profit", 0.0)
+            return {
+                **{k: round(v, 2) if isinstance(v, float) else v for k, v in d.items()},
+                "win_rate": round(w / t * 100, 1) if t else 0.0,
+                "avg_pnl": round(d.get("pnl", 0.0) / t, 2) if t else 0.0,
+                "profit_factor": round(gp / abs(gl), 2) if gl < 0 else (gp if gp else 0.0),
+            }
+
+        strat_rows = [{"strategy": sid, **_finish(vals)}
+                      for sid, vals in sorted(by_strategy.items(),
+                                              key=lambda kv: kv[1]["pnl"], reverse=True)]
+        date_rows = [{"date": d, **v} for d, v in sorted(by_date.items())]
+        best = max(date_rows, key=lambda r: r["pnl"], default=None)
+        worst = min(date_rows, key=lambda r: r["pnl"], default=None)
+
+        return {
+            "overall": {**_finish(overall),
+                        "sessions": len(date_rows),
+                        "best_day": best, "worst_day": worst},
+            "by_strategy": strat_rows,
+            "by_date": date_rows,
+        }
+
     # ── Reports ──────────────────────────────────────────────────────────
 
     @app.get("/reports/dates")
@@ -1087,6 +1173,7 @@ def _build_app():
                         opt = row.get("option_type", "")
                         signals.append({
                             "time":           row.get("timestamp_ist", ""),
+                            "strategy":       row.get("strategy_id", ""),
                             "symbol":         row.get("symbol", ""),
                             "category":       row.get("category", ""),
                             "direction":      "BULLISH" if opt == "CE" else "BEARISH" if opt == "PE" else "-",

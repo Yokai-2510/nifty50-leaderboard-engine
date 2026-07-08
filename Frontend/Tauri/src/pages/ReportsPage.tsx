@@ -3,12 +3,13 @@ import { useRuntimeActions } from "../state/RuntimeContext";
 import type { PositionRecord } from "../types";
 import { DetailPanel } from "./TradesPage";
 
-type ReportTab = "overview" | "trades" | "signals";
+type ReportTab = "overview" | "trades" | "signals" | "strategy";
 
 const REPORT_TABS: { id: ReportTab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "trades", label: "Trades Detail" },
   { id: "signals", label: "Signals Log" },
+  { id: "strategy", label: "By Strategy" },
 ];
 
 /* -- Trades Detail columns ------------------------------------- */
@@ -34,6 +35,7 @@ const TRADE_COLUMNS = [
 /* -- Signals columns ------------------------------------------- */
 const SIGNAL_COLUMNS = [
   { key: "time", label: "Time" },
+  { key: "strategy", label: "Strategy" },
   { key: "symbol", label: "Symbol" },
   { key: "category", label: "Category" },
   { key: "direction", label: "Direction" },
@@ -234,7 +236,7 @@ export function ReportsPage() {
       if (tab === "overview") {
         const result = await actions.getReportOverview(selectedDate);
         setOverview(result);
-      } else if (tab === "trades") {
+      } else if (tab === "trades" || tab === "strategy") {
         const result = await actions.getReportPositionsFull(selectedDate);
         setTrades(result);
         setOverview(null);
@@ -440,6 +442,56 @@ export function ReportsPage() {
           </div>
         </section>
       )}
+
+      {!loading && tab === "strategy" && <StrategyBreakdown trades={trades} />}
     </div>
+  );
+}
+
+/* -- By-Strategy breakdown for the selected date --------------- */
+function StrategyBreakdown({ trades }: { trades: PositionRecord[] }) {
+  const stratLabels: Record<string, string> = {
+    bootstrap: "Bootstrap Orders",
+    leaderboard_overtake: "TG/TL Leaderboard Overtake",
+    volume_overtake: "Volume Ratio Overtake",
+  };
+  const groups: Record<string, { trades: number; wins: number; losses: number; pnl: number }> = {};
+  for (const p of trades) {
+    const sid = String(p.position_details?.strategy_id ?? "unknown");
+    const pnl = Number(p.position_stats?.final_pnl ?? p.position_stats?.pnl ?? 0);
+    const g = groups[sid] ?? (groups[sid] = { trades: 0, wins: 0, losses: 0, pnl: 0 });
+    g.trades += 1; g.pnl += pnl;
+    const outcome = String(p.position_details?.outcome ?? "").toUpperCase();
+    if (outcome === "WIN" || (!outcome && pnl > 0)) g.wins += 1;
+    else if (outcome === "LOSS" || (!outcome && pnl < 0)) g.losses += 1;
+  }
+  const rows = Object.entries(groups).sort((a, b) => b[1].pnl - a[1].pnl);
+  return (
+    <section className="panel">
+      <div className="panel-head"><h3>Performance by Strategy</h3><span className="text-muted text-xs">{trades.length} closed trades</span></div>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>Strategy</th><th>Trades</th><th>Wins</th><th>Losses</th><th>Win Rate</th><th>Net P&amp;L</th><th>Avg / Trade</th></tr></thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr><td colSpan={7} style={{ textAlign: "center", padding: 32 }}><span className="text-muted">No closed trades for this date</span></td></tr>
+            ) : rows.map(([sid, g]) => {
+              const wr = g.trades ? (g.wins / g.trades) * 100 : 0;
+              return (
+                <tr key={sid}>
+                  <td><span className="badge blue" style={{ fontSize: 10 }}>{stratLabels[sid] ?? sid}</span></td>
+                  <td className="mono">{g.trades}</td>
+                  <td className="mono text-success">{g.wins}</td>
+                  <td className="mono text-danger">{g.losses}</td>
+                  <td className={`mono ${wr >= 50 ? "text-success" : "text-warning"}`}>{wr.toFixed(1)}%</td>
+                  <td className={`mono ${pnlClass(g.pnl)}`} style={{ fontWeight: 700 }}>{formatRupee(g.pnl)}</td>
+                  <td className={`mono ${pnlClass(g.pnl / (g.trades || 1))}`}>{formatRupee(g.pnl / (g.trades || 1))}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }

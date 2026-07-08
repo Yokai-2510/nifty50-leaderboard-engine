@@ -1,7 +1,8 @@
 export type NavPage =
   | "dashboard"
   | "trades"
-  | "analytics"
+  | "screener"
+  | "insights"
   | "reports"
   | "status"
   | "strategy"

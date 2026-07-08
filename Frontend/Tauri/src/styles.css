@@ -331,11 +331,14 @@ tr:hover td{background:color-mix(in srgb,var(--bg-muted) 50%,transparent)}
 .form-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
 .form-group{display:flex;flex-direction:column;gap:6px}
 .form-label{font-size:13px;font-weight:500;color:var(--text)}
-.form-desc{font-size:11px;color:var(--muted);line-height:1.4}
-.form-row{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:10px 0;border-bottom:1px solid color-mix(in srgb,var(--border) 50%,transparent)}
+.form-desc{font-size:11px;color:var(--muted);line-height:1.45}
+/* Label + description live in a capped-width column so long text wraps into a
+   readable block instead of spanning the whole row; the control is shifted in
+   from the right edge so it sits closer to its label. */
+.form-row{display:flex;justify-content:space-between;align-items:center;gap:24px;padding:10px 0;border-bottom:1px solid color-mix(in srgb,var(--border) 50%,transparent)}
 .form-row:last-child{border-bottom:none}
-.form-row-left{flex:1;min-width:0}
-.form-row-right{flex-shrink:0}
+.form-row-left{flex:1 1 auto;min-width:0;max-width:600px}
+.form-row-right{flex-shrink:0;margin-right:clamp(0px,7vw,120px)}
 input,select,textarea{width:100%;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg-input);color:var(--text);padding:8px 12px;font-family:inherit;font-size:13px;transition:border-color var(--transition);outline:none}
 input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--ring)}
 input::placeholder,textarea::placeholder{color:var(--muted)}
