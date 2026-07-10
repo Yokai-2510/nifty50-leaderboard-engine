@@ -231,7 +231,7 @@ export function DashboardPage({ status, daySummary, activePositions, closedPosit
 
       {/* -- Per-strategy cards --------------------------------------- */}
       {strategies.length > 0 && (
-        <section style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(strategies.length, 3)},1fr)`, gap: 12 }}>
+        <section style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(strategies.length, 4)},1fr)`, gap: 12 }}>
           {strategies.map((s) => (
             <div className="info-card" key={s.id}>
               <div className="info-card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>

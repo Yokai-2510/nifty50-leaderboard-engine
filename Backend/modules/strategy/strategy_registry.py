@@ -1,7 +1,7 @@
 """
 strategy_registry — per-strategy configuration: schema, migration, and accessors.
 
-The platform runs three independent strategies. Each owns a FULL config block
+The platform runs four independent strategies. Each owns a FULL config block
 under strategy_configs.json → "strategies" — enabled flag, direction logic,
 entry gates, instrument selection, exit conditions, and position sizing are
 all segregated per strategy. Nothing is shared at runtime except market data.
@@ -10,7 +10,10 @@ Strategies:
   bootstrap             — Market-open entries (09:15) on the top gainer + loser.
   leaderboard_overtake  — TG/TL price-leaderboard rank-1 overtake entries.
   volume_overtake       — Flow-Ratio (option volume) leaderboard rank-1 overtake
-                          entries. NEW — ships disabled by default.
+                          entries. Ships disabled by default.
+  nd_threshold          — Net-Delta threshold CROSSING entries (rank-independent)
+                          with immediate exit when ND re-enters the band.
+                          Ships disabled by default.
 
 Migration safety (DO NOT BREAK contract):
   ensure_strategy_configs seeds every block from the pre-existing GLOBAL
