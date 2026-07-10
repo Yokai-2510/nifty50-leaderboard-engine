@@ -454,6 +454,7 @@ function StrategyBreakdown({ trades }: { trades: PositionRecord[] }) {
     bootstrap: "Bootstrap Orders",
     leaderboard_overtake: "TG/TL Leaderboard Overtake",
     volume_overtake: "Volume Ratio Overtake",
+    nd_threshold: "Net Delta Threshold",
   };
   const groups: Record<string, { trades: number; wins: number; losses: number; pnl: number }> = {};
   for (const p of trades) {

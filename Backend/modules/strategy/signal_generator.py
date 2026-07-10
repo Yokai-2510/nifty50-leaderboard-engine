@@ -58,6 +58,7 @@ def generate_signals(state: dict) -> None:
                 _try_bootstrap(state)
                 _process_overtake_queue(state)
                 _process_volume_overtakes(state)
+                _process_nd_threshold(state)
 
             if time.time() - last_cleanup >= 10.0:
                 _cleanup_evaluation_queue(state)
@@ -410,6 +411,136 @@ def _process_volume_overtakes(state: dict) -> None:
                                 decision.reject_reason, snapshots_path, strategy_id="volume_overtake")
             _log.debug(f"VOLUME OVERTAKE {symbol} ({vol_category}) rejected: "
                        f"{decision.reject_reason}")
+
+
+# ---------------------------------------------------------------------------
+# Net Delta Threshold strategy (S4) — crossing-based, disabled by default
+# ---------------------------------------------------------------------------
+
+def _process_nd_threshold(state: dict) -> None:
+    # CROSSING logic, not level logic: a symbol fires the moment its Net Delta
+    # crosses ABOVE +threshold (enter CE) or BELOW -threshold (enter PE) —
+    # independent of leaderboard rank. While it stays beyond the threshold the
+    # position is held; the instant ND falls back inside the band the position
+    # is stamped for exit (ND_EXIT) — both directions symmetric.
+    if not registry.is_enabled(state, "nd_threshold"):
+        return
+
+    strat     = registry.strategy_cfg(state, "nd_threshold")
+    entry_cfg = strat.get("entry", {})
+    threshold = float(entry_cfg.get("nd_threshold", 2000000) or 0)
+    if threshold <= 0:
+        return
+
+    with state["locks"]["market_data"]:
+        rows = {sym: dict(r) for sym, r in
+                state["market_data"].get("option_flow", {}).get("rows", {}).items()}
+    if not rows:
+        return
+
+    sstate  = state["strategy"]["state"]
+    tracker = sstate.setdefault("nd_threshold_tracker",
+                                {"zones": {}, "last_entry": {}, "seeded": False})
+    zones    = tracker["zones"]
+    cooldown = float(entry_cfg.get("reentry_cooldown_seconds", 60) or 0)
+    now      = time.time()
+    seeded   = tracker["seeded"]
+    snapshots_path = state["config"]["paths"]["snapshots"]
+
+    for symbol, row in rows.items():
+        nd = float(row.get("nd", 0) or 0)
+        zone = "above" if nd >= threshold else "below" if nd <= -threshold else "inside"
+        prev = zones.get(symbol)
+        zones[symbol] = zone
+
+        # Seed pass (first scan after boot): record zones, fire nothing —
+        # prevents a mid-day restart from mass-entering every held-above name.
+        if not seeded or prev is None or prev == zone or zone == "inside":
+            continue
+
+        # Genuine crossing into the band edge
+        category = "GAINER" if zone == "above" else "LOSER"
+        last = float(tracker["last_entry"].get(symbol, 0.0))
+        if cooldown > 0 and (now - last) < cooldown:
+            continue
+        tracker["last_entry"][symbol] = now
+
+        decision = evaluate_bootstrap_entry(state, symbol, category,
+                                            strategy_id="nd_threshold")
+        dir_mode  = registry.direction_cfg_for(state, "nd_threshold").get("mode", "nd_direction")
+        bias_data = {
+            "direction": decision.direction,
+            "mode":      dir_mode,
+            "change_pct": 0.0,
+            "strength":   abs(nd),
+            "bias_calculation": {**decision.bias_details,
+                                 "nd": nd, "threshold": threshold,
+                                 "dv": row.get("dv"), "da": row.get("da"),
+                                 "crossed": zone},
+        }
+        evt = {"timestamp": now, "nd": nd, "threshold": threshold,
+               "dv": row.get("dv"), "da": row.get("da"), "crossed": zone}
+
+        if decision.passed:
+            guard_cfg = state["config"]["strategy"].get("entry_filters", {}).get("stale_tick_guard", {})
+            with state["locks"]["market_data"]:
+                feed_ts  = state["market_data"].get("_feed_ts", 0)
+                stock_md = dict(state["market_data"]["stocks"].get(symbol, {}))
+            ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
+            if not ok:
+                _write_rejected_csv(state, symbol, category, evt,
+                                    f"STALE_TICK:{reason}", snapshots_path,
+                                    strategy_id="nd_threshold")
+                continue
+            signal = _build_signal(symbol, category, decision, evt, now,
+                                   is_bootstrap=False, bias_data=bias_data,
+                                   strategy_id="nd_threshold")
+            _emit_signal(state, signal)
+            _write_signal_csv(state, signal, snapshots_path)
+            _log.info(f"ND THRESHOLD {symbol} crossed {zone} ±{threshold:.0f} "
+                      f"(ND={nd:.0f}) → {decision.option_type}")
+        else:
+            with state["locks"]["signals"]:
+                state["signals"]["stats"]["total_rejected"] += 1
+            _write_rejected_csv(state, symbol, category, evt,
+                                decision.reject_reason, snapshots_path,
+                                strategy_id="nd_threshold")
+            _log.debug(f"ND THRESHOLD {symbol} ({zone}) rejected: {decision.reject_reason}")
+
+    if not seeded:
+        tracker["seeded"] = True
+        return
+
+    # ── Threshold exit: stamp ND_EXIT on active positions whose ND fell back
+    # inside the band (CE needs ND >= +T to hold; PE needs ND <= -T). The
+    # position monitor honours the stamped trigger and places the exit.
+    if not entry_cfg.get("exit_on_threshold", True):
+        return
+    try:
+        with state["locks"]["positions"]:
+            for pos in state["positions"]["positions"]:
+                pd = pos.get("position_details", {})
+                if pd.get("strategy_id") != "nd_threshold" or pd.get("status") != "ACTIVE":
+                    continue
+                if pos.get("exit_details", {}).get("trigger") is not None:
+                    continue
+                sym  = pos.get("instrument_details", {}).get("symbol", "")
+                side = pos.get("instrument_details", {}).get("option_type", "")
+                row  = rows.get(sym)
+                if row is None:
+                    continue
+                nd = float(row.get("nd", 0) or 0)
+                left_band = (side == "CE" and nd < threshold) or \
+                            (side == "PE" and nd > -threshold)
+                if left_band:
+                    exd = pos["exit_details"]
+                    exd["trigger"] = "ND_EXIT"
+                    exd["trigger_time_epoch"] = now
+                    exd["trigger_price"] = pos.get("position_stats", {}).get("current_ltp", 0.0)
+                    _log.info(f"ND THRESHOLD exit stamped: {sym} {side} "
+                              f"(ND={nd:.0f} back inside ±{threshold:.0f})")
+    except Exception as e:
+        _log.warning(f"nd_threshold exit stamping failed: {e}")
 
 
 # ---------------------------------------------------------------------------

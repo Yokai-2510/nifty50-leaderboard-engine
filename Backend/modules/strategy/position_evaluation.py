@@ -161,17 +161,19 @@ def monitor_position(state: dict, position: dict, worker_id: int) -> bool:
     monitor_ms = state["config"]["strategy"]["positions"].get("monitor_interval_ms", 25) / 1000.0
 
     while state["system"]["is_running"]:
-        # Manual exit must be checked FIRST — before any market data or tick guards.
-        # Otherwise positions with no ticks (price_updates_count < 2) can never exit.
+        # Externally stamped exits (MANUAL from the UI/broker sync, ND_EXIT from
+        # the Net-Delta-threshold strategy) must be checked FIRST — before any
+        # market data or tick guards. Otherwise positions with no ticks
+        # (price_updates_count < 2) could never exit.
         trigger = position["exit_details"]["trigger"]
-        if trigger == "MANUAL":
+        if trigger in ("MANUAL", "ND_EXIT"):
             # External broker/manual-close detection may already carry a filled exit.
             if (position["exit_details"].get("status") == "FILLED" and
                     position["exit_details"].get("fill_time_epoch", 0.0) > 0):
                 return True
 
-            # MANUAL trigger without filled exit -> place order now.
-            _set_exit_trigger(position, "MANUAL")
+            # Stamped trigger without a filled exit -> place the order now.
+            _set_exit_trigger(position, trigger)
             success = order_management.place_exit_order(state, position, worker_id)
             if success:
                 return True

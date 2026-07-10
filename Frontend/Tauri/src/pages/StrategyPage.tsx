@@ -11,12 +11,13 @@ import { useRuntimeActions } from "../state/RuntimeContext";
  * leaderboard-overtake strategy runs through.
  */
 
-const TABS = ["Bootstrap Orders", "Leaderboard Overtake", "Volume Overtake", "Global"] as const;
+const TABS = ["Bootstrap Orders", "Leaderboard Overtake", "Volume Overtake", "ND Threshold", "Global"] as const;
 
 const STRATEGY_TABS: Record<string, string> = {
   "Bootstrap Orders": "bootstrap",
   "Leaderboard Overtake": "leaderboard_overtake",
   "Volume Overtake": "volume_overtake",
+  "ND Threshold": "nd_threshold",
 };
 
 /** Category sub-tabs inside every strategy tab. */
@@ -28,6 +29,7 @@ const DIRECTION_MODES: Record<string, string[]> = {
   bootstrap: ["gap_direction", "post_settlement_bias", "strike_imbalance", "opening_flow"],
   leaderboard_overtake: ["gap_direction", "post_settlement_bias", "nd_direction"],
   volume_overtake: ["fr_side", "nd_direction"],
+  nd_threshold: ["nd_direction", "gap_direction", "post_settlement_bias", "strike_imbalance"],
 };
 
 /** Display names for direction methods (raw config values unchanged). */
@@ -228,6 +230,8 @@ export function StrategyPage() {
         <InputField label="Min |Net Delta|" desc="Minimum absolute ND (contracts) required" keyPath={`${base}.flow_agreement.min_abs_nd`} config={config!} onPatch={onPatch} type="number" width="sm" />
         <SwitchField label="Require Delta Velocity Agreement" desc="Enter only if Delta Velocity (fresh flow) agrees with the side" keyPath={`${base}.velocity_agreement.enabled`} config={config!} onPatch={onPatch} />
         <InputField label="Min |Delta Velocity|" desc="Minimum absolute DV (contracts/sec) required" keyPath={`${base}.velocity_agreement.min_abs_dv`} config={config!} onPatch={onPatch} type="number" width="sm" />
+        <SwitchField label="Require Delta Acceleration Agreement" desc="Enter only if Delta Acceleration agrees with the side (flow strengthening, not fading)" keyPath={`${base}.acceleration_agreement.enabled`} config={config!} onPatch={onPatch} />
+        <InputField label="Min |Delta Acceleration|" desc="Minimum absolute DA (contracts/sec²) required" keyPath={`${base}.acceleration_agreement.min_abs_da`} config={config!} onPatch={onPatch} type="number" width="sm" />
       </FormSection>
     );
   }
@@ -316,6 +320,18 @@ export function StrategyPage() {
             <InputField label="Symbol Cooldown" desc="Min gap before re-entering the same symbol" keyPath={`strategies.${sid}.entry.symbol_cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
             <InputField label="Min FR Gap" desc="New leader's Flow Ratio must be at least this far from 1.0" keyPath={`strategies.${sid}.entry.min_fr_gap`} config={config!} onPatch={onPatch} type="number" width="sm" />
             <InputField label="Min Total Volume" desc="Flow-Ratio leaderboard eligibility (contracts)" keyPath="option_flow.min_total_volume" config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+          {entryFiltersSection(sid)}
+        </>
+      );
+    }
+    if (sid === "nd_threshold") {
+      return (
+        <>
+          <FormSection title="THRESHOLD CROSSING">
+            <InputField label="Net Delta Threshold" desc="Contracts. Entry fires the moment a stock's ND CROSSES above +this (CE) or below −this (PE). 2000000 = 20 lakh." keyPath={`strategies.${sid}.entry.nd_threshold`} config={config!} onPatch={onPatch} type="number" />
+            <SwitchField label="Exit on Threshold" desc="Exit immediately when ND falls back inside the ±threshold band (the strategy's defining exit; SL/target/time still apply on top)" keyPath={`strategies.${sid}.entry.exit_on_threshold`} config={config!} onPatch={onPatch} />
+            <InputField label="Re-entry Cooldown" desc="Min gap before the same symbol can enter again after a fresh cross (guards whipsaw at the boundary)" keyPath={`strategies.${sid}.entry.reentry_cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
           </FormSection>
           {entryFiltersSection(sid)}
         </>

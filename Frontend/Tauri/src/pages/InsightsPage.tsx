@@ -24,6 +24,7 @@ const STRATEGY_LABELS: Record<string, string> = {
   bootstrap: "Bootstrap Orders",
   leaderboard_overtake: "TG/TL Leaderboard Overtake",
   volume_overtake: "Volume Ratio Overtake",
+  nd_threshold: "Net Delta Threshold",
   unknown: "Unattributed",
 };
 

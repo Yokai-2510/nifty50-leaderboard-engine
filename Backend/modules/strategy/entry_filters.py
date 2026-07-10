@@ -205,6 +205,14 @@ def check_strategy_entry_filters(state: dict, symbol: str, option_type: str,
         if not agrees or abs(dv) < min_abs:
             return False, f"VELOCITY_DISAGREES_DV:{dv:.1f}"
 
+    aa = ef.get("acceleration_agreement", {})
+    if aa.get("enabled", False):
+        da = float(row.get("da", 0) or 0)
+        min_abs = float(aa.get("min_abs_da", 0) or 0)
+        agrees = (da > 0) if want_bull else (da < 0)
+        if not agrees or abs(da) < min_abs:
+            return False, f"ACCEL_DISAGREES_DA:{da:.2f}"
+
     return True, ""
 
 

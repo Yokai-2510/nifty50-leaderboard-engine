@@ -33,7 +33,7 @@ Functions:
 import copy
 from typing import Any, Dict
 
-STRATEGY_IDS = ("bootstrap", "leaderboard_overtake", "volume_overtake")
+STRATEGY_IDS = ("bootstrap", "leaderboard_overtake", "volume_overtake", "nd_threshold")
 
 STRATEGY_META = {
     "bootstrap": {
@@ -52,6 +52,13 @@ STRATEGY_META = {
         "description": "Enters when a new symbol takes rank 1 on the option-volume "
                        "Flow-Ratio leaderboard (aggressor-classified CE/PE flow).",
     },
+    "nd_threshold": {
+        "name":        "Net Delta Threshold",
+        "description": "Crossing-based flow strategy: enters CE the moment a stock's "
+                       "Net Delta crosses ABOVE +threshold, PE when it crosses BELOW "
+                       "-threshold — independent of leaderboard rank — and exits the "
+                       "instant Net Delta falls back inside the band.",
+    },
 }
 
 # Direction modes selectable per strategy. Direction ONLY decides CE vs PE and
@@ -68,6 +75,9 @@ DIRECTION_MODES = {
     "volume_overtake": [
         "fr_side", "nd_direction",
     ],
+    "nd_threshold": [
+        "nd_direction", "gap_direction", "post_settlement_bias", "strike_imbalance",
+    ],
 }
 
 # Direction modes that were removed (were really filters or duplicates). Any
@@ -78,6 +88,7 @@ _DEFAULT_MODE = {
     "bootstrap": "gap_direction",
     "leaderboard_overtake": "gap_direction",
     "volume_overtake": "fr_side",
+    "nd_threshold": "nd_direction",
 }
 
 
@@ -105,8 +116,9 @@ def _seed_direction(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
 def _seed_entry_filters() -> Dict[str, Any]:
     # Flow-based gating that decides whether to ENTER (direction never discards).
     return {
-        "flow_agreement":     {"enabled": False, "min_abs_nd": 0},
-        "velocity_agreement": {"enabled": False, "min_abs_dv": 0},
+        "flow_agreement":         {"enabled": False, "min_abs_nd": 0},
+        "velocity_agreement":     {"enabled": False, "min_abs_dv": 0},
+        "acceleration_agreement": {"enabled": False, "min_abs_da": 0},
     }
 
 
@@ -152,13 +164,26 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             # entry_filters pipeline — listed here for UI discoverability only.
             "uses_global_entry_filters": True,
         }
-    else:  # volume_overtake — NEW strategy, ships disabled
+    elif sid == "volume_overtake":  # ships disabled
         block["enabled"] = False
         block["entry"] = {
             "min_total_volume":        5000,
             "cooldown_seconds":        120,
             "symbol_cooldown_seconds": 300,
             "min_fr_gap":              0.0,
+        }
+    else:  # nd_threshold — crossing strategy, ships disabled
+        block["enabled"] = False
+        block["entry"] = {
+            # |Net Delta| level (contracts) whose CROSSING triggers entry;
+            # 2,000,000 = 20 lakh. Fully user-variable.
+            "nd_threshold":            2000000,
+            # Exit the instant ND falls back inside the band (the strategy's
+            # defining exit). Standard exit_conditions still apply on top.
+            "exit_on_threshold":       True,
+            # Min gap before the same symbol can re-enter after a fresh cross
+            # (guards whipsaw right at the boundary).
+            "reentry_cooldown_seconds": 60,
         }
 
     return block

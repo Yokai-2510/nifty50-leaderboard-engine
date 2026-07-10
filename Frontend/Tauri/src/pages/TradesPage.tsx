@@ -174,6 +174,7 @@ const STRATEGY_LABELS: Record<string, string> = {
   bootstrap: "Bootstrap",
   leaderboard_overtake: "Leaderboard OT",
   volume_overtake: "Volume OT",
+  nd_threshold: "ND Threshold",
 };
 
 function strategyLabel(id: string | undefined): string {
