@@ -418,102 +418,154 @@ def _process_volume_overtakes(state: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def _process_nd_threshold(state: dict) -> None:
-    # CROSSING logic, not level logic: a symbol fires the moment its Net Delta
-    # crosses ABOVE +threshold (enter CE) or BELOW -threshold (enter PE) —
-    # independent of leaderboard rank. While it stays beyond the threshold the
-    # position is held; the instant ND falls back inside the band the position
-    # is stamped for exit (ND_EXIT) — both directions symmetric.
+    # CROSSING logic with per-side thresholds and top-N selection:
+    #   Bullish CE: prev ND < bullish_thr  AND  curr ND >= bullish_thr  → cross up
+    #   Bearish PE: prev ND > bearish_thr  AND  curr ND <= bearish_thr  → cross down
+    # When many stocks cross the same side in one scan, rank by ND strength and
+    # enter only the strongest, capped at max_{bullish,bearish}_stocks CONCURRENT
+    # positions. One position per stock; re-entry needs a fresh crossover (and,
+    # if allow_reentry is off, the stock is never traded a second time).
+    # Exit: CE when ND falls below bullish_thr; PE when ND rises above bearish_thr.
     if not registry.is_enabled(state, "nd_threshold"):
         return
 
-    strat     = registry.strategy_cfg(state, "nd_threshold")
-    entry_cfg = strat.get("entry", {})
-    threshold = float(entry_cfg.get("nd_threshold", 2000000) or 0)
-    if threshold <= 0:
-        return
+    entry_cfg   = registry.strategy_cfg(state, "nd_threshold").get("entry", {})
+    bull_thr    = float(entry_cfg.get("bullish_nd_threshold", 2000000) or 0)
+    bear_thr    = float(entry_cfg.get("bearish_nd_threshold", -2000000) or 0)
+    max_bull    = int(entry_cfg.get("max_bullish_stocks", 2) or 0)
+    max_bear    = int(entry_cfg.get("max_bearish_stocks", 2) or 0)
+    allow_reentry = bool(entry_cfg.get("allow_reentry", True))
 
     with state["locks"]["market_data"]:
-        rows = {sym: dict(r) for sym, r in
+        rows = {sym: {"nd": float(r.get("nd", 0) or 0),
+                      "dv": r.get("dv"), "da": r.get("da")}
+                for sym, r in
                 state["market_data"].get("option_flow", {}).get("rows", {}).items()}
     if not rows:
         return
 
     sstate  = state["strategy"]["state"]
     tracker = sstate.setdefault("nd_threshold_tracker",
-                                {"zones": {}, "last_entry": {}, "seeded": False})
-    zones    = tracker["zones"]
-    cooldown = float(entry_cfg.get("reentry_cooldown_seconds", 60) or 0)
-    now      = time.time()
-    seeded   = tracker["seeded"]
+                                {"prev_nd": {}, "traded": [], "seeded": False})
+    prev_nd = tracker["prev_nd"]
+    traded  = set(tracker["traded"])
+    now     = time.time()
+    seeded  = tracker["seeded"]
     snapshots_path = state["config"]["paths"]["snapshots"]
 
-    for symbol, row in rows.items():
-        nd = float(row.get("nd", 0) or 0)
-        zone = "above" if nd >= threshold else "below" if nd <= -threshold else "inside"
-        prev = zones.get(symbol)
-        zones[symbol] = zone
+    # Snapshot which symbols already have an ACTIVE nd_threshold position, and
+    # the current concurrent count per side (for capacity).
+    open_syms, open_bull, open_bear = set(), 0, 0
+    try:
+        with state["locks"]["positions"]:
+            for p in state["positions"]["positions"]:
+                pd = p.get("position_details", {})
+                if pd.get("strategy_id") != "nd_threshold" or pd.get("status") != "ACTIVE":
+                    continue
+                sym  = p.get("instrument_details", {}).get("symbol", "")
+                side = p.get("instrument_details", {}).get("option_type", "")
+                open_syms.add(sym)
+                if side == "CE":
+                    open_bull += 1
+                elif side == "PE":
+                    open_bear += 1
+    except (KeyError, TypeError):
+        pass
 
-        # Seed pass (first scan after boot): record zones, fire nothing —
-        # prevents a mid-day restart from mass-entering every held-above name.
-        if not seeded or prev is None or prev == zone or zone == "inside":
+    # Detect fresh crossings this scan (side + ND), update prev_nd for next time.
+    bull_cross, bear_cross = [], []
+    for sym, row in rows.items():
+        nd = row["nd"]
+        prev = prev_nd.get(sym)
+        prev_nd[sym] = nd
+        if not seeded or prev is None:
             continue
+        # Bullish cross-up over the bullish threshold
+        if prev < bull_thr <= nd:
+            bull_cross.append((sym, nd, row))
+        # Bearish cross-down under the bearish threshold
+        if prev > bear_thr >= nd:
+            bear_cross.append((sym, nd, row))
 
-        # Genuine crossing into the band edge
-        category = "GAINER" if zone == "above" else "LOSER"
-        last = float(tracker["last_entry"].get(symbol, 0.0))
-        if cooldown > 0 and (now - last) < cooldown:
-            continue
-        tracker["last_entry"][symbol] = now
+    if not seeded:
+        tracker["seeded"] = True
+        _nd_threshold_exits(state, rows, bull_thr, bear_thr, entry_cfg, now)
+        return
 
-        decision = evaluate_bootstrap_entry(state, symbol, category,
-                                            strategy_id="nd_threshold")
-        dir_mode  = registry.direction_cfg_for(state, "nd_threshold").get("mode", "nd_direction")
+    def _eligible(candidates):
+        out = []
+        for sym, nd, row in candidates:
+            if sym in open_syms:          # one position per stock
+                continue
+            if not allow_reentry and sym in traded:
+                continue
+            out.append((sym, nd, row))
+        return out
+
+    # Bullish: strongest positive ND first; fill remaining capacity.
+    picks = []
+    elig_bull = sorted(_eligible(bull_cross), key=lambda x: x[1], reverse=True)
+    for sym, nd, row in elig_bull[:max(0, max_bull - open_bull)]:
+        picks.append((sym, nd, row, "CE"))
+    # Bearish: most negative ND first.
+    elig_bear = sorted(_eligible(bear_cross), key=lambda x: x[1])
+    for sym, nd, row in elig_bear[:max(0, max_bear - open_bear)]:
+        picks.append((sym, nd, row, "PE"))
+
+    for sym, nd, row, side in picks:
+        category = "GAINER" if side == "CE" else "LOSER"
+        thr = bull_thr if side == "CE" else bear_thr
+        decision = evaluate_bootstrap_entry(state, sym, category,
+                                            strategy_id="nd_threshold", forced_side=side)
         bias_data = {
-            "direction": decision.direction,
-            "mode":      dir_mode,
-            "change_pct": 0.0,
-            "strength":   abs(nd),
-            "bias_calculation": {**decision.bias_details,
-                                 "nd": nd, "threshold": threshold,
-                                 "dv": row.get("dv"), "da": row.get("da"),
-                                 "crossed": zone},
+            "direction": decision.direction, "mode": "nd_threshold_cross",
+            "change_pct": 0.0, "strength": abs(nd),
+            "bias_calculation": {"nd": nd, "threshold": thr, "side": side,
+                                 "dv": row.get("dv"), "da": row.get("da")},
         }
-        evt = {"timestamp": now, "nd": nd, "threshold": threshold,
-               "dv": row.get("dv"), "da": row.get("da"), "crossed": zone}
+        evt = {"timestamp": now, "nd": nd, "threshold": thr,
+               "dv": row.get("dv"), "da": row.get("da"), "side": side}
 
         if decision.passed:
             guard_cfg = state["config"]["strategy"].get("entry_filters", {}).get("stale_tick_guard", {})
             with state["locks"]["market_data"]:
                 feed_ts  = state["market_data"].get("_feed_ts", 0)
-                stock_md = dict(state["market_data"]["stocks"].get(symbol, {}))
+                stock_md = dict(state["market_data"]["stocks"].get(sym, {}))
             ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
             if not ok:
-                _write_rejected_csv(state, symbol, category, evt,
+                _write_rejected_csv(state, sym, category, evt,
                                     f"STALE_TICK:{reason}", snapshots_path,
                                     strategy_id="nd_threshold")
                 continue
-            signal = _build_signal(symbol, category, decision, evt, now,
+            signal = _build_signal(sym, category, decision, evt, now,
                                    is_bootstrap=False, bias_data=bias_data,
                                    strategy_id="nd_threshold")
             _emit_signal(state, signal)
             _write_signal_csv(state, signal, snapshots_path)
-            _log.info(f"ND THRESHOLD {symbol} crossed {zone} ±{threshold:.0f} "
-                      f"(ND={nd:.0f}) → {decision.option_type}")
+            traded.add(sym)
+            if side == "CE":
+                open_bull += 1
+            else:
+                open_bear += 1
+            open_syms.add(sym)
+            _log.info(f"ND THRESHOLD {sym} crossed {side} @ {thr:.0f} "
+                      f"(ND={nd:.0f}) → {side}")
         else:
             with state["locks"]["signals"]:
                 state["signals"]["stats"]["total_rejected"] += 1
-            _write_rejected_csv(state, symbol, category, evt,
+            _write_rejected_csv(state, sym, category, evt,
                                 decision.reject_reason, snapshots_path,
                                 strategy_id="nd_threshold")
-            _log.debug(f"ND THRESHOLD {symbol} ({zone}) rejected: {decision.reject_reason}")
 
-    if not seeded:
-        tracker["seeded"] = True
-        return
+    tracker["traded"] = sorted(traded)
+    _nd_threshold_exits(state, rows, bull_thr, bear_thr, entry_cfg, now)
 
-    # ── Threshold exit: stamp ND_EXIT on active positions whose ND fell back
-    # inside the band (CE needs ND >= +T to hold; PE needs ND <= -T). The
-    # position monitor honours the stamped trigger and places the exit.
+
+def _nd_threshold_exits(state: dict, rows: dict, bull_thr: float,
+                        bear_thr: float, entry_cfg: dict, now: float) -> None:
+    # Stamp ND_EXIT on active nd_threshold positions whose ND crossed back past
+    # its entry threshold — CE exits when ND < bullish_thr, PE when ND > bearish_thr.
+    # The position monitor honours the stamped trigger and places the exit.
     if not entry_cfg.get("exit_on_threshold", True):
         return
     try:
@@ -529,16 +581,16 @@ def _process_nd_threshold(state: dict) -> None:
                 row  = rows.get(sym)
                 if row is None:
                     continue
-                nd = float(row.get("nd", 0) or 0)
-                left_band = (side == "CE" and nd < threshold) or \
-                            (side == "PE" and nd > -threshold)
-                if left_band:
+                nd = row["nd"]
+                left = (side == "CE" and nd < bull_thr) or \
+                       (side == "PE" and nd > bear_thr)
+                if left:
                     exd = pos["exit_details"]
                     exd["trigger"] = "ND_EXIT"
                     exd["trigger_time_epoch"] = now
                     exd["trigger_price"] = pos.get("position_stats", {}).get("current_ltp", 0.0)
                     _log.info(f"ND THRESHOLD exit stamped: {sym} {side} "
-                              f"(ND={nd:.0f} back inside ±{threshold:.0f})")
+                              f"(ND={nd:.0f} crossed back past {bull_thr if side=='CE' else bear_thr:.0f})")
     except Exception as e:
         _log.warning(f"nd_threshold exit stamping failed: {e}")
 

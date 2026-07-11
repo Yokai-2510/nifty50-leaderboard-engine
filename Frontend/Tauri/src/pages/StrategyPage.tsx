@@ -164,6 +164,24 @@ export function StrategyPage() {
     const base = `strategies.${sid}.direction`;
     const mode = String(getNestedValue(config!, `${base}.mode`) ?? DIRECTION_MODES[sid][0]);
     const modeLabel = (m: string) => MODE_LABELS[m] ?? prettyOption(m);
+
+    // ND Threshold decides the side by the crossing itself — no method to pick.
+    if (sid === "nd_threshold") {
+      return (
+        <FormSection title="DIRECTION LOGIC">
+          <div style={{ gridColumn: "1 / -1" }}>
+            <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Fixed by the strategy — Threshold Crossing</div>
+            <div className="text-muted" style={{ fontSize: 12, lineHeight: 1.6, maxWidth: 620 }}>
+              This strategy's direction is not configurable: the crossed threshold IS the direction.
+              A cross <strong>above the Bullish ND Threshold buys a CE</strong>; a cross
+              <strong> below the Bearish ND Threshold buys a PE</strong>. Set the thresholds and
+              the selection caps in the <strong>Entry</strong> tab.
+            </div>
+          </div>
+        </FormSection>
+      );
+    }
+
     return (
       <>
         <FormSection title="DIRECTION LOGIC">
@@ -328,10 +346,15 @@ export function StrategyPage() {
     if (sid === "nd_threshold") {
       return (
         <>
-          <FormSection title="THRESHOLD CROSSING">
-            <InputField label="Net Delta Threshold" desc="Contracts. Entry fires the moment a stock's ND CROSSES above +this (CE) or below −this (PE). 2000000 = 20 lakh." keyPath={`strategies.${sid}.entry.nd_threshold`} config={config!} onPatch={onPatch} type="number" />
-            <SwitchField label="Exit on Threshold" desc="Exit immediately when ND falls back inside the ±threshold band (the strategy's defining exit; SL/target/time still apply on top)" keyPath={`strategies.${sid}.entry.exit_on_threshold`} config={config!} onPatch={onPatch} />
-            <InputField label="Re-entry Cooldown" desc="Min gap before the same symbol can enter again after a fresh cross (guards whipsaw at the boundary)" keyPath={`strategies.${sid}.entry.reentry_cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
+          <FormSection title="ENTRY THRESHOLDS (crossing)">
+            <InputField label="Bullish ND Threshold" desc="Contracts. Enter a CE the moment a stock's Net Delta CROSSES above this level (prev ND < this AND current ND ≥ this). 2000000 = +20 lakh." keyPath={`strategies.${sid}.entry.bullish_nd_threshold`} config={config!} onPatch={onPatch} type="number" />
+            <InputField label="Bearish ND Threshold" desc="Contracts. Enter a PE the moment ND CROSSES below this level (prev ND > this AND current ND ≤ this). -2000000 = −20 lakh." keyPath={`strategies.${sid}.entry.bearish_nd_threshold`} config={config!} onPatch={onPatch} type="number" />
+          </FormSection>
+          <FormSection title="SELECTION (when many cross at once)">
+            <InputField label="Max Bullish Stocks" desc="Concurrent CE cap. When several stocks cross above at once, only the strongest (highest ND) are taken, up to this many." keyPath={`strategies.${sid}.entry.max_bullish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Max Bearish Stocks" desc="Concurrent PE cap. When several cross below at once, only the strongest (most negative ND) are taken, up to this many." keyPath={`strategies.${sid}.entry.max_bearish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <SwitchField label="Allow Re-entry" desc="Allow a stock to be traded again on a FRESH crossover after its previous position closed. Off = one trade per stock per session. (Only one position per stock is ever open, either way.)" keyPath={`strategies.${sid}.entry.allow_reentry`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Threshold" desc="Exit immediately when ND crosses back past the entry threshold — CE when ND falls below the Bullish threshold, PE when ND rises above the Bearish threshold. SL / target / time / EOD still apply on top." keyPath={`strategies.${sid}.entry.exit_on_threshold`} config={config!} onPatch={onPatch} />
           </FormSection>
           {entryFiltersSection(sid)}
         </>

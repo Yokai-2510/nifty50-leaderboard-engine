@@ -177,16 +177,23 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
         }
     else:  # nd_threshold — crossing strategy, ships disabled
         block["enabled"] = False
+        # The side is decided purely by which threshold was crossed, so this
+        # strategy has NO direction method (the UI hides its Direction tab).
         block["entry"] = {
-            # |Net Delta| level (contracts) whose CROSSING triggers entry;
-            # 2,000,000 = 20 lakh. Fully user-variable.
-            "nd_threshold":            2000000,
-            # Exit the instant ND falls back inside the band (the strategy's
-            # defining exit). Standard exit_conditions still apply on top.
-            "exit_on_threshold":       True,
-            # Min gap before the same symbol can re-enter after a fresh cross
-            # (guards whipsaw right at the boundary).
-            "reentry_cooldown_seconds": 60,
+            # Bullish CE fires when ND crosses ABOVE this (contracts; +20 lakh).
+            "bullish_nd_threshold":  2000000,
+            # Bearish PE fires when ND crosses BELOW this (contracts; −20 lakh).
+            "bearish_nd_threshold": -2000000,
+            # When many stocks cross at once, rank by ND strength and take only
+            # the strongest this many (concurrent cap per side).
+            "max_bullish_stocks":    2,
+            "max_bearish_stocks":    2,
+            # Allow a stock to be traded again (on a FRESH crossover) after its
+            # previous position closed. Off = one trade per stock per session.
+            "allow_reentry":         True,
+            # Exit the instant ND falls back past the entry threshold (CE: ND <
+            # bullish; PE: ND > bearish). Standard exit_conditions apply on top.
+            "exit_on_threshold":     True,
         }
 
     return block

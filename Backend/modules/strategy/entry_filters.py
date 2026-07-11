@@ -134,8 +134,11 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict,
 
 
 def evaluate_bootstrap_entry(state: dict, symbol: str, category: str,
-                             strategy_id: Optional[str] = "bootstrap") -> EntryDecision:
+                             strategy_id: Optional[str] = "bootstrap",
+                             forced_side: Optional[str] = None) -> EntryDecision:
     # Bootstrap pipeline: skips signal validity and signal filters (no overtake event).
+    # forced_side ("CE"/"PE") bypasses the direction method entirely — used by the
+    # ND-threshold strategy, where the crossed threshold IS the direction.
     from strategy.instrument_selection  import select_instrument
 
     filters_cfg = state["config"]["strategy"]["entry_filters"]
@@ -147,8 +150,13 @@ def evaluate_bootstrap_entry(state: dict, symbol: str, category: str,
     if ltp <= 0:
         return EntryDecision(False, "", 0, {}, "NO_LTP")
 
-    option_type, direction, bias_details, dir_cfg = _resolve_direction_for(
-        state, symbol, category, strategy_id)
+    if forced_side in ("CE", "PE"):
+        option_type = forced_side
+        direction   = "BULLISH" if forced_side == "CE" else "BEARISH"
+        bias_details = {"mode": "nd_threshold_cross", "forced_side": forced_side}
+    else:
+        option_type, direction, bias_details, dir_cfg = _resolve_direction_for(
+            state, symbol, category, strategy_id)
 
     # Per-strategy Entry Filters decide whether to enter (direction never discards).
     passed, reason = check_strategy_entry_filters(state, symbol, option_type, strategy_id)
