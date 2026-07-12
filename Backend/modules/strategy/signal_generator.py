@@ -111,6 +111,17 @@ def _all_strikes_ticked(state: dict, symbol: str, since_epoch: float) -> bool:
     return all(_tick_is_fresh(leg.get("ltpc", {}).get("ltt", 0), since_epoch) for leg in legs)
 
 
+def _all_stocks_ticked(state: dict, since_epoch: float) -> bool:
+    # True once EVERY constituent stock has a live post-open tick, so the
+    # leaderboard ranking (top gainer / loser) is built from complete data
+    # rather than whichever stocks happened to print first. Bounded caller-side.
+    with state["locks"]["market_data"]:
+        stocks = list(state["market_data"]["stocks"].values())
+    if not stocks:
+        return False
+    return all(_tick_is_fresh(d.get("ltt", 0), since_epoch) for d in stocks)
+
+
 def _try_bootstrap(state: dict) -> None:
     # Fires once at market open (9:15) to enter the top gainer and top loser.
     # Only allowed within the configured entry window after market open —
@@ -163,6 +174,16 @@ def _try_bootstrap(state: dict) -> None:
         with state["locks"]["market_data"]:
             if state["market_data"]["leaderboard"].get("last_updated", 0.0) == 0.0:
                 return
+
+    # Optional gate: WAIT for every constituent stock to receive a post-open tick
+    # before selecting the top gainer/loser, so the ranking is built from complete
+    # data (not just whichever names printed first). Timed wait, never a rejection —
+    # once all_stocks_timeout_seconds elapses, proceed with whatever has ticked.
+    wait_all_stocks    = bool(entry_cfg.get("wait_for_all_stocks", False))
+    all_stocks_timeout = float(entry_cfg.get("all_stocks_timeout_seconds", 30) or 0)
+    if wait_all_stocks and seconds_since_open < all_stocks_timeout \
+            and not _all_stocks_ticked(state, market_open_time.timestamp()):
+        return  # keep waiting for every stock to tick (bounded by all_stocks_timeout)
 
     with state["locks"]["market_data"]:
         gainers = state["market_data"]["leaderboard"].get("top_gainers", [])

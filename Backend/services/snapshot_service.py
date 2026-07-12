@@ -38,6 +38,48 @@ _IST = ZoneInfo("Asia/Kolkata")
 _log = logger.bind(module="SNAP")
 
 
+def _snap_tick_fresh(ltt_value, since_epoch: float) -> bool:
+    # True if a stock's last-trade-time is at/after market open (a real post-open
+    # tick has landed). Handles both epoch-seconds and epoch-milliseconds feeds.
+    try:
+        ltt = float(ltt_value)
+    except (TypeError, ValueError):
+        return False
+    if ltt <= 0:
+        return False
+    if ltt > 1e12:              # epoch milliseconds -> seconds
+        ltt /= 1000.0
+    return ltt >= since_epoch
+
+
+def _market_open_epoch(state: Dict[str, Any], current_time: datetime) -> float:
+    # Absolute epoch (seconds) of today's configured market open, in IST.
+    # Tolerates either config shape (timing.* or market.timing.*); defaults to
+    # the standard NSE open 09:15:00 if the key is absent.
+    cfg    = state.get("config", {})
+    timing = cfg.get("timing") or cfg.get("market", {}).get("timing", {})
+    mo     = timing.get("market_open", "09:15:00")
+    try:
+        h, m, s = map(int, mo.split(":"))
+    except Exception:
+        h, m, s = 9, 15, 0
+    return current_time.replace(hour=h, minute=m, second=s, microsecond=0).timestamp()
+
+
+def _stock_tick_readiness(state: Dict[str, Any], mo_epoch: float):
+    # Returns (ready, total): how many stocks have BOTH a fresh post-open tick and
+    # a broker-sent open price (> 0). The market-open snapshot waits for all of
+    # these before it captures, so no stock is frozen on a stale pre-open value.
+    ready = 0
+    total = 0
+    with state["locks"]["market_data"]:
+        for d in state["market_data"]["stocks"].values():
+            total += 1
+            if _snap_tick_fresh(d.get("ltt", 0), mo_epoch) and float(d.get("open", 0) or 0) > 0:
+                ready += 1
+    return ready, total
+
+
 def start_snapshot_service(state: Dict[str, Any]) -> bool:
     """Start snapshot service thread."""
     thread = threading.Thread(
@@ -198,16 +240,32 @@ def _check_time_based_snapshots(
                 save_pre_market_settlement_snapshot(state)
                 snapshots_taken["pre_market_settlement_09_10"] = True
 
-    # Market open 09:15
+    # Market open 09:15 — wait until EVERY stock has a fresh post-open tick (and a
+    # broker open price) before capturing, so the leaderboard reflects real opening
+    # moves, not stale pre-open prints. Bounded by all_ticks_timeout_seconds: once
+    # that elapses the snapshot is taken with whatever has arrived. When waiting is
+    # enabled the fire window is widened to guarantee room for the wait to resolve.
     if not snapshots_taken["market_open_09_15"]:
         cfg = snapshot_config.get("market_open_09_15", {})
         if cfg.get("enabled", True):
-            target     = cfg.get("time", "09:15:10")
-            window_sec = cfg.get("window_seconds", 120)
+            target      = cfg.get("time", "09:15:00")
+            window_sec  = cfg.get("window_seconds", 120)
+            wait_all    = bool(cfg.get("wait_for_all_ticks", True))
+            timeout_sec = float(cfg.get("all_ticks_timeout_seconds", 60) or 0)
+            if wait_all:
+                window_sec = max(int(window_sec), int(timeout_sec) + 15)
             if _in_window(target, window_sec):
-                _log.info("market_open_09_15")
-                save_market_open_snapshot(state)
-                snapshots_taken["market_open_09_15"] = True
+                mo_epoch     = _market_open_epoch(state, current_time)
+                elapsed      = current_time.timestamp() - mo_epoch
+                ready, total = _stock_tick_readiness(state, mo_epoch)
+                all_ready    = total > 0 and ready >= total
+                take = (not wait_all) or all_ready or (elapsed >= timeout_sec)
+                if take:
+                    reason = "all ticked" if all_ready else ("timeout" if wait_all else "immediate")
+                    _log.info(f"market_open_09_15 (ready {ready}/{total}, {elapsed:.0f}s, {reason})")
+                    save_market_open_snapshot(state)
+                    snapshots_taken["market_open_09_15"] = True
+                # else: not all stocks ticked yet and within timeout — retry next cycle
 
     # EOD 15:30
     if not snapshots_taken["eod_15_30"]:

@@ -116,7 +116,9 @@
     "market_open_09_15": {
       "enabled": true,
       "time": "09:15:00",
-      "window_seconds": 2,
+      "window_seconds": 120,
+      "wait_for_all_ticks": true,
+      "all_ticks_timeout_seconds": 60,
       "format": "csv",
       "filename": "market_open.csv"
     },

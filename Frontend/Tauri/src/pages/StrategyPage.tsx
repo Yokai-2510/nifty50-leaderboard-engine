@@ -323,6 +323,8 @@ export function StrategyPage() {
           </FormSection>
           <FormSection title="TICK GATES">
             <SwitchField label="Wait for First Tick" desc="Hold entry until the stock has a live post-open tick" keyPath={`strategies.${sid}.entry.wait_for_first_tick`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Wait for ALL Stocks" desc="Wait until every constituent has a post-9:15 tick before ranking the top gainer/loser, so selection uses complete data. Does NOT reject — proceeds after the timeout below." keyPath={`strategies.${sid}.entry.wait_for_all_stocks`} config={config!} onPatch={onPatch} />
+            <InputField label="All-Stocks Timeout" desc="Max seconds to wait for every stock to tick; after this, rank with whatever arrived" keyPath={`strategies.${sid}.entry.all_stocks_timeout_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
             <SwitchField label="Wait for ALL Strikes" desc="Wait until every subscribed strike has a post-9:15 tick (for strike-aggregating direction). Does NOT reject — proceeds after the timeout below." keyPath={`strategies.${sid}.entry.wait_for_all_strikes`} config={config!} onPatch={onPatch} />
             <InputField label="All-Strikes Timeout" desc="Max seconds to wait for strike ticks; after this, fire anyway with whatever arrived" keyPath={`strategies.${sid}.entry.all_strikes_timeout_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
           </FormSection>

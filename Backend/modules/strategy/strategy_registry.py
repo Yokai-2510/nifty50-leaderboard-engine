@@ -155,6 +155,8 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
         block["enabled"] = bool(bootstrap_g.get("enabled", True))
         block["entry"] = {
             "wait_for_first_tick":       bool(bootstrap_g.get("wait_for_first_tick", True)),
+            "wait_for_all_stocks":       False,
+            "all_stocks_timeout_seconds": 30,
             "wait_for_all_strikes":      False,
             "all_strikes_timeout_seconds": 30,
             "fire_after_seconds":        3,
