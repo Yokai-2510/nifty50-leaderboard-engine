@@ -551,3 +551,31 @@ select{appearance:none;cursor:pointer;background-image:url("data:image/svg+xml,%
   .login-container{grid-template-columns:1fr}.login-greeting{display:none}
   .dashboard-bar{flex-wrap:wrap}.dashboard-bar-item{border-right:none;border-bottom:1px solid var(--border);min-width:40%}
 }
+
+/* ── Symbol cell + TradingView chart button ─────────────────── */
+.symbol-cell{display:inline-flex;align-items:center;gap:8px}
+.symbol-cell .sym{font-weight:600;letter-spacing:.01em}
+
+.tv-btn{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:22px;height:22px;flex:0 0 22px;
+  border:1px solid var(--border);border-radius:var(--radius-sm,5px);
+  background:var(--bg-muted);color:var(--text-secondary);
+  cursor:pointer;text-decoration:none;
+  transition:all var(--transition);
+}
+.tv-btn:hover{
+  background:var(--accent-soft);border-color:var(--accent);color:var(--accent);
+  transform:translateY(-1px);
+}
+.tv-btn:active{transform:scale(.94)}
+.tv-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.tv-btn svg{width:12px;height:12px;display:block}
+
+/* underlying-only fallback (exact option contract couldn't be resolved) */
+.tv-btn.approx{opacity:.5;border-style:dashed}
+.tv-btn.approx:hover{opacity:1}
+
+/* row hover makes the button pop, so it reads as actionable */
+tr:hover .tv-btn{border-color:var(--border-hover);color:var(--text)}
+tr:hover .tv-btn:hover{border-color:var(--accent);color:var(--accent)}

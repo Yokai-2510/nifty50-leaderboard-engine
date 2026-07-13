@@ -3,28 +3,44 @@ import { useRuntimeActions } from "../state/RuntimeContext";
 import type { ControlResult, PositionRecord } from "../types";
 import { tradingViewUrl, isContractLink } from "../tradingview";
 
-/* ── Symbol cell + TradingView chart link ────────────────────── */
+/* ── Candlestick glyph (inherits currentColor, crisp at any size) ── */
+function CandlestickIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <g stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+        <line x1="5" y1="1.5" x2="5" y2="14.5" />
+        <line x1="11" y1="3" x2="11" y2="13" />
+      </g>
+      <rect x="3" y="4.5" width="4" height="6.5" rx="1" fill="currentColor" />
+      <rect x="9" y="6.5" width="4" height="4.5" rx="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+/* ── Symbol cell + TradingView chart button ──────────────────── */
 export function SymbolCell({ pos }: { pos: PositionRecord }) {
   const inst = (pos.instrument_details ?? {}) as Record<string, unknown>;
   const label = String(inst.symbol ?? inst.trading_symbol ?? "-");
   const url = tradingViewUrl(inst);
   const exact = isContractLink(inst);
+  const contract = String(inst.trading_symbol ?? label);
 
   return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-      <span style={{ fontWeight: 600 }}>{label}</span>
+    <span className="symbol-cell">
+      <span className="sym">{label}</span>
       {url ? (
         <a
+          className={`tv-btn${exact ? "" : " approx"}`}
           href={url}
           target="_blank"
           rel="noopener noreferrer"
+          aria-label={`Open ${contract} chart on TradingView`}
           title={exact
-            ? `Open ${String(inst.trading_symbol)} on TradingView`
-            : `Open ${label} (underlying) on TradingView — exact contract unavailable`}
+            ? `View ${contract} on TradingView`
+            : `Exact contract unavailable — opens ${label} (underlying) on TradingView`}
           onClick={(e) => e.stopPropagation()}
-          style={{ fontSize: 11, textDecoration: "none", opacity: exact ? 1 : 0.55, lineHeight: 1 }}
         >
-          📈
+          <CandlestickIcon />
         </a>
       ) : null}
     </span>
