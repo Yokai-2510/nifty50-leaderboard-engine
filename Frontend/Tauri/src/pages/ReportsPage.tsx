@@ -22,9 +22,11 @@ const TRADE_COLUMNS = [
   { key: "direction", label: "Direction" },
   { key: "entry_price", label: "Entry" },
   { key: "exit_price", label: "Exit" },
+  { key: "quantity", label: "Qty" },
+  { key: "entry_amount", label: "Entry Amt" },
+  { key: "exit_amount", label: "Exit Amt" },
   { key: "entry_time", label: "Entry Time" },
   { key: "exit_time", label: "Exit Time" },
-  { key: "quantity", label: "Qty" },
   { key: "pnl", label: "PnL" },
   { key: "pnl_pct", label: "PnL %" },
   { key: "trigger", label: "Trigger" },
@@ -94,11 +96,14 @@ function tradeRowFields(pos: PositionRecord): Record<string, unknown> {
     option_type: inst.option_type ?? "",
     strike:      inst.strike ?? 0,
     direction:   pd.direction ?? "",
-    entry_price: Number(ent.filled_price ?? 0),
-    exit_price:  Number(ext.filled_price ?? 0),
-    entry_time:  ent.fill_time_ist ?? "",
-    exit_time:   ext.fill_time_ist ?? "",
-    quantity:    Number(inst.quantity ?? 0),
+    entry_price:  Number(ent.filled_price ?? 0),
+    exit_price:   Number(ext.filled_price ?? 0),
+    // Rupee value of each leg: fill price × quantity (capital in / proceeds out).
+    entry_amount: Number(ent.filled_price ?? 0) * Number(inst.quantity ?? 0),
+    exit_amount:  Number(ext.filled_price ?? 0) * Number(inst.quantity ?? 0),
+    entry_time:   ent.fill_time_ist ?? "",
+    exit_time:    ext.fill_time_ist ?? "",
+    quantity:     Number(inst.quantity ?? 0),
     pnl:         Number(stat.final_pnl ?? stat.pnl ?? 0),
     pnl_pct:     Number(stat.final_pnl_pct ?? stat.pnl_pct ?? 0),
     trigger:     ext.trigger ?? "",
@@ -170,6 +175,15 @@ function renderCellValue(col: { key: string }, row: Record<string, unknown>): Re
 
   if (col.key === "entry_time" || col.key === "exit_time") {
     return <span className="text-mono text-xs">{formatReportTime(val)}</span>;
+  }
+  // Rupee leg values: capital deployed on entry / proceeds received on exit.
+  if (col.key === "entry_amount" || col.key === "exit_amount") {
+    const v = Number(val ?? 0);
+    return (
+      <span style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+        {v > 0 ? formatRupee(v) : "-"}
+      </span>
+    );
   }
   if (col.key === "status") {
     const s = String(val ?? "-");

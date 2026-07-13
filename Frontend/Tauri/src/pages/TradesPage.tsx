@@ -46,10 +46,32 @@ export function DetailPanel({ pos }: { pos: PositionRecord }) {
     switch (cat) {
       case "position":
         return pos.position_details ?? {};
-      case "entry":
-        return pos.entry_details ?? {};
-      case "exit":
-        return pos.exit_details ?? {};
+      case "entry": {
+        // Entry amount = actual capital deployed (fill price × quantity).
+        const ed  = pos.entry_details ?? {};
+        const qty = Number(pos.instrument_details?.quantity ?? 0);
+        const px  = Number(ed.filled_price ?? 0);
+        return {
+          ...ed,
+          quantity:     qty || "-",
+          entry_amount: px > 0 && qty > 0 ? formatRupee(px * qty) : "-",
+        };
+      }
+      case "exit": {
+        // Exit amount = proceeds received (fill price × quantity).
+        const xd  = pos.exit_details ?? {};
+        const ed  = pos.entry_details ?? {};
+        const qty = Number(pos.instrument_details?.quantity ?? 0);
+        const xpx = Number(xd.filled_price ?? 0);
+        const epx = Number(ed.filled_price ?? 0);
+        return {
+          ...xd,
+          quantity:     qty || "-",
+          exit_amount:  xpx > 0 && qty > 0 ? formatRupee(xpx * qty) : "-",
+          entry_amount: epx > 0 && qty > 0 ? formatRupee(epx * qty) : "-",
+          net_amount:   xpx > 0 && epx > 0 && qty > 0 ? formatRupee((xpx - epx) * qty) : "-",
+        };
+      }
       case "stats":
         return pos.position_stats ?? {};
       case "signal": {
@@ -218,7 +240,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
     setTimeout(() => setToast(null), 4000);
   }
 
-  const CLOSED_COL_COUNT = 13;
+  const CLOSED_COL_COUNT = 16;
 
   return (
     <div className="page-stack">
@@ -247,7 +269,9 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                   <th>Strike</th>
                   <th>Entry</th>
                   <th>LTP</th>
-                  <th>Lots</th>
+                  <th>Qty</th>
+                  <th>Entry Amt</th>
+                  <th>Current Amt</th>
                   <th>PnL %</th>
                   <th>P&amp;L</th>
                   <th>Entry Time</th>
@@ -258,7 +282,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
               <tbody>
                 {active.length === 0 ? (
                   <tr>
-                    <td colSpan={12} style={{ textAlign: "center", padding: "40px 16px" }}>
+                    <td colSpan={14} style={{ textAlign: "center", padding: "40px 16px" }}>
                       <span className="text-muted">No active positions</span>
                     </td>
                   </tr>
@@ -285,6 +309,12 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                         <td>{formatRupee(entry.filled_price ?? 0)}</td>
                         <td>{formatRupee(stats.current_ltp ?? 0)}</td>
                         <td>{instrument.quantity ?? "-"}</td>
+                        <td style={{ fontWeight: 600 }}>
+                          {formatRupee(Number(entry.filled_price ?? 0) * Number(instrument.quantity ?? 0))}
+                        </td>
+                        <td>
+                          {formatRupee(Number(stats.current_ltp ?? 0) * Number(instrument.quantity ?? 0))}
+                        </td>
                         <td className={pnlPct >= 0 ? "text-success" : "text-danger"} style={{ fontWeight: 700 }}>
                           {formatPnlPct(pnlPct)}
                         </td>
@@ -329,6 +359,9 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                   <th>Strike</th>
                   <th>Entry</th>
                   <th>Exit</th>
+                  <th>Qty</th>
+                  <th>Entry Amt</th>
+                  <th>Exit Amt</th>
                   <th>PnL %</th>
                   <th>P&amp;L</th>
                   <th>Trigger</th>
@@ -364,6 +397,13 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                         <td>{instrument.strike ?? "-"}</td>
                         <td>{formatRupee(entry.filled_price ?? 0)}</td>
                         <td>{formatRupee(exit.filled_price ?? 0)}</td>
+                        <td>{instrument.quantity ?? "-"}</td>
+                        <td style={{ fontWeight: 600 }}>
+                          {formatRupee(Number(entry.filled_price ?? 0) * Number(instrument.quantity ?? 0))}
+                        </td>
+                        <td style={{ fontWeight: 600 }}>
+                          {formatRupee(Number(exit.filled_price ?? 0) * Number(instrument.quantity ?? 0))}
+                        </td>
                         <td className={pnlPct >= 0 ? "text-success" : "text-danger"}>{formatPnlPct(pnlPct)}</td>
                         <td className={(stats.final_pnl ?? stats.pnl ?? 0) >= 0 ? "text-success" : "text-danger"} style={{ fontWeight: 700 }}>
                           {formatRupee(stats.final_pnl ?? stats.pnl ?? 0)}
