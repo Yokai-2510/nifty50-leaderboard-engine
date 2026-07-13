@@ -1,6 +1,35 @@
 import { useEffect, useState } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 import type { ControlResult, PositionRecord } from "../types";
+import { tradingViewUrl, isContractLink } from "../tradingview";
+
+/* ── Symbol cell + TradingView chart link ────────────────────── */
+export function SymbolCell({ pos }: { pos: PositionRecord }) {
+  const inst = (pos.instrument_details ?? {}) as Record<string, unknown>;
+  const label = String(inst.symbol ?? inst.trading_symbol ?? "-");
+  const url = tradingViewUrl(inst);
+  const exact = isContractLink(inst);
+
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      <span style={{ fontWeight: 600 }}>{label}</span>
+      {url ? (
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={exact
+            ? `Open ${String(inst.trading_symbol)} on TradingView`
+            : `Open ${label} (underlying) on TradingView — exact contract unavailable`}
+          onClick={(e) => e.stopPropagation()}
+          style={{ fontSize: 11, textDecoration: "none", opacity: exact ? 1 : 0.55, lineHeight: 1 }}
+        >
+          📈
+        </a>
+      ) : null}
+    </span>
+  );
+}
 
 /* ── Position Detail Modal (active trades — tab-based) ─────── */
 function PositionDetailModal({ pos, onClose }: { pos: PositionRecord; onClose: () => void }) {
@@ -298,7 +327,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
 
                     return (
                       <tr key={id}>
-                        <td style={{ fontWeight: 600 }}>{instrument.symbol ?? instrument.trading_symbol ?? "-"}</td>
+                        <td><SymbolCell pos={pos} /></td>
                         <td><span className="badge blue" style={{ fontSize: 10 }}>{strategyLabel(meta.strategy_id)}</span></td>
                         <td>
                           <span className={`badge ${instrument.option_type === "CE" ? "green" : "red"}`}>
@@ -391,7 +420,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                     return [
                       <tr key={id} style={{ cursor: "pointer" }}>
                         <td><span className="badge yellow">{(meta.mode ?? "paper").toUpperCase()}</span></td>
-                        <td>{instrument.symbol ?? instrument.trading_symbol ?? "-"}</td>
+                        <td><SymbolCell pos={pos} /></td>
                         <td><span className="badge blue" style={{ fontSize: 10 }}>{strategyLabel(meta.strategy_id)}</span></td>
                         <td><span className={`badge ${instrument.option_type === "CE" ? "green" : "red"}`}>{instrument.option_type ?? "-"}</span></td>
                         <td>{instrument.strike ?? "-"}</td>

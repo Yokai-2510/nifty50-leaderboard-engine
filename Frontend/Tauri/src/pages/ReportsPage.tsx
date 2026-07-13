@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 import type { PositionRecord } from "../types";
-import { DetailPanel } from "./TradesPage";
+import { DetailPanel, SymbolCell } from "./TradesPage";
 
 type ReportTab = "overview" | "trades" | "signals" | "strategy";
 
@@ -382,7 +382,11 @@ export function ReportsPage() {
                     return [
                       <tr key={id}>
                         {TRADE_COLUMNS.map((col) => (
-                          <td key={col.key}>{renderCellValue(col, row)}</td>
+                          <td key={col.key}>
+                            {col.key === "symbol"
+                              ? <SymbolCell pos={pos} />
+                              : renderCellValue(col, row)}
+                          </td>
                         ))}
                         <td>
                           <button type="button" className="btn ghost mini"
