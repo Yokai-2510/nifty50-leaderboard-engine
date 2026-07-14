@@ -374,6 +374,29 @@ export function StrategyPage() {
           <InputField label="Min LTP" keyPath="entry_filters.premium.min_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
           <InputField label="Max LTP" keyPath="entry_filters.premium.max_ltp" config={config!} onPatch={onPatch} type="number" suffix="INR" />
         </FormSection>
+
+        <FormSection title="STALE TICK GUARD">
+          <SwitchField
+            label="Stale Tick Guard"
+            desc="Master switch. Blocks entry when the option's live data looks untrustworthy. Entry is always priced at the ASK, never the last-traded price."
+            keyPath="entry_filters.stale_tick_guard.enabled" config={config!} onPatch={onPatch} />
+          <SwitchField
+            label="Require Two-Sided Quote"
+            desc="Reject if there is no live bid AND ask. Keep ON — this is the real protection."
+            keyPath="entry_filters.stale_tick_guard.require_two_sided_quote" config={config!} onPatch={onPatch} />
+          <InputField
+            label="Max Spread"
+            desc="Reject if (ask − bid) / ask exceeds this. FRACTION, not percent: 0.15 = 15%. The genuine liquidity guard — keep it tight."
+            keyPath="entry_filters.stale_tick_guard.max_spread_pct" config={config!} onPatch={onPatch} type="number" width="md" />
+          <InputField
+            label="Max Trade Age"
+            desc="Reject if the option's LAST TRADE is older than this. Thin options (COALINDIA, ONGC) don't print every 30s — too low and they can never enter. 300000 = 5 min."
+            keyPath="entry_filters.stale_tick_guard.max_trade_age_ms" config={config!} onPatch={onPatch} type="number" suffix="ms" width="md" />
+          <InputField
+            label="LTP-vs-Book Tolerance"
+            desc="Reject if the last-traded price drifts this far outside the live bid/ask. FRACTION: 0.50 = 50%. Safe to keep loose — you buy at the ask, so a stale LTP cannot affect your fill."
+            keyPath="entry_filters.stale_tick_guard.ltp_book_tolerance_pct" config={config!} onPatch={onPatch} type="number" width="md" />
+        </FormSection>
         {entryFiltersSection(sid)}
       </>
     );

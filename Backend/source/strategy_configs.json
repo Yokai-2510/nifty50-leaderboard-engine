@@ -15,6 +15,14 @@
   },
   "entry_filters": {
     "_doc": "Sequential pre-signal gate. Each sub-filter is independently toggled. Order applied: bootstrap_orders \u2192 change_pct_threshold \u2192 discard_overtakes \u2192 spread \u2192 premium \u2192 volume.",
+    "stale_tick_guard": {
+      "_doc": "Final quote-sanity gate before an entry order. Entry is ALWAYS priced at the ASK, never the last-traded price, so a stale LTP cannot affect the fill. The real protections are require_two_sided_quote (a live book must exist) and max_spread_pct (liquidity). max_trade_age_ms and ltp_book_tolerance_pct only look at the LAST TRADE, which on thin options (COALINDIA, ONGC, WIPRO) is routinely old while the book stays live \u2014 keep them loose or they reject perfectly tradeable setups. max_spread_pct and ltp_book_tolerance_pct are FRACTIONS (0.15 = 15%).",
+      "enabled": true,
+      "require_two_sided_quote": true,
+      "max_spread_pct": 0.15,
+      "max_trade_age_ms": 300000,
+      "ltp_book_tolerance_pct": 0.5
+    },
     "bootstrap_orders": {
       "_doc": "Fire signals at market open (09:15) without waiting for an overtake. Fires once per session for top GAINER and top LOSER. wait_for_first_tick: skip if leaderboard has no live price yet.",
       "enabled": true,
