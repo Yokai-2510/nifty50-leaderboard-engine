@@ -158,15 +158,8 @@ function Sec({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Metric({ label, value, sub, cls }: { label: string; value: ReactNode; sub?: ReactNode; cls?: string }) {
-  return (
-    <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 6, padding: "10px 14px", minWidth: 150 }}>
-      <div className="text-muted" style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 3 }}>{label}</div>
-      <div className={cls ?? ""} style={{ fontSize: 16, fontWeight: 700, fontFamily: "var(--font-mono)" }}>{value}</div>
-      {sub ? <div className="text-muted text-xs" style={{ marginTop: 2 }}>{sub}</div> : null}
-    </div>
-  );
-}
+/* Sections render only rows whose data actually exists — a historical CSV
+   record shows a compact panel instead of a wall of dashes and ₹0.00. */
 
 export function DetailPanel({ pos }: { pos: PositionRecord }) {
   const [cat, setCat] = useState<DetailCategory>("performance");
@@ -202,36 +195,31 @@ export function DetailPanel({ pos }: { pos: PositionRecord }) {
       case "performance": {
         // Capture ratio: how much of the best excursion was actually kept.
         const capture = mfePct > 0 ? Math.max(0, Math.min(150, (pnlPct / mfePct) * 100)) : null;
+        const realistic = st.final_pnl_realistic ?? st.pnl_realistic;
+        const hasPeak = peak > 0 && entryPx > 0;
+        const hasLow  = low > 0 && entryPx > 0;
+        const hasExcursion = hasPeak || hasLow || mfePct !== 0 || maePct !== 0;
         return (
           <>
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 14 }}>
-              <Metric label={isOpen ? "Live P&L" : "Net P&L"} cls={cls(pnl)}
-                value={formatRupee(pnl)} sub={formatPnlPct(pnlPct)} />
-              <Metric label="Max Favorable" cls="text-success"
-                value={`+${mfePct.toFixed(2)}%`}
-                sub={peak > 0 && entryPx > 0 ? `peak ${formatRupee(peak)} → ${formatRupee((peak - entryPx) * qty)}` : "—"} />
-              <Metric label="Max Adverse" cls="text-danger"
-                value={`${maePct.toFixed(2)}%`}
-                sub={low > 0 && entryPx > 0 ? `low ${formatRupee(low)} → ${formatRupee((low - entryPx) * qty)}` : "—"} />
-              <Metric label="Capture"
-                value={capture === null ? "—" : `${capture.toFixed(0)}%`}
-                sub="of best move kept" />
-            </div>
+            <Sec title="Result">
+              <KV label={isOpen ? "Live P&L" : "Net P&L"} value={`${formatRupee(pnl)}   (${formatPnlPct(pnlPct)})`} cls={cls(pnl)} />
+              {realistic != null ? <KV label="P&L After Charges" value={formatRupee(Number(realistic))} cls={cls(Number(realistic))} /> : null}
+              {Number(st.charges_simulated ?? 0) > 0 ? <KV label="Charges (simulated)" value={formatRupee(Number(st.charges_simulated))} /> : null}
+              {hasExcursion ? <KV label="Max Favorable (MFE)" value={`+${mfePct.toFixed(2)}%${hasPeak ? `   ${formatRupee((peak - entryPx) * qty)}` : ""}`} cls="text-success" /> : null}
+              {hasExcursion ? <KV label="Max Adverse (MAE)" value={`${maePct.toFixed(2)}%${hasLow ? `   ${formatRupee((low - entryPx) * qty)}` : ""}`} cls="text-danger" /> : null}
+              {capture !== null ? <KV label="Capture of Best Move" value={`${capture.toFixed(0)}%`} /> : null}
+            </Sec>
             <Sec title="Premium Journey">
-              <KV label="Entry" value={`${formatRupee(entryPx)} @ ${fmtClock(ed.fill_time_ist)}`} />
-              <KV label="Peak (best)" value={peak > 0 ? `${formatRupee(peak)} @ ${fmtClock(ohlc.high_time_ist)}` : "—"} cls="text-success" />
-              <KV label="Low (worst)" value={low > 0 ? `${formatRupee(low)} @ ${fmtClock(ohlc.low_time_ist)}` : "—"} cls="text-danger" />
-              <KV label={isOpen ? "Last (live)" : "Exit"} value={exitPx > 0 ? `${formatRupee(exitPx)} @ ${fmtClock(isOpen ? undefined : xd.fill_time_ist) === "—" ? "now" : fmtClock(xd.fill_time_ist)}` : "—"} />
+              {entryPx > 0 ? <KV label="Entry" value={`${formatRupee(entryPx)} @ ${fmtClock(ed.fill_time_ist)}`} /> : null}
+              {hasPeak ? <KV label="Peak (best)" value={`${formatRupee(peak)} @ ${fmtClock(ohlc.high_time_ist)}`} cls="text-success" /> : null}
+              {hasLow ? <KV label="Low (worst)" value={`${formatRupee(low)} @ ${fmtClock(ohlc.low_time_ist)}`} cls="text-danger" /> : null}
+              {exitPx > 0 ? <KV label={isOpen ? "Last (live)" : "Exit"} value={`${formatRupee(exitPx)}${!isOpen && fmtClock(xd.fill_time_ist) !== "—" ? ` @ ${fmtClock(xd.fill_time_ist)}` : ""}`} /> : null}
             </Sec>
-            <Sec title="Money">
-              <KV label="Entry Amount" value={entryPx > 0 ? formatRupee(entryPx * qty) : "—"} />
-              <KV label={isOpen ? "Current Amount" : "Exit Amount"} value={exitPx > 0 ? formatRupee(exitPx * qty) : "—"} />
-              <KV label="Charges (simulated)" value={st.charges_simulated != null ? formatRupee(Number(st.charges_simulated)) : "—"} />
-              <KV label="P&L After Charges" value={st.final_pnl_realistic != null || st.pnl_realistic != null ? formatRupee(Number(st.final_pnl_realistic ?? st.pnl_realistic)) : "—"} cls={cls(Number(st.final_pnl_realistic ?? st.pnl_realistic ?? 0))} />
-            </Sec>
-            <Sec title="Timing">
-              <KV label="Holding Time" value={fmtDur(st.holding_time_seconds)} />
-              <KV label="Ticks Observed" value={st.price_updates_count != null ? Number(st.price_updates_count).toLocaleString("en-IN") : "—"} />
+            <Sec title="Money & Time">
+              {entryPx > 0 ? <KV label="Entry Amount" value={formatRupee(entryPx * qty)} /> : null}
+              {exitPx > 0 ? <KV label={isOpen ? "Current Amount" : "Exit Amount"} value={formatRupee(exitPx * qty)} /> : null}
+              {Number(st.holding_time_seconds ?? 0) > 0 ? <KV label="Holding Time" value={fmtDur(st.holding_time_seconds)} /> : null}
+              {Number(st.price_updates_count ?? 0) > 0 ? <KV label="Ticks Observed" value={Number(st.price_updates_count).toLocaleString("en-IN")} /> : null}
             </Sec>
           </>
         );
@@ -242,26 +230,26 @@ export function DetailPanel({ pos }: { pos: PositionRecord }) {
         return (
           <>
             <Sec title="Prices">
-              <KV label="Signal Price" value={formatRupee(Number(ed.signal_price ?? 0))} />
-              <KV label="Order Price (limit)" value={formatRupee(Number(ed.order_price ?? 0))} />
+              {Number(ed.signal_price ?? 0) > 0 ? <KV label="Signal Price" value={formatRupee(Number(ed.signal_price))} /> : null}
+              {Number(ed.order_price ?? 0) > 0 ? <KV label="Order Price (limit)" value={formatRupee(Number(ed.order_price))} /> : null}
               <KV label="Filled Price" value={formatRupee(entryPx)} />
-              <KV label="Slippage vs Signal" value={slip === null ? "—" : `${slip >= 0 ? "+" : ""}${slip.toFixed(2)} (${((slip / Number(ed.signal_price)) * 100).toFixed(2)}%)`} cls={slip !== null && slip > 0 ? "text-danger" : "text-success"} />
-              <KV label="Spot at Entry" value={formatRupee(Number(ed.spot_price ?? 0))} />
+              {slip !== null ? <KV label="Slippage vs Signal" value={`${slip >= 0 ? "+" : ""}${slip.toFixed(2)} (${((slip / Number(ed.signal_price)) * 100).toFixed(2)}%)`} cls={slip > 0 ? "text-danger" : "text-success"} /> : null}
+              {Number(ed.spot_price ?? 0) > 0 ? <KV label="Spot at Entry" value={formatRupee(Number(ed.spot_price))} /> : null}
             </Sec>
             <Sec title="Size">
-              <KV label="Quantity" value={`${qty}  (${dash(inst.lots)} lot × ${dash(inst.lot_size)})`} />
-              <KV label="Capital Deployed" value={entryPx > 0 ? formatRupee(entryPx * qty) : "—"} />
+              <KV label="Quantity" value={Number(inst.lots ?? 0) > 0 && Number(inst.lot_size ?? 0) > 0 ? `${qty}  (${inst.lots} lot × ${inst.lot_size})` : String(qty)} />
+              {entryPx > 0 ? <KV label="Capital Deployed" value={formatRupee(entryPx * qty)} /> : null}
             </Sec>
             <Sec title="Timeline">
-              <KV label="Signal" value={fmtClock(ed.signal_time_ist)} />
-              <KV label="Fill" value={fmtClock(ed.fill_time_ist)} />
-              <KV label="Signal → Fill" value={fmtMs(lat.signal_to_fill_ms)} />
+              {fmtClock(ed.signal_time_ist) !== "—" ? <KV label="Signal" value={fmtClock(ed.signal_time_ist)} /> : null}
+              {fmtClock(ed.fill_time_ist) !== "—" ? <KV label="Fill" value={fmtClock(ed.fill_time_ist)} /> : null}
+              {lat.signal_to_fill_ms != null ? <KV label="Signal → Fill" value={fmtMs(lat.signal_to_fill_ms)} /> : null}
             </Sec>
             <Sec title="Order">
-              <KV label="Status" value={dash(ed.status)} cls={ed.status === "FILLED" ? "text-success" : "text-danger"} />
-              <KV label="Broker Confirmed" value={yesNo(ed.broker_confirmed)} />
-              <KV label="Order ID" value={dash(ed.order_id)} />
-              {ed.rejection_reason ? <KV label="Rejection" value={String(ed.rejection_reason)} cls="text-danger" /> : null}
+              {ed.status ? <KV label="Status" value={dash(ed.status)} cls={ed.status === "FILLED" ? "text-success" : "text-danger"} /> : null}
+              {ed.broker_confirmed != null ? <KV label="Broker Confirmed" value={yesNo(ed.broker_confirmed)} /> : null}
+              {ed.order_id ? <KV label="Order ID" value={String(ed.order_id)} /> : null}
+              {ed.rejection_reason && ed.rejection_reason !== "None" ? <KV label="Rejection" value={String(ed.rejection_reason)} cls="text-danger" /> : null}
             </Sec>
           </>
         );
@@ -275,24 +263,24 @@ export function DetailPanel({ pos }: { pos: PositionRecord }) {
           <>
             <Sec title="Trigger">
               <KV label="Trigger" value={<span className="badge yellow" style={{ fontSize: 10 }}>{dash(xd.trigger)}</span>} />
-              <KV label="Trigger Price" value={formatRupee(trigPx)} />
-              <KV label="Trigger Time" value={fmtClock(xd.trigger_time_ist)} />
+              {trigPx > 0 ? <KV label="Trigger Price" value={formatRupee(trigPx)} /> : null}
+              {fmtClock(xd.trigger_time_ist) !== "—" ? <KV label="Trigger Time" value={fmtClock(xd.trigger_time_ist)} /> : null}
             </Sec>
             <Sec title="Prices">
-              <KV label="Order Price (limit)" value={formatRupee(Number(xd.order_price ?? 0))} />
+              {Number(xd.order_price ?? 0) > 0 ? <KV label="Order Price (limit)" value={formatRupee(Number(xd.order_price))} /> : null}
               <KV label="Filled Price" value={formatRupee(exitPx)} />
-              <KV label="Slippage vs Trigger" value={slip === null ? "—" : `${slip >= 0 ? "+" : ""}${slip.toFixed(2)}`} cls={slip !== null && slip < 0 ? "text-danger" : "text-success"} />
-              <KV label="Proceeds" value={exitPx > 0 ? formatRupee(exitPx * qty) : "—"} />
+              {slip !== null ? <KV label="Slippage vs Trigger" value={`${slip >= 0 ? "+" : ""}${slip.toFixed(2)}`} cls={slip < 0 ? "text-danger" : "text-success"} /> : null}
+              {exitPx > 0 ? <KV label="Proceeds" value={formatRupee(exitPx * qty)} /> : null}
             </Sec>
             <Sec title="Timeline">
-              <KV label="Fill" value={fmtClock(xd.fill_time_ist)} />
-              <KV label="Trigger → Fill" value={fmtMs(lat.trigger_to_exit_fill_ms)} />
+              {fmtClock(xd.fill_time_ist) !== "—" ? <KV label="Fill" value={fmtClock(xd.fill_time_ist)} /> : null}
+              {lat.trigger_to_exit_fill_ms != null ? <KV label="Trigger → Fill" value={fmtMs(lat.trigger_to_exit_fill_ms)} /> : null}
             </Sec>
             <Sec title="Order">
-              <KV label="Status" value={dash(xd.status)} cls={xd.status === "FILLED" ? "text-success" : "text-danger"} />
-              <KV label="Broker Confirmed" value={yesNo(xd.broker_confirmed)} />
-              <KV label="Order ID" value={dash(xd.order_id)} />
-              <KV label="Retries" value={String(xd.retry_count ?? 0)} />
+              {xd.status ? <KV label="Status" value={dash(xd.status)} cls={xd.status === "FILLED" ? "text-success" : "text-danger"} /> : null}
+              {xd.broker_confirmed != null ? <KV label="Broker Confirmed" value={yesNo(xd.broker_confirmed)} /> : null}
+              {xd.order_id ? <KV label="Order ID" value={String(xd.order_id)} /> : null}
+              {Number(xd.retry_count ?? 0) > 0 ? <KV label="Retries" value={String(xd.retry_count)} /> : null}
               {xd.manual_source ? <KV label="Manual Source" value={String(xd.manual_source)} /> : null}
             </Sec>
           </>
@@ -309,18 +297,24 @@ export function DetailPanel({ pos }: { pos: PositionRecord }) {
           </Sec>
         );
         if (sid === "nd_threshold") {
-          const da = Number(bias.da ?? ot.da ?? 0);
+          const ndv = bias.nd ?? ot.nd;
+          const thr = bias.threshold ?? ot.threshold;
+          const dvv = bias.dv ?? ot.dv;
+          const dav = bias.da ?? ot.da;
+          const hasAny = ndv != null || dvv != null || dav != null;
           return (
             <>
               {header}
-              <Sec title="ND Crossing">
-                <KV label="Net Delta at Cross" value={fmtFlow(bias.nd ?? ot.nd)} />
-                <KV label="Threshold" value={fmtFlow(bias.threshold ?? ot.threshold)} />
-                <KV label="Side Taken" value={dash(bias.side ?? ot.side)} />
-                <KV label="Velocity (DV) at Signal" value={fmtFlow(bias.dv ?? ot.dv)} cls={Number(bias.dv ?? ot.dv ?? 0) >= 0 ? "text-success" : "text-danger"} />
-                <KV label="Acceleration (DA) at Signal" value={fmtFlow(bias.da ?? ot.da)} cls={da >= 0 ? "text-success" : "text-danger"} />
-                <KV label="Flow State" value={da >= 0 ? "building" : "decaying ⚠"} cls={da >= 0 ? "text-success" : "text-danger"} />
-              </Sec>
+              {hasAny ? (
+                <Sec title="ND Crossing">
+                  {ndv != null ? <KV label="Net Delta at Cross" value={fmtFlow(ndv)} /> : null}
+                  {thr != null ? <KV label="Threshold" value={fmtFlow(thr)} /> : null}
+                  {(bias.side ?? ot.side) ? <KV label="Side Taken" value={dash(bias.side ?? ot.side)} /> : null}
+                  {dvv != null ? <KV label="Velocity (DV) at Signal" value={fmtFlow(dvv)} cls={Number(dvv) >= 0 ? "text-success" : "text-danger"} /> : null}
+                  {dav != null ? <KV label="Acceleration (DA) at Signal" value={fmtFlow(dav)} cls={Number(dav) >= 0 ? "text-success" : "text-danger"} /> : null}
+                  {dav != null ? <KV label="Flow State at Entry" value={Number(dav) >= 0 ? "building" : "decaying ⚠"} cls={Number(dav) >= 0 ? "text-success" : "text-danger"} /> : null}
+                </Sec>
+              ) : <span className="text-muted text-xs">Signal metrics were not recorded for this position.</span>}
             </>
           );
         }
@@ -359,25 +353,27 @@ export function DetailPanel({ pos }: { pos: PositionRecord }) {
       case "risk": {
         return (
           <>
-            <Sec title="Risk Levels">
-              <KV label="Stop Loss" value={st.stop_loss_price ? formatRupee(Number(st.stop_loss_price)) : "—"} cls="text-danger" />
-              <KV label="Target" value={st.target_price ? formatRupee(Number(st.target_price)) : "—"} cls="text-success" />
-              <KV label="Trailing SL" value={st.trailing_sl_active ? `active @ ${formatRupee(Number(st.trailing_sl_level ?? 0))} (peak ${formatRupee(Number(st.trailing_sl_peak ?? 0))})` : "inactive"} />
-              <KV label="Trailing Target" value={st.trailing_target_active ? `active @ ${formatRupee(Number(st.trailing_target_level ?? 0))}` : "inactive"} />
-            </Sec>
+            {Number(st.stop_loss_price ?? 0) > 0 || Number(st.target_price ?? 0) > 0 || st.trailing_sl_active || st.trailing_target_active ? (
+              <Sec title="Risk Levels">
+                {Number(st.stop_loss_price ?? 0) > 0 ? <KV label="Stop Loss" value={formatRupee(Number(st.stop_loss_price))} cls="text-danger" /> : null}
+                {Number(st.target_price ?? 0) > 0 ? <KV label="Target" value={formatRupee(Number(st.target_price))} cls="text-success" /> : null}
+                {st.trailing_sl_active != null ? <KV label="Trailing SL" value={st.trailing_sl_active ? `active @ ${formatRupee(Number(st.trailing_sl_level ?? 0))} (peak ${formatRupee(Number(st.trailing_sl_peak ?? 0))})` : "inactive"} /> : null}
+                {st.trailing_target_active != null ? <KV label="Trailing Target" value={st.trailing_target_active ? `active @ ${formatRupee(Number(st.trailing_target_level ?? 0))}` : "inactive"} /> : null}
+              </Sec>
+            ) : null}
             <Sec title="Position">
               <KV label="Mode" value={<span className="badge yellow">{String(pd.mode ?? "paper").toUpperCase()}</span>} />
               <KV label="Status" value={dash(pd.status)} />
-              <KV label="Outcome" value={dash(pd.outcome)} />
-              <KV label="Worker" value={dash(pd.worker_id)} />
-              <KV label="Created" value={fmtClock(pd.created_at_ist)} />
-              <KV label="Closed" value={fmtClock(pd.closed_at_ist)} />
+              {pd.outcome ? <KV label="Outcome" value={dash(pd.outcome)} cls={pd.outcome === "WIN" ? "text-success" : pd.outcome === "LOSS" ? "text-danger" : ""} /> : null}
+              {pd.worker_id != null ? <KV label="Worker" value={dash(pd.worker_id)} /> : null}
+              {fmtClock(pd.created_at_ist) !== "—" ? <KV label="Created" value={fmtClock(pd.created_at_ist)} /> : null}
+              {fmtClock(pd.closed_at_ist) !== "—" ? <KV label="Closed" value={fmtClock(pd.closed_at_ist)} /> : null}
             </Sec>
             <Sec title="Instrument">
               <KV label="Contract" value={dash(inst.trading_symbol)} />
-              <KV label="Token" value={dash(inst.instrument_token)} />
-              <KV label="Lot Size" value={dash(inst.lot_size)} />
-              <KV label="Position ID" value={<span style={{ fontSize: 10 }}>{dash(pd.id)}</span>} />
+              {inst.instrument_token ? <KV label="Token" value={dash(inst.instrument_token)} /> : null}
+              {Number(inst.lot_size ?? 0) > 0 ? <KV label="Lot Size" value={String(inst.lot_size)} /> : null}
+              {pd.id ? <KV label="Position ID" value={<span style={{ fontSize: 10 }}>{String(pd.id)}</span>} /> : null}
             </Sec>
           </>
         );

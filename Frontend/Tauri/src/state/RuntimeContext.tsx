@@ -286,6 +286,20 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
       const sessionDate = summary?.date || sessionDateRef.current || new Date().toISOString().slice(0, 10);
 
       if (nextClosed.length === 0 && closedCount > 0) {
+        // Prefer the FULL nested records from disk — the detail panel needs
+        // MFE/MAE, holding OHLC, latency and bias data, none of which exist
+        // in the flat report-trades CSV rows.
+        try {
+          const full = await client.getReportPositionsFull(sessionDate);
+          nextClosed = ((full?.positions ?? []) as PositionRecord[]).filter(
+            (p) => p?.position_details?.status === "CLOSED",
+          );
+          if (nextClosed.length > 0) closedFetchOk = true;
+        } catch {
+          /* fall through to the CSV reconstruction below */
+        }
+      }
+      if (nextClosed.length === 0 && closedCount > 0) {
         try {
           const reportTrades = await client.getReportTrades(sessionDate);
           nextClosed = (reportTrades?.trades ?? []).map((row, index) =>
