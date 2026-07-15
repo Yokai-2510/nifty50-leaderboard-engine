@@ -44,6 +44,7 @@ export interface RuntimeActions {
   getSnapshotData: (name: string) => Promise<Record<string, unknown> | null>;
   getOvertakeLogs: () => Promise<Record<string, unknown>[] | null>;
   getVolumeOvertakeLogs: () => Promise<Record<string, unknown>[] | null>;
+  getTriadScreener: () => Promise<{ ts: number; rows: Record<string, unknown>[] } | null>;
   getReportDates: () => Promise<string[]>;
   getReportPositions: (date: string) => Promise<Record<string, unknown>[]>;
   getReportPositionsFull: (date: string) => Promise<PositionRecord[]>;
@@ -627,6 +628,10 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     } catch { return null; }
   }, [client]);
 
+  const getTriadScreener = useCallback(async (): Promise<{ ts: number; rows: Record<string, unknown>[] } | null> => {
+    try { return await client.getTriadScreener(); } catch { return null; }
+  }, [client]);
+
   const getReportDates = useCallback(async (): Promise<string[]> => {
     try {
       const result = await client.getReportDates();
@@ -731,7 +736,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     login, logout, refreshNow, refreshDiskNow: refreshDiskData, runConnectivityTest, runControl,
     exitPosition, loadConfigFile, saveConfigFile, patchConfigLive,
     loadLogFiles, loadLogContent, getMarketData,
-    getSnapshotData, getOvertakeLogs, getVolumeOvertakeLogs, getReportDates,
+    getSnapshotData, getOvertakeLogs, getVolumeOvertakeLogs, getTriadScreener, getReportDates,
     getReportPositions, getReportTrades, getReportSignals, getReportOverview, getReportDownloadUrl, setAutoContinue,
     validateCreds, retryPhase1,
     getOptionVolume, getReportPositionsFull,
@@ -756,6 +761,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getSnapshotData: (n) => actionsRef.current.getSnapshotData(n),
     getOvertakeLogs: () => actionsRef.current.getOvertakeLogs(),
     getVolumeOvertakeLogs: () => actionsRef.current.getVolumeOvertakeLogs(),
+    getTriadScreener: () => actionsRef.current.getTriadScreener(),
     getReportDates: () => actionsRef.current.getReportDates(),
     getReportPositions: (d) => actionsRef.current.getReportPositions(d),
     getReportPositionsFull: (d) => actionsRef.current.getReportPositionsFull(d),

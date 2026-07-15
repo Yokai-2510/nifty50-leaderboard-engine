@@ -166,7 +166,7 @@ def monitor_position(state: dict, position: dict, worker_id: int) -> bool:
         # market data or tick guards. Otherwise positions with no ticks
         # (price_updates_count < 2) could never exit.
         trigger = position["exit_details"]["trigger"]
-        if trigger in ("MANUAL", "ND_EXIT"):
+        if trigger in ("MANUAL", "ND_EXIT", "TRIAD_EXIT"):
             # External broker/manual-close detection may already carry a filled exit.
             if (position["exit_details"].get("status") == "FILLED" and
                     position["exit_details"].get("fill_time_epoch", 0.0) > 0):

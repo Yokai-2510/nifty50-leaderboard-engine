@@ -36,7 +36,9 @@ Functions:
 import copy
 from typing import Any, Dict
 
-STRATEGY_IDS = ("bootstrap", "leaderboard_overtake", "volume_overtake", "nd_threshold")
+# volume_overtake retired 2026-07-15 (superseded by TRIAD). Its code and any
+# saved config block remain on disk but it is never scheduled or shown.
+STRATEGY_IDS = ("bootstrap", "leaderboard_overtake", "nd_threshold", "triad")
 
 STRATEGY_META = {
     "bootstrap": {
@@ -50,10 +52,13 @@ STRATEGY_META = {
         "description": "Enters when a new symbol takes rank 1 on the top-gainer or "
                        "top-loser price leaderboard (classic rank momentum).",
     },
-    "volume_overtake": {
-        "name":        "Volume Ratio Overtake",
-        "description": "Enters when a new symbol takes rank 1 on the option-volume "
-                       "Flow-Ratio leaderboard (aggressor-classified CE/PE flow).",
+    "triad": {
+        "name":        "TRIAD Flow-Structure",
+        "description": "Price decides direction, flow confirms, structure vetoes. "
+                       "Six sign-based signals (VWAP side, rank velocity, DV, DA, "
+                       "put-write floor, no call-write ceiling) — enters on CONFIRM "
+                       "unanimity or a TRAP capitulation; exits when the alignment "
+                       "breaks. No tunable signal constants.",
     },
     "nd_threshold": {
         "name":        "Net Delta Threshold",
@@ -75,12 +80,11 @@ DIRECTION_MODES = {
     "leaderboard_overtake": [
         "gap_direction", "post_settlement_bias", "nd_direction",
     ],
-    "volume_overtake": [
-        "fr_side", "nd_direction",
-    ],
     "nd_threshold": [
         "nd_direction", "gap_direction", "post_settlement_bias", "strike_imbalance",
     ],
+    # triad: direction is decided by PRICE (VWAP side); no selectable mode.
+    "triad": [],
 }
 
 # Direction modes that were removed (were really filters or duplicates). Any
@@ -90,8 +94,8 @@ _REMOVED_MODES = {"basic", "flow_confirm", "velocity_confirm", "momentum_confirm
 _DEFAULT_MODE = {
     "bootstrap": "gap_direction",
     "leaderboard_overtake": "gap_direction",
-    "volume_overtake": "fr_side",
     "nd_threshold": "nd_direction",
+    "triad": "price",   # fixed — never user-selectable
 }
 
 
@@ -169,13 +173,27 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             # entry_filters pipeline — listed here for UI discoverability only.
             "uses_global_entry_filters": True,
         }
-    elif sid == "volume_overtake":  # ships disabled
+    elif sid == "triad":  # ships disabled; flip on when ready
         block["enabled"] = False
+        # TRIAD has NO tunable signal constants — every signal is a sign or a
+        # cross-sectional rank. Only regime toggles and capacity live here.
         block["entry"] = {
-            "min_total_volume":        5000,
-            "cooldown_seconds":        120,
-            "symbol_cooldown_seconds": 300,
-            "min_fr_gap":              0.0,
+            # Trade full six-sign agreement (with the move).
+            "confirm_enabled":     True,
+            # Trade trapped-crowd capitulations (against the flow crowd, with price).
+            "trap_enabled":        True,
+            # Concurrent capacity per side; also the cross-sectional selection
+            # size when more stocks qualify than slots remain.
+            "max_bullish_stocks":  2,
+            "max_bearish_stocks":  2,
+            # Re-enter a stock after its position closed (fresh alignment only).
+            "allow_reentry":       True,
+        }
+        block["exit"] = {
+            # Exit the instant the confirming layer flips: DV crosses zero
+            # against the position, or spot recrosses VWAP against it.
+            "exit_on_flow_flip":  True,
+            "exit_on_vwap_flip":  True,
         }
     else:  # nd_threshold — crossing strategy, ships disabled
         block["enabled"] = False

@@ -11,25 +11,28 @@ import { useRuntimeActions } from "../state/RuntimeContext";
  * leaderboard-overtake strategy runs through.
  */
 
-const TABS = ["Bootstrap Orders", "Leaderboard Overtake", "Volume Overtake", "ND Threshold", "Global"] as const;
+// Volume Overtake retired 2026-07-15 — superseded by TRIAD.
+const TABS = ["Bootstrap Orders", "Leaderboard Overtake", "ND Threshold", "TRIAD", "Global"] as const;
 
 const STRATEGY_TABS: Record<string, string> = {
   "Bootstrap Orders": "bootstrap",
   "Leaderboard Overtake": "leaderboard_overtake",
-  "Volume Overtake": "volume_overtake",
   "ND Threshold": "nd_threshold",
+  "TRIAD": "triad",
 };
 
-/** Category sub-tabs inside every strategy tab. */
-const CATEGORIES = ["Entry", "Direction", "Instrument", "Exits", "Sizing"] as const;
+/** Category sub-tabs inside every strategy tab:
+ *  Entry (entry logic + direction + entry filters) · Exit (all exit rules) ·
+ *  Orders (instrument, pricing, sizing) · Config (enable, mode, the rest). */
+const CATEGORIES = ["Entry", "Exit", "Orders", "Config"] as const;
 
 // Direction ONLY decides CE vs PE and never discards — NEUTRAL falls back to
 // the category default. Gating lives in Entry Filters (a separate section).
 const DIRECTION_MODES: Record<string, string[]> = {
   bootstrap: ["gap_direction", "post_settlement_bias", "strike_imbalance", "opening_flow"],
   leaderboard_overtake: ["gap_direction", "post_settlement_bias", "nd_direction"],
-  volume_overtake: ["fr_side", "nd_direction"],
   nd_threshold: ["nd_direction", "gap_direction", "post_settlement_bias", "strike_imbalance"],
+  triad: [],   // direction is fixed: price (VWAP side) decides
 };
 
 /** Display names for direction methods (raw config values unchanged). */
@@ -162,8 +165,24 @@ export function StrategyPage() {
 
   function directionSection(sid: string) {
     const base = `strategies.${sid}.direction`;
-    const mode = String(getNestedValue(config!, `${base}.mode`) ?? DIRECTION_MODES[sid][0]);
     const modeLabel = (m: string) => MODE_LABELS[m] ?? prettyOption(m);
+
+    // TRIAD: price decides — spot above VWAP → CE side, below → PE side.
+    if (sid === "triad") {
+      return (
+        <FormSection title="DIRECTION LOGIC">
+          <div style={{ gridColumn: "1 / -1" }}>
+            <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Fixed by the strategy — Price decides</div>
+            <div className="text-muted" style={{ fontSize: 12, lineHeight: 1.6, maxWidth: 620 }}>
+              Direction is never configurable and never comes from flow: the stock's own price
+              picks the side. <strong>Above VWAP with all six signs bullish → CE</strong>;
+              <strong> below VWAP with all six bearish → PE</strong>. TRAP entries also follow
+              price — they fade the trapped crowd, on price's side, when its flow cracks.
+            </div>
+          </div>
+        </FormSection>
+      );
+    }
 
     // ND Threshold decides the side by the crossing itself — no method to pick.
     if (sid === "nd_threshold") {
@@ -182,6 +201,7 @@ export function StrategyPage() {
       );
     }
 
+    const mode = String(getNestedValue(config!, `${base}.mode`) ?? DIRECTION_MODES[sid][0]);
     return (
       <>
         <FormSection title="DIRECTION LOGIC">
@@ -272,6 +292,20 @@ export function StrategyPage() {
     const base = `strategies.${sid}.exit_conditions`;
     return (
       <>
+        {sid === "triad" ? (
+          <FormSection title="ALIGNMENT EXITS (primary)">
+            <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
+              The layer that confirmed the entry exits it — no profit target; the trade is over when the alignment is over. Risk exits below still apply as backstops.
+            </div>
+            <SwitchField label="Exit on Flow Flip" desc="Exit the instant DV crosses zero against the position" keyPath={`strategies.${sid}.exit.exit_on_flow_flip`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on VWAP Recross" desc="Exit the instant spot recrosses VWAP against the position" keyPath={`strategies.${sid}.exit.exit_on_vwap_flip`} config={config!} onPatch={onPatch} />
+          </FormSection>
+        ) : null}
+        {sid === "nd_threshold" ? (
+          <FormSection title="THRESHOLD EXIT (primary)">
+            <SwitchField label="Exit on Threshold" desc="Exit immediately when ND crosses back past the entry threshold — CE when ND falls below the Bullish threshold, PE when ND rises above the Bearish threshold." keyPath={`strategies.${sid}.entry.exit_on_threshold`} config={config!} onPatch={onPatch} />
+          </FormSection>
+        ) : null}
         <FormSection title="STOP LOSS (Priority 1)">
           <SwitchField label="Enabled" keyPath={`${base}.stop_loss.enabled`} config={config!} onPatch={onPatch} />
           <InputField label="Percentage" desc="e.g. -8.0 = exit at 8% loss" keyPath={`${base}.stop_loss.percentage`} config={config!} onPatch={onPatch} type="number" suffix="% (negative)" />
@@ -332,14 +366,24 @@ export function StrategyPage() {
         </>
       );
     }
-    if (sid === "volume_overtake") {
+    if (sid === "triad") {
       return (
         <>
-          <FormSection title="ENTRY GATES">
-            <InputField label="Category Cooldown" desc="Min gap between entries on the same FR side" keyPath={`strategies.${sid}.entry.cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
-            <InputField label="Symbol Cooldown" desc="Min gap before re-entering the same symbol" keyPath={`strategies.${sid}.entry.symbol_cooldown_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" />
-            <InputField label="Min FR Gap" desc="New leader's Flow Ratio must be at least this far from 1.0" keyPath={`strategies.${sid}.entry.min_fr_gap`} config={config!} onPatch={onPatch} type="number" width="sm" />
-            <InputField label="Min Total Volume" desc="Flow-Ratio leaderboard eligibility (contracts)" keyPath="option_flow.min_total_volume" config={config!} onPatch={onPatch} type="number" width="sm" />
+          <FormSection title="REGIMES">
+            <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs" >
+              TRIAD has <strong>no tunable signal constants</strong> — every signal is a sign or a
+              cross-sectional rank. Six signs per stock: spot vs VWAP · rank velocity · DV · DA ·
+              put-write floor · no call-write ceiling. <strong>CONFIRM</strong> enters when all six
+              agree. <strong>TRAP</strong> enters against a crowd whose big cumulative ND is losing
+              to price, the moment its DV cracks. Live sign table: Screener → TRIAD.
+            </div>
+            <SwitchField label="CONFIRM Entries" desc="Trade full six-sign agreement (with the move)" keyPath={`strategies.${sid}.entry.confirm_enabled`} config={config!} onPatch={onPatch} />
+            <SwitchField label="TRAP Entries" desc="Trade trapped-crowd capitulations (against the flow crowd, with price)" keyPath={`strategies.${sid}.entry.trap_enabled`} config={config!} onPatch={onPatch} />
+          </FormSection>
+          <FormSection title="SELECTION & CAPACITY">
+            <InputField label="Max Bullish Stocks" desc="Concurrent CE cap; when more qualify, the strongest |DV| cross-sectionally win the slots" keyPath={`strategies.${sid}.entry.max_bullish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Max Bearish Stocks" desc="Concurrent PE cap (same cross-sectional selection)" keyPath={`strategies.${sid}.entry.max_bearish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <SwitchField label="Allow Re-entry" desc="Allow a stock to be traded again after its position closed (fresh alignment only). One open position per stock either way." keyPath={`strategies.${sid}.entry.allow_reentry`} config={config!} onPatch={onPatch} />
           </FormSection>
           {entryFiltersSection(sid)}
         </>
@@ -412,25 +456,7 @@ export function StrategyPage() {
     }
     return (
       <>
-        <FormSection title="STRATEGY">
-          <SwitchField
-            label="Strategy Enabled"
-            desc={String(getNestedValue(config!, `strategies.${sid}.description`) ?? "")}
-            keyPath={`strategies.${sid}.enabled`}
-            config={config!}
-            onPatch={onPatch}
-          />
-          <SelectField
-            label="Trading Mode"
-            desc="Per-strategy: Paper simulates fills locally; Live places real broker orders. Independent of the other strategies."
-            keyPath={`strategies.${sid}.trading_mode.mode`}
-            config={config!}
-            onPatch={onPatch}
-            options={["paper", "live"]}
-          />
-        </FormSection>
-
-        {/* Category sub-tabs — one concern per view instead of one long stack */}
+        {/* Category sub-tabs — Entry / Exit / Orders / Config */}
         <div className="tab-bar" style={{ marginBottom: 12 }}>
           {CATEGORIES.map((c) => (
             <button key={c} type="button" className={`tab-btn${subTab === c ? " active" : ""}`} onClick={() => setSubTab(c)}>
@@ -439,11 +465,41 @@ export function StrategyPage() {
           ))}
         </div>
 
-        {subTab === "Entry" && entrySection(sid)}
-        {subTab === "Direction" && directionSection(sid)}
-        {subTab === "Instrument" && instrumentSection(sid)}
-        {subTab === "Exits" && exitSections(sid)}
-        {subTab === "Sizing" && sizingSection(sid)}
+        {subTab === "Entry" && (
+          <>
+            {entrySection(sid)}
+            {directionSection(sid)}
+          </>
+        )}
+        {subTab === "Exit" && exitSections(sid)}
+        {subTab === "Orders" && (
+          <>
+            {instrumentSection(sid)}
+            {sizingSection(sid)}
+          </>
+        )}
+        {subTab === "Config" && (
+          <FormSection title="STRATEGY">
+            <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
+              {String(getNestedValue(config!, `strategies.${sid}.description`) ?? "")}
+            </div>
+            <SwitchField
+              label="Strategy Enabled"
+              desc="Master switch for this strategy"
+              keyPath={`strategies.${sid}.enabled`}
+              config={config!}
+              onPatch={onPatch}
+            />
+            <SelectField
+              label="Trading Mode"
+              desc="Per-strategy: Paper simulates fills locally; Live places real broker orders. Independent of the other strategies."
+              keyPath={`strategies.${sid}.trading_mode.mode`}
+              config={config!}
+              onPatch={onPatch}
+              options={["paper", "live"]}
+            />
+          </FormSection>
+        )}
       </>
     );
   }

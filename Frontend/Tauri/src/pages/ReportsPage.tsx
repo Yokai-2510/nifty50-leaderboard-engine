@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 import type { PositionRecord } from "../types";
 import { DetailPanel, SymbolCell } from "./TradesPage";
+import { useSort, SortTh } from "../sorting";
 
 type ReportTab = "overview" | "trades" | "signals" | "strategy";
 
@@ -216,6 +217,8 @@ export function ReportsPage() {
   const [tab, setTab] = useState<ReportTab>("overview");
   const [signals, setSignals] = useState<Record<string, unknown>[]>([]);
   const [trades, setTrades] = useState<PositionRecord[]>([]);
+  // Header-click sorting for the two data tables.
+  const tradesSort = useSort(trades, (p, k) => (tradeRowFields(p) as Record<string, unknown>)[k]);
   const [overview, setOverview] = useState<Record<string, unknown> | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -362,7 +365,7 @@ export function ReportsPage() {
               <thead>
                 <tr>
                   {TRADE_COLUMNS.map((col) => (
-                    <th key={col.key} style={{ textTransform: "capitalize" }}>{col.label}</th>
+                    <SortTh key={col.key} id={col.key} sort={tradesSort} style={{ textTransform: "capitalize" }}>{col.label}</SortTh>
                   ))}
                   <th style={{ width: 32 }}></th>
                 </tr>
@@ -375,7 +378,7 @@ export function ReportsPage() {
                     </td>
                   </tr>
                 ) : (
-                  trades.map((pos, i) => {
+                  tradesSort.rows.map((pos, i) => {
                     const row = tradeRowFields(pos);
                     const id = String(pos.position_details?.id ?? `trade-${i}`);
                     const isExpanded = expandedId === id;

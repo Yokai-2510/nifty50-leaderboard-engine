@@ -226,6 +226,10 @@ export class ApiClient {
     }>("GET", "/market/option_volume");
   }
 
+  getTriadScreener() {
+    return this.request<{ ts: number; rows: Record<string, unknown>[] }>("GET", "/screener/triad");
+  }
+
   getLogFiles() {
     return this.request<LogFileMeta[]>("GET", "/logs/files");
   }

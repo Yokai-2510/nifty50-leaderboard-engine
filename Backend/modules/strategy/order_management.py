@@ -292,6 +292,7 @@ def place_exit_order(state: dict, position: dict, worker_id: int) -> bool:
         "STOP_LOSS": "SL", "TARGET": "TG", "TRAILING_SL": "TS",
         "TIME_EXIT": "TE", "EOD_SQUAREOFF": "EOD", "MANUAL": "MAN",
         "ND_EXIT": "NDX",
+        "TRIAD_EXIT": "TRX",
     }
     exit_tag   = f"{position['position_details']['id']}_{trigger_codes.get(trigger, 'EXIT')}"
     lat        = position["advanced_details"]["latency"]

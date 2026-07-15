@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
+import { useSort, SortTh } from "../sorting";
 
-type AnalyticsTab = "live_lb" | "pre_market" | "post_settlement" | "market_open" | "eod" | "option_volume" | "overtakes" | "volume_overtakes";
+type AnalyticsTab = "live_lb" | "pre_market" | "post_settlement" | "market_open" | "eod" | "option_volume" | "overtakes" | "triad";
 type LeaderboardSide = "gainers" | "losers";
 
 const TABS: { id: AnalyticsTab; label: string }[] = [
@@ -12,7 +13,7 @@ const TABS: { id: AnalyticsTab; label: string }[] = [
   { id: "eod", label: "EOD" },
   { id: "option_volume", label: "Option Volume" },
   { id: "overtakes", label: "Overtake Logs" },
-  { id: "volume_overtakes", label: "Volume Overtake Logs" },
+  { id: "triad", label: "TRIAD" },
 ];
 
 const SNAPSHOT_MAP: Record<string, string> = {
@@ -146,7 +147,7 @@ export function AnalyticsPage() {
   const [side, setSide] = useState<LeaderboardSide>("gainers");
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [overtakes, setOvertakes] = useState<Record<string, unknown>[]>([]);
-  const [volumeOvertakes, setVolumeOvertakes] = useState<Record<string, unknown>[]>([]);
+  const [triadRows, setTriadRows] = useState<Record<string, unknown>[]>([]);
   const [optionVolume, setOptionVolume] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -200,15 +201,16 @@ export function AnalyticsPage() {
     setLoading(false);
   }, [actions]);
 
-  const loadVolumeOvertakes = useCallback(async () => {
+  const loadTriad = useCallback(async () => {
     if (!voLoadedRef.current) setLoading(true);
     try {
-      const result = await actions.getVolumeOvertakeLogs();
-      const rows = result ?? [];
+      const result = await actions.getTriadScreener();
+      const rows = result?.rows ?? [];
       const fp = JSON.stringify(rows);
       if (fp !== voFpRef.current) {
         voFpRef.current = fp;
-        setVolumeOvertakes(rows);
+        setTriadRows(rows);
+        setLastUpdated(new Date().toLocaleTimeString("en-IN", { hour12: false }));
       }
     } catch { /* keep previous data */ }
     if (!voLoadedRef.current) {
@@ -241,7 +243,7 @@ export function AnalyticsPage() {
   useEffect(() => {
     setData(null);
     setOvertakes([]);
-    setVolumeOvertakes([]);
+    setTriadRows([]);
     setOptionVolume([]);
     setLastUpdated(null);
     ovLoadedRef.current = false;
@@ -250,10 +252,10 @@ export function AnalyticsPage() {
     voFpRef.current = "";
     if (tab === "live_lb") void loadLiveLeaderboard();
     else if (tab === "overtakes") void loadOvertakes();
-    else if (tab === "volume_overtakes") void loadVolumeOvertakes();
+    else if (tab === "triad") void loadTriad();
     else if (tab === "option_volume") void loadOptionVolume();
     else void loadSnapshot(SNAPSHOT_MAP[tab] ?? tab);
-  }, [tab, loadLiveLeaderboard, loadSnapshot, loadOvertakes, loadVolumeOvertakes, loadOptionVolume]);
+  }, [tab, loadLiveLeaderboard, loadSnapshot, loadOvertakes, loadTriad, loadOptionVolume]);
 
   // Auto-refresh live leaderboard every 2s — data-only update, no remount
   useEffect(() => {
@@ -269,12 +271,12 @@ export function AnalyticsPage() {
     return () => clearInterval(interval);
   }, [tab, loadOptionVolume]);
 
-  // Auto-refresh volume overtakes every 5s while the tab is open
+  // Auto-refresh TRIAD sign table every 2s while the tab is open
   useEffect(() => {
-    if (tab !== "volume_overtakes") return;
-    const interval = setInterval(() => void loadVolumeOvertakes(), 5000);
+    if (tab !== "triad") return;
+    const interval = setInterval(() => void loadTriad(), 2000);
     return () => clearInterval(interval);
-  }, [tab, loadVolumeOvertakes]);
+  }, [tab, loadTriad]);
 
   const leaderboard = data as Record<string, unknown> | null;
   const gainers = (leaderboard?.leaderboard as Record<string, unknown>)?.top_gainers as Record<string, unknown>[] ??
@@ -285,7 +287,12 @@ export function AnalyticsPage() {
   const activeList = side === "gainers" ? gainers : losers;
   const activeCount = activeList.length;
 
-  const isSnapshotTab = tab !== "live_lb" && tab !== "overtakes" && tab !== "volume_overtakes" && tab !== "option_volume";
+  // Click-to-sort state for each data table (third click restores natural order).
+  const lbSort    = useSort(activeList, (r, k) => (r as Record<string, unknown>)[k]);
+  const ovSort    = useSort(optionVolume, (r, k) => (r as Record<string, unknown>)[k]);
+  const triadSort = useSort(triadRows, (r, k) => (r as Record<string, unknown>)[k]);
+
+  const isSnapshotTab = tab !== "live_lb" && tab !== "overtakes" && tab !== "triad" && tab !== "option_volume";
   const snapshotEmpty = isSnapshotTab && !loading && (!data || (gainers.length === 0 && losers.length === 0));
 
   return (
@@ -308,7 +315,7 @@ export function AnalyticsPage() {
       )}
 
       {/* Leaderboard views (Live, Pre Market, Post Settlement, Market Open, EOD) */}
-      {tab !== "overtakes" && tab !== "volume_overtakes" && tab !== "option_volume" && !loading && !snapshotEmpty && (
+      {tab !== "overtakes" && tab !== "triad" && tab !== "option_volume" && !loading && !snapshotEmpty && (
         <section className="panel">
           {/* Header: Toggle + count + timestamp */}
           <div className="panel-head" style={{ justifyContent: "space-between" }}>
@@ -361,18 +368,18 @@ export function AnalyticsPage() {
               <thead>
                 <tr>
                   <th style={{ width: 40 }}>#</th>
-                  <th>Symbol</th>
-                  <th>LTP</th>
-                  <th>Prev Close</th>
-                  <th>Volume</th>
-                  <th>Change %</th>
+                  <SortTh id="symbol" sort={lbSort}>Symbol</SortTh>
+                  <SortTh id="ltp" sort={lbSort}>LTP</SortTh>
+                  <SortTh id="prev_close" sort={lbSort}>Prev Close</SortTh>
+                  <SortTh id="volume" sort={lbSort}>Volume</SortTh>
+                  <SortTh id="change_pct" sort={lbSort}>Change %</SortTh>
                 </tr>
               </thead>
               <tbody>
                 {activeList.length === 0 ? (
                   <tr><td colSpan={6} style={{ textAlign: "center", padding: 32 }}><span className="text-muted">No data available</span></td></tr>
                 ) : (
-                  activeList.slice(0, 50).map((item, i) => (
+                  lbSort.rows.slice(0, 50).map((item, i) => (
                     <tr key={String(item.symbol ?? i)}>
                       <td className="text-muted">{(item.rank as number) ?? i + 1}</td>
                       <td style={{ fontWeight: 600 }}>{String(item.symbol ?? "-")}</td>
@@ -419,17 +426,17 @@ export function AnalyticsPage() {
             <table>
               <thead>
                 <tr>
-                  <th>Symbol</th>
-                  <th>CE Buy Vol</th>
-                  <th>CE Sell Vol</th>
-                  <th>CE Delta</th>
-                  <th>PE Buy Vol</th>
-                  <th>PE Sell Vol</th>
-                  <th>PE Delta</th>
-                  <th>Net Delta</th>
-                  <th>DV /s</th>
-                  <th>DA /s²</th>
-                  <th>Flow Ratio</th>
+                  <SortTh id="symbol" sort={ovSort}>Symbol</SortTh>
+                  <SortTh id="ce_buy_volume" sort={ovSort}>CE Buy Vol</SortTh>
+                  <SortTh id="ce_sell_volume" sort={ovSort}>CE Sell Vol</SortTh>
+                  <SortTh id="ce_delta" sort={ovSort}>CE Delta</SortTh>
+                  <SortTh id="pe_buy_volume" sort={ovSort}>PE Buy Vol</SortTh>
+                  <SortTh id="pe_sell_volume" sort={ovSort}>PE Sell Vol</SortTh>
+                  <SortTh id="pe_delta" sort={ovSort}>PE Delta</SortTh>
+                  <SortTh id="nd" sort={ovSort}>Net Delta</SortTh>
+                  <SortTh id="dv" sort={ovSort}>DV /s</SortTh>
+                  <SortTh id="da" sort={ovSort}>DA /s²</SortTh>
+                  <SortTh id="fr" sort={ovSort}>Flow Ratio</SortTh>
                 </tr>
               </thead>
               <tbody>
@@ -438,7 +445,7 @@ export function AnalyticsPage() {
                     <span className="text-muted">No option volume yet (accumulates during market hours)</span>
                   </td></tr>
                 ) : (
-                  optionVolume.map((row, i) => (
+                  ovSort.rows.map((row, i) => (
                     <tr key={String(row.symbol ?? i)}>
                       <td style={{ fontWeight: 600 }}>{String(row.symbol ?? "-")}</td>
                       <td style={{ fontFamily: "var(--font-mono)" }}>{formatVolCell(row.ce_buy_volume as number)}</td>
@@ -518,64 +525,76 @@ export function AnalyticsPage() {
         </section>
       )}
 
-      {/* Volume Overtake Logs — rank-1 changes on the Flow-Ratio leaderboard */}
-      {tab === "volume_overtakes" && !loading && (
+      {/* TRIAD — live six-sign table, the exact snapshot the S5 strategy trades from */}
+      {tab === "triad" && !loading && (
         <section className="panel">
-          <div className="panel-head">
-            <h3>Volume Overtake Events</h3>
-            <span className="text-muted text-xs">{volumeOvertakes.length} events</span>
+          <div className="panel-head" style={{ justifyContent: "space-between" }}>
+            <h3>TRIAD Screener</h3>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <span className="text-muted text-sm">{triadRows.length} stocks</span>
+              {lastUpdated && <span className="text-muted text-xs">Last updated: {lastUpdated}</span>}
+            </div>
           </div>
           <div className="text-muted text-xs" style={{ padding: "0 0 8px" }}>
-            A stock overtakes when it takes rank 1 on the Flow-Ratio leaderboard
-            (BULLISH = highest FR, BEARISH = lowest FR). FR = bullish flow ÷ bearish flow.
+            Six signs per stock — VWAP side · rank velocity · DV · DA · put-write floor · no call-write ceiling.
+            CONFIRM = all six agree · TRAP = big ND crowd losing to price (fires when its DV cracks) · NOISE = mixed.
+            Updated ~1s by the engine; this is exactly what the strategy sees.
           </div>
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Time (IST)</th>
-                  <th>Symbol</th>
-                  <th>Category</th>
-                  <th>Prev Rank</th>
-                  <th>New Rank</th>
-                  <th>Prev FR</th>
-                  <th>Curr FR</th>
-                  <th>Overtaken</th>
-                  <th>Net Delta</th>
-                  <th>DV /s</th>
-                  <th>DA /s²</th>
+                  <SortTh id="rank" sort={triadSort}>#</SortTh>
+                  <SortTh id="symbol" sort={triadSort}>Symbol</SortTh>
+                  <SortTh id="change_pct" sort={triadSort}>Chg %</SortTh>
+                  <SortTh id="spot" sort={triadSort}>Spot</SortTh>
+                  <SortTh id="vwap" sort={triadSort}>VWAP</SortTh>
+                  <SortTh id="rank_vel" sort={triadSort}>Rank Δ</SortTh>
+                  <SortTh id="nd" sort={triadSort}>Net Delta</SortTh>
+                  <SortTh id="dv" sort={triadSort}>DV /s</SortTh>
+                  <SortTh id="da" sort={triadSort}>DA /s²</SortTh>
+                  <SortTh id="bull_signs" sort={triadSort}>Bull</SortTh>
+                  <SortTh id="bear_signs" sort={triadSort}>Bear</SortTh>
+                  <th>Walls</th>
+                  <SortTh id="regime" sort={triadSort}>Regime</SortTh>
                 </tr>
               </thead>
               <tbody>
-                {volumeOvertakes.length === 0 ? (
-                  <tr><td colSpan={11} style={{ textAlign: "center", padding: 24 }}><span className="text-muted">No volume overtake events recorded</span></td></tr>
+                {triadRows.length === 0 ? (
+                  <tr><td colSpan={13} style={{ textAlign: "center", padding: 32 }}>
+                    <span className="text-muted">No TRIAD snapshot yet (published during market hours)</span>
+                  </td></tr>
                 ) : (
-                  volumeOvertakes.map((evt, i) => (
-                    <tr key={i}>
-                      <td className="text-mono text-xs">{formatOvertakeTime(evt.timestamp_ist ?? evt.timestamp)}</td>
-                      <td style={{ fontWeight: 600 }}>{String(evt.symbol ?? "-")}</td>
-                      <td>
-                        <span className={`badge ${String(evt.category) === "BULLISH" ? "green" : "red"}`}>
-                          {String(evt.category ?? "-")}
-                        </span>
-                      </td>
-                      <td>{String(evt.old_rank ?? "-")}</td>
-                      <td>{String(evt.new_rank ?? "-")}</td>
-                      <td style={{ fontFamily: "var(--font-mono)" }}>{formatFr(evt.prev_fr)}</td>
-                      <td className={frClass(evt.curr_fr)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
-                        {formatFr(evt.curr_fr)}
-                      </td>
-                      <td>
-                        {String(evt.previous_rank_1 ?? "-")}
-                        <span className="text-muted text-xs"> ({formatFr(evt.previous_rank_1_fr)})</span>
-                      </td>
-                      <td className={pctClass(evt.nd as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
-                        {formatDelta(evt.nd as number)}
-                      </td>
-                      <td className={pctClass(evt.dv as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRate(evt.dv)}</td>
-                      <td className={pctClass(evt.da as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRate(evt.da)}</td>
-                    </tr>
-                  ))
+                  triadSort.rows.map((r, i) => {
+                    const regime = String(r.regime ?? "NOISE");
+                    const badge =
+                      regime === "CONFIRM_BULL" ? "green" :
+                      regime === "CONFIRM_BEAR" ? "red" :
+                      regime.startsWith("TRAP") && regime.endsWith("FIRE") ? "yellow" :
+                      regime.startsWith("TRAP") ? "blue" : "";
+                    const spot = Number(r.spot ?? 0), vwap = Number(r.vwap ?? 0);
+                    return (
+                      <tr key={String(r.symbol ?? i)}>
+                        <td className="text-muted">{String(r.rank ?? "-")}</td>
+                        <td style={{ fontWeight: 600 }}>{String(r.symbol ?? "-")}</td>
+                        <td className={pctClass(r.change_pct as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatPct(r.change_pct as number)}</td>
+                        <td style={{ fontFamily: "var(--font-mono)" }} className={vwap > 0 ? (spot >= vwap ? "text-success" : "text-danger") : ""}>{formatNum(spot)}</td>
+                        <td style={{ fontFamily: "var(--font-mono)", color: "var(--muted)" }}>{vwap > 0 ? formatNum(vwap) : "-"}</td>
+                        <td className={pctClass(r.rank_vel as number)} style={{ fontFamily: "var(--font-mono)" }}>{Number(r.rank_vel ?? 0) > 0 ? `+${r.rank_vel}` : String(r.rank_vel ?? 0)}</td>
+                        <td className={pctClass(r.nd as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>{formatDelta(r.nd as number)}</td>
+                        <td className={pctClass(r.dv as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRate(r.dv)}</td>
+                        <td className={pctClass(r.da as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRate(r.da)}</td>
+                        <td className="text-success" style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{String(r.bull_signs ?? 0)}/6</td>
+                        <td className="text-danger" style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{String(r.bear_signs ?? 0)}/6</td>
+                        <td className="text-xs">
+                          {r.floor ? <span className="badge green" style={{ marginRight: 4 }}>FLOOR</span> : null}
+                          {r.ceiling ? <span className="badge red" style={{ marginRight: 4 }}>CEIL</span> : null}
+                          {r.uncertainty ? <span className="badge yellow">IV↑</span> : null}
+                        </td>
+                        <td>{badge ? <span className={`badge ${badge}`} style={{ fontSize: 10 }}>{regime.replace(/_/g, " ")}</span> : <span className="text-muted text-xs">NOISE</span>}</td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

@@ -39,6 +39,7 @@ from strategy.entry_filters        import evaluate_entry, evaluate_bootstrap_ent
 from strategy.direction_prediction import update_direction_metrics
 from strategy.strategy_utils        import entry_data_is_valid
 from strategy import strategy_registry as registry
+from strategy import triad as triad_mod
 from utils.utilities               import is_market_active
 
 _log = _logger.bind(module="SIGNAL")
@@ -57,8 +58,9 @@ def generate_signals(state: dict) -> None:
                 update_direction_metrics(state)
                 _try_bootstrap(state)
                 _process_overtake_queue(state)
-                _process_volume_overtakes(state)
+                # volume_overtake retired 2026-07-15 — superseded by TRIAD.
                 _process_nd_threshold(state)
+                _process_triad(state)
 
             if time.time() - last_cleanup >= 10.0:
                 _cleanup_evaluation_queue(state)
@@ -614,6 +616,169 @@ def _nd_threshold_exits(state: dict, rows: dict, bull_thr: float,
                               f"(ND={nd:.0f} crossed back past {bull_thr if side=='CE' else bear_thr:.0f})")
     except Exception as e:
         _log.warning(f"nd_threshold exit stamping failed: {e}")
+
+
+# ---------------------------------------------------------------------------
+# TRIAD (S5) — price decides, flow confirms, structure vetoes
+# ---------------------------------------------------------------------------
+
+def _process_triad(state: dict) -> None:
+    # Regimes come from triad_mod.compute_snapshot (shared with /screener/triad
+    # so the screen always shows exactly what the strategy sees):
+    #   CONFIRM_BULL/BEAR — all six signs agree → enter with the move.
+    #   TRAP_*_FIRE      — trapped crowd just cracked (DV crossed) → enter
+    #                      against the crowd, with price.
+    # Selection is cross-sectional (|DV| among qualifiers), capped by per-side
+    # concurrent capacity. First scan is naturally a seed pass (no prev data).
+    sstate  = state["strategy"]["state"]
+    tracker = sstate.setdefault("triad_tracker", {"traded": [], "last_run": 0.0})
+    now     = time.time()
+    # OI/rank deltas need a saner cadence than the 50ms signal loop.
+    if now - float(tracker.get("last_run", 0)) < 1.0:
+        return
+    tracker["last_run"] = now
+
+    entry_cfg = registry.strategy_cfg(state, "triad").get("entry", {})
+    max_bull  = int(entry_cfg.get("max_bullish_stocks", 2) or 0)
+    max_bear  = int(entry_cfg.get("max_bearish_stocks", 2) or 0)
+
+    snap = triad_mod.compute_snapshot(state, tracker, trap_top_n=max_bull + max_bear)
+    # Publish for the screener even when the strategy is disabled.
+    state["strategy"]["triad_snapshot"] = {"ts": now, "rows": snap}
+
+    if not registry.is_enabled(state, "triad") or not snap:
+        return
+
+    confirm_on = bool(entry_cfg.get("confirm_enabled", True))
+    trap_on    = bool(entry_cfg.get("trap_enabled", True))
+    allow_re   = bool(entry_cfg.get("allow_reentry", True))
+    traded     = set(tracker.get("traded", []))
+    snapshots_path = state["config"]["paths"]["snapshots"]
+
+    # Current triad exposure per side (concurrent capacity).
+    open_syms, open_bull, open_bear = set(), 0, 0
+    try:
+        with state["locks"]["positions"]:
+            for p in state["positions"]["positions"]:
+                pdd = p.get("position_details", {})
+                if pdd.get("strategy_id") != "triad" or pdd.get("status") != "ACTIVE":
+                    continue
+                open_syms.add(p.get("instrument_details", {}).get("symbol", ""))
+                if p.get("instrument_details", {}).get("option_type") == "CE":
+                    open_bull += 1
+                else:
+                    open_bear += 1
+    except (KeyError, TypeError):
+        pass
+
+    bull_c, bear_c = [], []
+    for sym, r in snap.items():
+        if sym in open_syms or (not allow_re and sym in traded):
+            continue
+        reg = r["regime"]
+        if confirm_on and reg == "CONFIRM_BULL":
+            bull_c.append((sym, r, "CONFIRM"))
+        elif confirm_on and reg == "CONFIRM_BEAR":
+            bear_c.append((sym, r, "CONFIRM"))
+        elif trap_on and reg == "TRAP_CE_FIRE":
+            bull_c.append((sym, r, "TRAP"))
+        elif trap_on and reg == "TRAP_PE_FIRE":
+            bear_c.append((sym, r, "TRAP"))
+
+    # Cross-sectional selection: strongest |DV| first, fill remaining slots.
+    key = lambda t: abs(float(t[1].get("dv") or 0))
+    picks = [(s, r, k, "CE") for s, r, k in sorted(bull_c, key=key, reverse=True)[:max(0, max_bull - open_bull)]] \
+          + [(s, r, k, "PE") for s, r, k in sorted(bear_c, key=key, reverse=True)[:max(0, max_bear - open_bear)]]
+
+    for sym, r, kind, side in picks:
+        category = "GAINER" if side == "CE" else "LOSER"
+        decision = evaluate_bootstrap_entry(state, sym, category,
+                                            strategy_id="triad", forced_side=side)
+        bias_data = {
+            "direction": decision.direction, "mode": "triad_" + kind.lower(),
+            "change_pct": float(r.get("change_pct") or 0), "strength": abs(float(r.get("dv") or 0)),
+            "bias_calculation": {
+                "regime": r["regime"], "entry_kind": kind,
+                "spot": r["spot"], "vwap": r["vwap"], "rank": r["rank"],
+                "rank_vel": r["rank_vel"], "nd": r["nd"], "dv": r["dv"], "da": r["da"],
+                "floor_forming": r["floor"], "ceiling_forming": r["ceiling"],
+            },
+        }
+        evt = {"timestamp": now, "nd": r["nd"], "dv": r["dv"], "da": r["da"],
+               "side": side, "regime": r["regime"]}
+
+        if decision.passed:
+            guard_cfg = state["config"]["strategy"].get("entry_filters", {}).get("stale_tick_guard", {})
+            with state["locks"]["market_data"]:
+                feed_ts  = state["market_data"].get("_feed_ts", 0)
+                stock_md = dict(state["market_data"]["stocks"].get(sym, {}))
+            ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
+            if not ok:
+                _write_rejected_csv(state, sym, category, evt,
+                                    f"STALE_TICK:{reason}", snapshots_path,
+                                    strategy_id="triad")
+                continue
+            signal = _build_signal(sym, category, decision, evt, now,
+                                   is_bootstrap=False, bias_data=bias_data,
+                                   strategy_id="triad")
+            _emit_signal(state, signal)
+            _write_signal_csv(state, signal, snapshots_path)
+            traded.add(sym)
+            open_syms.add(sym)
+            if side == "CE":
+                open_bull += 1
+            else:
+                open_bear += 1
+            _log.info(f"TRIAD {kind} {sym} → {side} (regime={r['regime']}, "
+                      f"dv={r.get('dv')}, rank={r.get('rank')})")
+        else:
+            with state["locks"]["signals"]:
+                state["signals"]["stats"]["total_rejected"] += 1
+            _write_rejected_csv(state, sym, category, evt,
+                                decision.reject_reason, snapshots_path,
+                                strategy_id="triad")
+
+    tracker["traded"] = sorted(traded)
+    _triad_exits(state, snap, now)
+
+
+def _triad_exits(state: dict, snap: dict, now: float) -> None:
+    # The layer that confirmed the entry exits it: DV crossing against the
+    # position, or spot recrossing VWAP against it. Stamps TRIAD_EXIT; the
+    # position monitor honours the stamped trigger (like ND_EXIT / MANUAL).
+    exit_cfg  = registry.strategy_cfg(state, "triad").get("exit", {})
+    flow_flip = bool(exit_cfg.get("exit_on_flow_flip", True))
+    vwap_flip = bool(exit_cfg.get("exit_on_vwap_flip", True))
+    if not (flow_flip or vwap_flip):
+        return
+    try:
+        with state["locks"]["positions"]:
+            for pos in state["positions"]["positions"]:
+                pdd = pos.get("position_details", {})
+                if pdd.get("strategy_id") != "triad" or pdd.get("status") != "ACTIVE":
+                    continue
+                if pos.get("exit_details", {}).get("trigger") is not None:
+                    continue
+                sym  = pos.get("instrument_details", {}).get("symbol", "")
+                side = pos.get("instrument_details", {}).get("option_type", "")
+                r = snap.get(sym)
+                if r is None:
+                    continue
+                dv   = float(r.get("dv") or 0)
+                spot, vwap = float(r.get("spot") or 0), float(r.get("vwap") or 0)
+                flipped = False
+                if flow_flip and ((side == "CE" and dv < 0) or (side == "PE" and dv > 0)):
+                    flipped, why = True, f"DV flipped ({dv:.0f})"
+                elif vwap_flip and vwap > 0 and ((side == "CE" and spot < vwap) or (side == "PE" and spot > vwap)):
+                    flipped, why = True, f"spot recrossed VWAP ({spot:.2f} vs {vwap:.2f})"
+                if flipped:
+                    exd = pos["exit_details"]
+                    exd["trigger"] = "TRIAD_EXIT"
+                    exd["trigger_time_epoch"] = now
+                    exd["trigger_price"] = pos.get("position_stats", {}).get("current_ltp", 0.0)
+                    _log.info(f"TRIAD exit stamped: {sym} {side} — {why}")
+    except Exception as e:
+        _log.warning(f"triad exit stamping failed: {e}")
 
 
 # ---------------------------------------------------------------------------

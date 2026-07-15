@@ -86,8 +86,21 @@ def _update_stocks(state, stock_map):
                 ltp  = float(ltpc.get('ltp', 0))
 
                 if ltp > 0:
+                    vtt_now = int(ff.get('vtt', 0))
+                    # Session VWAP, accumulated from per-tick incremental volume:
+                    #   VWAP = Σ(ltp · Δvtt) / Σ(Δvtt)
+                    # Parameter-free session anchor used by TRIAD (S1: spot vs VWAP).
+                    prev_vtt = stock.get("_vwap_prev_vtt")
+                    dv = (vtt_now - prev_vtt) if (prev_vtt is not None and vtt_now >= prev_vtt) else 0
+                    if dv > 0:
+                        stock["_vwap_pv"]  = stock.get("_vwap_pv", 0.0)  + ltp * dv
+                        stock["_vwap_vol"] = stock.get("_vwap_vol", 0.0) + dv
+                    stock["_vwap_prev_vtt"] = vtt_now
+                    if stock.get("_vwap_vol", 0.0) > 0:
+                        stock["vwap"] = round(stock["_vwap_pv"] / stock["_vwap_vol"], 4)
+
                     stock["ltp"]    = ltp
-                    stock["volume"] = int(ff.get('vtt', 0))
+                    stock["volume"] = vtt_now
                     stock["ltt"]    = int(ltpc.get('ltt', 0))
 
                     prev_close = float(ltpc.get('cp', 0))

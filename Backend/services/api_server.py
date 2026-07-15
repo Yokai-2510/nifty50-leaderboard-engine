@@ -400,6 +400,17 @@ def _build_app():
         md["market_status"] = state.get("system", {}).get("market_status", "CLOSED")
         return md
 
+    @app.get("/screener/triad")
+    def screener_triad():
+        """Per-stock TRIAD sign table + regime — the exact snapshot the S5
+        processor trades from (published every ~1s by the signal generator,
+        even while the strategy is disabled)."""
+        state = _state_ref
+        snap = state.get("strategy", {}).get("triad_snapshot") or {}
+        rows = sorted((snap.get("rows") or {}).values(),
+                      key=lambda r: r.get("rank") or 999)
+        return {"ts": snap.get("ts", 0), "rows": rows}
+
     @app.get("/market/option_volume")
     def market_option_volume():
         """Per-symbol option order-flow: CE/PE buy vs sell volume, delta, and

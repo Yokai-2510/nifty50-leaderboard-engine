@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 import type { ControlResult, PositionRecord } from "../types";
 import { tradingViewUrl, isContractLink } from "../tradingview";
+import { useSort, SortTh } from "../sorting";
 
 /* ── Candlestick glyph (inherits currentColor, crisp at any size) ── */
 function CandlestickIcon() {
@@ -89,6 +90,7 @@ const STRATEGY_NAMES: Record<string, string> = {
   leaderboard_overtake: "Leaderboard Overtake",
   volume_overtake: "Volume Overtake",
   nd_threshold: "ND Threshold",
+  triad: "TRIAD",
 };
 
 const DIRECTION_MODE_NAMES: Record<string, string> = {
@@ -99,6 +101,8 @@ const DIRECTION_MODE_NAMES: Record<string, string> = {
   opening_flow: "Opening Flow (ND)",
   fr_side: "Flow Ratio",
   nd_threshold_cross: "ND Threshold Crossing",
+  triad_confirm: "TRIAD Confirm (all six signs)",
+  triad_trap: "TRIAD Trap (crowd capitulation)",
   basic: "Category (Basic)",
 };
 
@@ -494,6 +498,35 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
   const [detailPos, setDetailPos] = useState<PositionRecord | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
+  // Column sorting: header click orders by that column (desc → asc → natural).
+  const getPosVal = (p: PositionRecord, k: string): unknown => {
+    const rec = p as Record<string, any>;
+    const i = rec.instrument_details ?? {}, e = rec.entry_details ?? {}, x = rec.exit_details ?? {};
+    const st = rec.position_stats ?? {}, m = rec.position_details ?? {};
+    switch (k) {
+      case "symbol": return i.symbol;
+      case "strategy": return m.strategy_id;
+      case "type": return i.option_type;
+      case "strike": return i.strike;
+      case "entry": return e.filled_price;
+      case "exit": return x.filled_price;
+      case "ltp": return st.current_ltp;
+      case "qty": return i.quantity;
+      case "entry_amt": return Number(e.filled_price ?? 0) * Number(i.quantity ?? 0);
+      case "exit_amt": return Number(x.filled_price ?? 0) * Number(i.quantity ?? 0);
+      case "current_amt": return Number(st.current_ltp ?? 0) * Number(i.quantity ?? 0);
+      case "pnl_pct": return st.final_pnl_pct ?? st.pnl_pct;
+      case "pnl": return st.final_pnl ?? st.pnl;
+      case "trigger": return x.trigger;
+      case "mode": return m.mode;
+      case "entry_time": return e.fill_time_ist;
+      case "exit_time": return x.fill_time_ist;
+      default: return undefined;
+    }
+  };
+  const activeSort = useSort(active, getPosVal);
+  const closedSort = useSort(closed, getPosVal);
+
   async function triggerExit(positionId: string) {
     setBusyId(positionId);
     setToast(null);
@@ -531,18 +564,18 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
             <table>
               <thead>
                 <tr>
-                  <th>Symbol</th>
-                  <th>Strategy</th>
-                  <th>Type</th>
-                  <th>Strike</th>
-                  <th>Entry</th>
-                  <th>LTP</th>
-                  <th>Qty</th>
-                  <th>Entry Amt</th>
-                  <th>Current Amt</th>
-                  <th>PnL %</th>
-                  <th>P&amp;L</th>
-                  <th>Entry Time</th>
+                  <SortTh id="symbol" sort={activeSort}>Symbol</SortTh>
+                  <SortTh id="strategy" sort={activeSort}>Strategy</SortTh>
+                  <SortTh id="type" sort={activeSort}>Type</SortTh>
+                  <SortTh id="strike" sort={activeSort}>Strike</SortTh>
+                  <SortTh id="entry" sort={activeSort}>Entry</SortTh>
+                  <SortTh id="ltp" sort={activeSort}>LTP</SortTh>
+                  <SortTh id="qty" sort={activeSort}>Qty</SortTh>
+                  <SortTh id="entry_amt" sort={activeSort}>Entry Amt</SortTh>
+                  <SortTh id="current_amt" sort={activeSort}>Current Amt</SortTh>
+                  <SortTh id="pnl_pct" sort={activeSort}>PnL %</SortTh>
+                  <SortTh id="pnl" sort={activeSort}>P&amp;L</SortTh>
+                  <SortTh id="entry_time" sort={activeSort}>Entry Time</SortTh>
                   <th style={{ textAlign: "center" }}>Action</th>
                   <th style={{ width: 32 }}></th>
                 </tr>
@@ -555,7 +588,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                     </td>
                   </tr>
                 ) : (
-                  active.map((pos, idx) => {
+                  activeSort.rows.map((pos, idx) => {
                     const meta = pos.position_details ?? {};
                     const instrument = pos.instrument_details ?? {};
                     const entry = pos.entry_details ?? {};
@@ -620,21 +653,21 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
             <table>
               <thead>
                 <tr>
-                  <th>Mode</th>
-                  <th>Symbol</th>
-                  <th>Strategy</th>
-                  <th>Type</th>
-                  <th>Strike</th>
-                  <th>Entry</th>
-                  <th>Exit</th>
-                  <th>Qty</th>
-                  <th>Entry Amt</th>
-                  <th>Exit Amt</th>
-                  <th>PnL %</th>
-                  <th>P&amp;L</th>
-                  <th>Trigger</th>
-                  <th>Entry Time</th>
-                  <th>Exit Time</th>
+                  <SortTh id="mode" sort={closedSort}>Mode</SortTh>
+                  <SortTh id="symbol" sort={closedSort}>Symbol</SortTh>
+                  <SortTh id="strategy" sort={closedSort}>Strategy</SortTh>
+                  <SortTh id="type" sort={closedSort}>Type</SortTh>
+                  <SortTh id="strike" sort={closedSort}>Strike</SortTh>
+                  <SortTh id="entry" sort={closedSort}>Entry</SortTh>
+                  <SortTh id="exit" sort={closedSort}>Exit</SortTh>
+                  <SortTh id="qty" sort={closedSort}>Qty</SortTh>
+                  <SortTh id="entry_amt" sort={closedSort}>Entry Amt</SortTh>
+                  <SortTh id="exit_amt" sort={closedSort}>Exit Amt</SortTh>
+                  <SortTh id="pnl_pct" sort={closedSort}>PnL %</SortTh>
+                  <SortTh id="pnl" sort={closedSort}>P&amp;L</SortTh>
+                  <SortTh id="trigger" sort={closedSort}>Trigger</SortTh>
+                  <SortTh id="entry_time" sort={closedSort}>Entry Time</SortTh>
+                  <SortTh id="exit_time" sort={closedSort}>Exit Time</SortTh>
                   <th style={{ width: 32 }}></th>
                 </tr>
               </thead>
@@ -646,7 +679,7 @@ export function TradesPage({ active, closed, onExit }: TradesPageProps) {
                     </td>
                   </tr>
                 ) : (
-                  closed.map((pos, idx) => {
+                  closedSort.rows.map((pos, idx) => {
                     const meta = pos.position_details ?? {};
                     const instrument = pos.instrument_details ?? {};
                     const entry = pos.entry_details ?? {};
