@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 import type { ControlResult, PositionRecord } from "../types";
 import { tradingViewUrl, isContractLink } from "../tradingview";
@@ -72,88 +72,328 @@ function PositionDetailModal({ pos, onClose }: { pos: PositionRecord; onClose: (
   );
 }
 
-/* ── Closed Position Detail Panel ────────────────────────────── */
-type DetailCategory = "position" | "entry" | "exit" | "stats" | "signal" | "advanced";
+/* ── Position Detail Panel ────────────────────────────────────── */
+type DetailCategory = "performance" | "entry" | "exit" | "direction" | "risk" | "raw";
 
 const DETAIL_TABS: { id: DetailCategory; label: string }[] = [
-  { id: "position", label: "Position" },
+  { id: "performance", label: "Performance" },
   { id: "entry", label: "Entry" },
   { id: "exit", label: "Exit" },
-  { id: "stats", label: "Stats" },
-  { id: "signal", label: "Signal & Direction" },
-  { id: "advanced", label: "Advanced" },
+  { id: "direction", label: "Signal & Direction" },
+  { id: "risk", label: "Risk & Position" },
+  { id: "raw", label: "Raw" },
 ];
 
-export function DetailPanel({ pos }: { pos: PositionRecord }) {
-  const [cat, setCat] = useState<DetailCategory>("position");
+const STRATEGY_NAMES: Record<string, string> = {
+  bootstrap: "Bootstrap",
+  leaderboard_overtake: "Leaderboard Overtake",
+  volume_overtake: "Volume Overtake",
+  nd_threshold: "ND Threshold",
+};
 
-  function getFields(): Record<string, unknown> {
+const DIRECTION_MODE_NAMES: Record<string, string> = {
+  gap_direction: "Gap Direction",
+  post_settlement_bias: "Post-Settlement Bias",
+  strike_imbalance: "Strike Imbalance",
+  nd_direction: "Opening Flow (ND)",
+  opening_flow: "Opening Flow (ND)",
+  fr_side: "Flow Ratio",
+  nd_threshold_cross: "ND Threshold Crossing",
+  basic: "Category (Basic)",
+};
+
+/* — formatting helpers — */
+const dash = (v: unknown) => v === null || v === undefined || v === "" || v === "None" ? "—" : String(v);
+
+function fmtClock(ist: unknown): string {
+  // "2026-07-14T09:17:27.784+05:30" -> "09:17:27.784"
+  const s = String(ist ?? "");
+  const m = s.match(/T(\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?)/);
+  return m ? m[1] : dash(ist);
+}
+
+function fmtDur(sec: unknown): string {
+  const s = Number(sec ?? 0);
+  if (!Number.isFinite(s) || s <= 0) return "—";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = Math.floor(s % 60);
+  if (h > 0) return `${h}h ${m}m ${r}s`;
+  if (m > 0) return `${m}m ${r}s`;
+  return `${r}s`;
+}
+
+function fmtMs(ms: unknown): string {
+  const v = Number(ms);
+  if (!Number.isFinite(v)) return "—";
+  if (v < 1) return "<1 ms";
+  if (v < 1000) return `${v.toFixed(0)} ms`;
+  return `${(v / 1000).toFixed(2)} s`;
+}
+
+function fmtFlow(v: unknown): string {
+  // Flow metrics (ND/DV/DA) read best in lakhs.
+  const n = Number(v);
+  if (!Number.isFinite(n)) return dash(v);
+  if (Math.abs(n) >= 100000) return `${n >= 0 ? "+" : "−"}${(Math.abs(n) / 100000).toFixed(2)}L`;
+  return `${n >= 0 ? "+" : "−"}${Math.abs(n).toLocaleString("en-IN")}`;
+}
+
+const yesNo = (v: unknown) => v === true ? "Yes" : v === false ? "No" : dash(v);
+
+/* — layout atoms — */
+function KV({ label, value, cls }: { label: string; value: ReactNode; cls?: string }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "4px 0", borderBottom: "1px solid var(--border)" }}>
+      <span className="text-muted text-xs" style={{ whiteSpace: "nowrap" }}>{label}</span>
+      <span className={`text-xs ${cls ?? ""}`} style={{ fontFamily: "var(--font-mono)", fontWeight: 600, textAlign: "right" }}>{value}</span>
+    </div>
+  );
+}
+
+function Sec({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div className="text-muted" style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 4 }}>{title}</div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: "0 28px" }}>{children}</div>
+    </div>
+  );
+}
+
+function Metric({ label, value, sub, cls }: { label: string; value: ReactNode; sub?: ReactNode; cls?: string }) {
+  return (
+    <div style={{ background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 6, padding: "10px 14px", minWidth: 150 }}>
+      <div className="text-muted" style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 3 }}>{label}</div>
+      <div className={cls ?? ""} style={{ fontSize: 16, fontWeight: 700, fontFamily: "var(--font-mono)" }}>{value}</div>
+      {sub ? <div className="text-muted text-xs" style={{ marginTop: 2 }}>{sub}</div> : null}
+    </div>
+  );
+}
+
+export function DetailPanel({ pos }: { pos: PositionRecord }) {
+  const [cat, setCat] = useState<DetailCategory>("performance");
+
+  const rec  = pos as Record<string, any>;
+  const pd   = rec.position_details ?? {};
+  const inst = rec.instrument_details ?? {};
+  const ed   = rec.entry_details ?? {};
+  const xd   = rec.exit_details ?? {};
+  const st   = rec.position_stats ?? {};
+  const adv  = rec.advanced_details ?? {};
+  const lat  = adv.latency ?? {};
+  const bias = adv.bias_calculation ?? {};
+  const ot   = adv.overtake_event ?? rec.signal_details?.overtake_event ?? {};
+  const ohlc = st.holding_ohlc ?? {};
+
+  const isOpen  = pd.status === "ACTIVE";
+  const qty     = Number(inst.quantity ?? 0);
+  const entryPx = Number(ed.filled_price ?? 0);
+  const exitPx  = isOpen ? Number(st.current_ltp ?? 0) : Number(xd.filled_price ?? 0);
+  const peak    = Number(st.peak_price ?? 0);
+  const low     = Number(st.lowest_price ?? 0);
+  const pnl     = Number(st.final_pnl ?? st.pnl ?? 0);
+  const pnlPct  = Number(st.final_pnl_pct ?? st.pnl_pct ?? 0);
+  const mfePct  = Number(st.max_favorable_move ?? 0);
+  const maePct  = Number(st.max_adverse_move ?? 0);
+  const cls     = (v: number) => (v >= 0 ? "text-success" : "text-danger");
+  const sid     = String(pd.strategy_id ?? "");
+  const modeKey = String(adv.direction_mode ?? bias.mode ?? "");
+
+  function body(): ReactNode {
     switch (cat) {
-      case "position":
-        return pos.position_details ?? {};
+      case "performance": {
+        // Capture ratio: how much of the best excursion was actually kept.
+        const capture = mfePct > 0 ? Math.max(0, Math.min(150, (pnlPct / mfePct) * 100)) : null;
+        return (
+          <>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 14 }}>
+              <Metric label={isOpen ? "Live P&L" : "Net P&L"} cls={cls(pnl)}
+                value={formatRupee(pnl)} sub={formatPnlPct(pnlPct)} />
+              <Metric label="Max Favorable" cls="text-success"
+                value={`+${mfePct.toFixed(2)}%`}
+                sub={peak > 0 && entryPx > 0 ? `peak ${formatRupee(peak)} → ${formatRupee((peak - entryPx) * qty)}` : "—"} />
+              <Metric label="Max Adverse" cls="text-danger"
+                value={`${maePct.toFixed(2)}%`}
+                sub={low > 0 && entryPx > 0 ? `low ${formatRupee(low)} → ${formatRupee((low - entryPx) * qty)}` : "—"} />
+              <Metric label="Capture"
+                value={capture === null ? "—" : `${capture.toFixed(0)}%`}
+                sub="of best move kept" />
+            </div>
+            <Sec title="Premium Journey">
+              <KV label="Entry" value={`${formatRupee(entryPx)} @ ${fmtClock(ed.fill_time_ist)}`} />
+              <KV label="Peak (best)" value={peak > 0 ? `${formatRupee(peak)} @ ${fmtClock(ohlc.high_time_ist)}` : "—"} cls="text-success" />
+              <KV label="Low (worst)" value={low > 0 ? `${formatRupee(low)} @ ${fmtClock(ohlc.low_time_ist)}` : "—"} cls="text-danger" />
+              <KV label={isOpen ? "Last (live)" : "Exit"} value={exitPx > 0 ? `${formatRupee(exitPx)} @ ${fmtClock(isOpen ? undefined : xd.fill_time_ist) === "—" ? "now" : fmtClock(xd.fill_time_ist)}` : "—"} />
+            </Sec>
+            <Sec title="Money">
+              <KV label="Entry Amount" value={entryPx > 0 ? formatRupee(entryPx * qty) : "—"} />
+              <KV label={isOpen ? "Current Amount" : "Exit Amount"} value={exitPx > 0 ? formatRupee(exitPx * qty) : "—"} />
+              <KV label="Charges (simulated)" value={st.charges_simulated != null ? formatRupee(Number(st.charges_simulated)) : "—"} />
+              <KV label="P&L After Charges" value={st.final_pnl_realistic != null || st.pnl_realistic != null ? formatRupee(Number(st.final_pnl_realistic ?? st.pnl_realistic)) : "—"} cls={cls(Number(st.final_pnl_realistic ?? st.pnl_realistic ?? 0))} />
+            </Sec>
+            <Sec title="Timing">
+              <KV label="Holding Time" value={fmtDur(st.holding_time_seconds)} />
+              <KV label="Ticks Observed" value={st.price_updates_count != null ? Number(st.price_updates_count).toLocaleString("en-IN") : "—"} />
+            </Sec>
+          </>
+        );
+      }
+
       case "entry": {
-        // Entry amount = actual capital deployed (fill price × quantity).
-        const ed  = pos.entry_details ?? {};
-        const qty = Number(pos.instrument_details?.quantity ?? 0);
-        const px  = Number(ed.filled_price ?? 0);
-        return {
-          ...ed,
-          quantity:     qty || "-",
-          entry_amount: px > 0 && qty > 0 ? formatRupee(px * qty) : "-",
-        };
+        const slip = entryPx > 0 && Number(ed.signal_price ?? 0) > 0 ? entryPx - Number(ed.signal_price) : null;
+        return (
+          <>
+            <Sec title="Prices">
+              <KV label="Signal Price" value={formatRupee(Number(ed.signal_price ?? 0))} />
+              <KV label="Order Price (limit)" value={formatRupee(Number(ed.order_price ?? 0))} />
+              <KV label="Filled Price" value={formatRupee(entryPx)} />
+              <KV label="Slippage vs Signal" value={slip === null ? "—" : `${slip >= 0 ? "+" : ""}${slip.toFixed(2)} (${((slip / Number(ed.signal_price)) * 100).toFixed(2)}%)`} cls={slip !== null && slip > 0 ? "text-danger" : "text-success"} />
+              <KV label="Spot at Entry" value={formatRupee(Number(ed.spot_price ?? 0))} />
+            </Sec>
+            <Sec title="Size">
+              <KV label="Quantity" value={`${qty}  (${dash(inst.lots)} lot × ${dash(inst.lot_size)})`} />
+              <KV label="Capital Deployed" value={entryPx > 0 ? formatRupee(entryPx * qty) : "—"} />
+            </Sec>
+            <Sec title="Timeline">
+              <KV label="Signal" value={fmtClock(ed.signal_time_ist)} />
+              <KV label="Fill" value={fmtClock(ed.fill_time_ist)} />
+              <KV label="Signal → Fill" value={fmtMs(lat.signal_to_fill_ms)} />
+            </Sec>
+            <Sec title="Order">
+              <KV label="Status" value={dash(ed.status)} cls={ed.status === "FILLED" ? "text-success" : "text-danger"} />
+              <KV label="Broker Confirmed" value={yesNo(ed.broker_confirmed)} />
+              <KV label="Order ID" value={dash(ed.order_id)} />
+              {ed.rejection_reason ? <KV label="Rejection" value={String(ed.rejection_reason)} cls="text-danger" /> : null}
+            </Sec>
+          </>
+        );
       }
+
       case "exit": {
-        // Exit amount = proceeds received (fill price × quantity).
-        const xd  = pos.exit_details ?? {};
-        const ed  = pos.entry_details ?? {};
-        const qty = Number(pos.instrument_details?.quantity ?? 0);
-        const xpx = Number(xd.filled_price ?? 0);
-        const epx = Number(ed.filled_price ?? 0);
-        return {
-          ...xd,
-          quantity:     qty || "-",
-          exit_amount:  xpx > 0 && qty > 0 ? formatRupee(xpx * qty) : "-",
-          entry_amount: epx > 0 && qty > 0 ? formatRupee(epx * qty) : "-",
-          net_amount:   xpx > 0 && epx > 0 && qty > 0 ? formatRupee((xpx - epx) * qty) : "-",
-        };
+        if (isOpen) return <span className="text-muted text-sm">Position is still open — no exit yet.</span>;
+        const trigPx = Number(xd.trigger_price ?? 0);
+        const slip = exitPx > 0 && trigPx > 0 ? exitPx - trigPx : null;
+        return (
+          <>
+            <Sec title="Trigger">
+              <KV label="Trigger" value={<span className="badge yellow" style={{ fontSize: 10 }}>{dash(xd.trigger)}</span>} />
+              <KV label="Trigger Price" value={formatRupee(trigPx)} />
+              <KV label="Trigger Time" value={fmtClock(xd.trigger_time_ist)} />
+            </Sec>
+            <Sec title="Prices">
+              <KV label="Order Price (limit)" value={formatRupee(Number(xd.order_price ?? 0))} />
+              <KV label="Filled Price" value={formatRupee(exitPx)} />
+              <KV label="Slippage vs Trigger" value={slip === null ? "—" : `${slip >= 0 ? "+" : ""}${slip.toFixed(2)}`} cls={slip !== null && slip < 0 ? "text-danger" : "text-success"} />
+              <KV label="Proceeds" value={exitPx > 0 ? formatRupee(exitPx * qty) : "—"} />
+            </Sec>
+            <Sec title="Timeline">
+              <KV label="Fill" value={fmtClock(xd.fill_time_ist)} />
+              <KV label="Trigger → Fill" value={fmtMs(lat.trigger_to_exit_fill_ms)} />
+            </Sec>
+            <Sec title="Order">
+              <KV label="Status" value={dash(xd.status)} cls={xd.status === "FILLED" ? "text-success" : "text-danger"} />
+              <KV label="Broker Confirmed" value={yesNo(xd.broker_confirmed)} />
+              <KV label="Order ID" value={dash(xd.order_id)} />
+              <KV label="Retries" value={String(xd.retry_count ?? 0)} />
+              {xd.manual_source ? <KV label="Manual Source" value={String(xd.manual_source)} /> : null}
+            </Sec>
+          </>
+        );
       }
-      case "stats":
-        return pos.position_stats ?? {};
-      case "signal": {
-        const sig = (pos as Record<string, unknown>).signal_details as Record<string, unknown> | undefined;
-        const pd = pos.position_details ?? {};
-        const fields: Record<string, unknown> = {
-          category:        pd.category ?? "-",
-          direction:       pd.direction ?? "-",
-          direction_mode:  sig?.direction_mode ?? "-",
-          direction_raw:   sig?.direction_raw ?? "-",
-          is_bootstrap:    sig?.is_bootstrap ?? false,
-        };
-        const ot = sig?.overtake_event as Record<string, unknown> | undefined;
-        if (ot && Object.keys(ot).length > 0) {
-          fields["overtake_old_rank"]     = ot.old_rank ?? "-";
-          fields["overtake_new_rank"]     = ot.new_rank ?? 1;
-          fields["overtake_change_pct"]   = ot.change_pct != null ? `${Number(ot.change_pct).toFixed(2)}%` : "-";
-          fields["overtake_displaced"]    = ot.previous_rank_1 ?? "-";
+
+      case "direction": {
+        const header = (
+          <Sec title="Decision">
+            <KV label="Strategy" value={STRATEGY_NAMES[sid] ?? dash(sid)} />
+            <KV label="Category" value={dash(pd.category)} />
+            <KV label="Direction" value={dash(pd.direction)} cls={pd.direction === "BULLISH" ? "text-success" : pd.direction === "BEARISH" ? "text-danger" : ""} />
+            <KV label="Method" value={DIRECTION_MODE_NAMES[modeKey] ?? dash(modeKey)} />
+          </Sec>
+        );
+        if (sid === "nd_threshold") {
+          const da = Number(bias.da ?? ot.da ?? 0);
+          return (
+            <>
+              {header}
+              <Sec title="ND Crossing">
+                <KV label="Net Delta at Cross" value={fmtFlow(bias.nd ?? ot.nd)} />
+                <KV label="Threshold" value={fmtFlow(bias.threshold ?? ot.threshold)} />
+                <KV label="Side Taken" value={dash(bias.side ?? ot.side)} />
+                <KV label="Velocity (DV) at Signal" value={fmtFlow(bias.dv ?? ot.dv)} cls={Number(bias.dv ?? ot.dv ?? 0) >= 0 ? "text-success" : "text-danger"} />
+                <KV label="Acceleration (DA) at Signal" value={fmtFlow(bias.da ?? ot.da)} cls={da >= 0 ? "text-success" : "text-danger"} />
+                <KV label="Flow State" value={da >= 0 ? "building" : "decaying ⚠"} cls={da >= 0 ? "text-success" : "text-danger"} />
+              </Sec>
+            </>
+          );
         }
-        return fields;
-      }
-      case "advanced": {
-        const known = new Set(["position_details", "instrument_details", "entry_details", "exit_details", "position_stats", "signal_details"]);
-        const extra: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(pos)) {
-          if (!known.has(k)) extra[k] = v;
+        if (sid === "leaderboard_overtake" || sid === "volume_overtake") {
+          return (
+            <>
+              {header}
+              <Sec title="Overtake Event">
+                <KV label="Rank Move" value={`${dash(ot.old_rank)} → ${dash(ot.new_rank ?? 1)}`} />
+                <KV label="Displaced" value={dash(ot.previous_rank_1)} />
+                <KV label="Change %" value={ot.change_pct != null ? `${Number(ot.change_pct).toFixed(2)}%` : "—"} />
+                {ot.nd != null ? <KV label="Net Delta" value={fmtFlow(ot.nd)} /> : null}
+                {ot.dv != null ? <KV label="Velocity (DV)" value={fmtFlow(ot.dv)} /> : null}
+                {ot.ratio != null ? <KV label="Flow Ratio" value={Number(ot.ratio).toFixed(2)} /> : null}
+              </Sec>
+            </>
+          );
         }
-        if (pos.instrument_details) extra["instrument_details"] = pos.instrument_details;
-        return extra;
+        // bootstrap + fallback: render whatever the bias calculation recorded, with formatting.
+        const skip = new Set(["mode", "side"]);
+        return (
+          <>
+            {header}
+            {Object.keys(bias).length > 0 ? (
+              <Sec title="Bias Calculation">
+                {Object.entries(bias).filter(([k]) => !skip.has(k)).map(([k, v]) => (
+                  <KV key={k} label={k.replace(/_/g, " ")}
+                    value={typeof v === "number" ? (Math.abs(v) >= 100000 ? fmtFlow(v) : Number(v).toLocaleString("en-IN", { maximumFractionDigits: 4 })) : typeof v === "object" ? JSON.stringify(v) : dash(v)} />
+                ))}
+              </Sec>
+            ) : <span className="text-muted text-sm">No bias data recorded.</span>}
+          </>
+        );
       }
+
+      case "risk": {
+        return (
+          <>
+            <Sec title="Risk Levels">
+              <KV label="Stop Loss" value={st.stop_loss_price ? formatRupee(Number(st.stop_loss_price)) : "—"} cls="text-danger" />
+              <KV label="Target" value={st.target_price ? formatRupee(Number(st.target_price)) : "—"} cls="text-success" />
+              <KV label="Trailing SL" value={st.trailing_sl_active ? `active @ ${formatRupee(Number(st.trailing_sl_level ?? 0))} (peak ${formatRupee(Number(st.trailing_sl_peak ?? 0))})` : "inactive"} />
+              <KV label="Trailing Target" value={st.trailing_target_active ? `active @ ${formatRupee(Number(st.trailing_target_level ?? 0))}` : "inactive"} />
+            </Sec>
+            <Sec title="Position">
+              <KV label="Mode" value={<span className="badge yellow">{String(pd.mode ?? "paper").toUpperCase()}</span>} />
+              <KV label="Status" value={dash(pd.status)} />
+              <KV label="Outcome" value={dash(pd.outcome)} />
+              <KV label="Worker" value={dash(pd.worker_id)} />
+              <KV label="Created" value={fmtClock(pd.created_at_ist)} />
+              <KV label="Closed" value={fmtClock(pd.closed_at_ist)} />
+            </Sec>
+            <Sec title="Instrument">
+              <KV label="Contract" value={dash(inst.trading_symbol)} />
+              <KV label="Token" value={dash(inst.instrument_token)} />
+              <KV label="Lot Size" value={dash(inst.lot_size)} />
+              <KV label="Position ID" value={<span style={{ fontSize: 10 }}>{dash(pd.id)}</span>} />
+            </Sec>
+          </>
+        );
+      }
+
+      case "raw":
+        return (
+          <pre className="text-xs" style={{ maxHeight: 360, overflow: "auto", margin: 0, fontFamily: "var(--font-mono)", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+            {JSON.stringify(pos, null, 2)}
+          </pre>
+        );
+
       default:
-        return {};
+        return null;
     }
   }
-
-  const fields = getFields();
-  const entries = Object.entries(fields);
 
   return (
     <div style={{ padding: "12px 16px", background: "var(--bg-muted)", borderRadius: 6 }}>
@@ -170,20 +410,7 @@ export function DetailPanel({ pos }: { pos: PositionRecord }) {
           </button>
         ))}
       </div>
-      {entries.length === 0 ? (
-        <span className="text-muted text-sm">No data available</span>
-      ) : (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "6px 24px" }}>
-          {entries.map(([key, value]) => (
-            <div key={key} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", borderBottom: "1px solid var(--border)" }}>
-              <span className="text-muted text-xs" style={{ marginRight: 12 }}>{key.replace(/_/g, " ")}</span>
-              <span className="text-xs" style={{ fontFamily: "var(--font-mono)", fontWeight: 600, textAlign: "right", wordBreak: "break-all" }}>
-                {value === null || value === undefined ? "-" : typeof value === "object" ? JSON.stringify(value) : String(value)}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
+      {body()}
     </div>
   );
 }
