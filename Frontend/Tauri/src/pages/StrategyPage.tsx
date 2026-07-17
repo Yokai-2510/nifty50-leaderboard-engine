@@ -297,8 +297,9 @@ export function StrategyPage() {
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
               The layer that confirmed the entry exits it — no profit target; the trade is over when the alignment is over. Risk exits below still apply as backstops.
             </div>
-            <SwitchField label="Exit on Flow Flip" desc="Exit the instant DV crosses zero against the position" keyPath={`strategies.${sid}.exit.exit_on_flow_flip`} config={config!} onPatch={onPatch} />
-            <SwitchField label="Exit on VWAP Recross" desc="Exit the instant spot recrosses VWAP against the position" keyPath={`strategies.${sid}.exit.exit_on_vwap_flip`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Flow Reversal" desc="Exit when the ESTABLISHED DV sign turns against the position AND DA agrees (flow negative and worsening) — a paused inflow is not a reversal" keyPath={`strategies.${sid}.exit.exit_on_flow_flip`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on VWAP Loss" desc="Exit when spot ESTABLISHES through VWAP against the position (held side, not a touch)" keyPath={`strategies.${sid}.exit.exit_on_vwap_flip`} config={config!} onPatch={onPatch} />
+            <InputField label="Min Hold (maturation)" desc="Alignment exits are honoured only after this hold — the position gets to breathe. Stop-loss / trailing / EOD run from second zero regardless." keyPath={`strategies.${sid}.exit.min_hold_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
           </FormSection>
         ) : null}
         {sid === "nd_threshold" ? (
@@ -384,6 +385,10 @@ export function StrategyPage() {
             <InputField label="Max Bullish Stocks" desc="Concurrent CE cap; when more qualify, the strongest |DV| cross-sectionally win the slots" keyPath={`strategies.${sid}.entry.max_bullish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
             <InputField label="Max Bearish Stocks" desc="Concurrent PE cap (same cross-sectional selection)" keyPath={`strategies.${sid}.entry.max_bearish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
             <SwitchField label="Allow Re-entry" desc="Allow a stock to be traded again after its position closed (fresh alignment only). One open position per stock either way." keyPath={`strategies.${sid}.entry.allow_reentry`} config={config!} onPatch={onPatch} />
+            <InputField label="Max Entries / Symbol / Day" desc="Daily entry budget per stock — every round trip has a fixed real cost (spread + brokerage), so trade count itself is bounded" keyPath={`strategies.${sid}.entry.max_entries_per_symbol`} config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+          <FormSection title="TIMESCALE (measurement, not signal tuning)">
+            <InputField label="Sign Persistence" desc="A flow/VWAP sign only counts once it has HELD this long since its last flip. Keeps entries AND exits on the timescale of sustained moves — also auto-quarantines the chaotic first minutes (nothing can be established at 09:15:04)." keyPath={`strategies.${sid}.entry.sign_persistence_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
           </FormSection>
           {entryFiltersSection(sid)}
         </>

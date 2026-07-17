@@ -175,12 +175,13 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
         }
     elif sid == "triad":  # ships disabled; flip on when ready
         block["enabled"] = False
-        # TRIAD has NO tunable signal constants — every signal is a sign or a
-        # cross-sectional rank. Only regime toggles and capacity live here.
+        # TRIAD has no tunable signal constants — signals are signs and
+        # cross-sectional ranks. What lives here: regime toggles, capacity,
+        # and MEASUREMENT/RISK scales (persistence window, maturation, caps).
         block["entry"] = {
-            # Trade full six-sign agreement (with the move).
+            # Trade full six-sign agreement (fires only when unanimity FORMS).
             "confirm_enabled":     True,
-            # Trade trapped-crowd capitulations (against the flow crowd, with price).
+            # Trade trapped-crowd capitulations (one fire per episode).
             "trap_enabled":        True,
             # Concurrent capacity per side; also the cross-sectional selection
             # size when more stocks qualify than slots remain.
@@ -188,13 +189,35 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             "max_bearish_stocks":  2,
             # Re-enter a stock after its position closed (fresh alignment only).
             "allow_reentry":       True,
+            # A flow/VWAP sign only counts once HELD this long since its last
+            # flip. Measurement scale, not a signal threshold: keeps the
+            # strategy on the timescale of sustained moves (v1 keyed on 1s
+            # signs → 2s median holds, friction-dead).
+            "sign_persistence_seconds": 120,
+            # Daily entry budget per symbol — a round trip has a fixed real
+            # cost, so trade count itself must be bounded.
+            "max_entries_per_symbol":   2,
         }
         block["exit"] = {
-            # Exit the instant the confirming layer flips: DV crosses zero
-            # against the position, or spot recrosses VWAP against it.
+            # Alignment exits: flow reversal needs the ESTABLISHED DV sign
+            # against the position AND DA agreeing; VWAP exit needs the
+            # established adverse side.
             "exit_on_flow_flip":  True,
             "exit_on_vwap_flip":  True,
+            # Maturation: alignment exits are honoured only after this hold.
+            # SL / trailing / EOD run from second zero regardless.
+            "min_hold_seconds":   300,
         }
+        # Risk envelope validated on this platform's ND trades (92 trades,
+        # 4 sessions): winners trough ~-2% then run ~+17%, so the stop must
+        # be loose and the trail tight. -12%/no-trail lost; -22% SL with
+        # +8%/4% trail netted +36k on the same entries.
+        ec = block.get("exit_conditions")
+        if isinstance(ec, dict):
+            ec["stop_loss"]     = {"enabled": True, "percentage": -22}
+            ec["target"]        = {"enabled": False, "percentage": 100}
+            ec["trailing_stop"] = {"enabled": True, "activation_pct": 8,
+                                   "trail_distance_pct": 4}
     else:  # nd_threshold — crossing strategy, ships disabled
         block["enabled"] = False
         # The side is decided purely by which threshold was crossed, so this

@@ -641,8 +641,13 @@ def _process_triad(state: dict) -> None:
     entry_cfg = registry.strategy_cfg(state, "triad").get("entry", {})
     max_bull  = int(entry_cfg.get("max_bullish_stocks", 2) or 0)
     max_bear  = int(entry_cfg.get("max_bearish_stocks", 2) or 0)
+    # Measurement window: a flow/VWAP sign only counts once HELD this long
+    # (kills tick-noise churn at entry AND exit; auto-quarantines the open).
+    persist   = float(entry_cfg.get("sign_persistence_seconds", 120) or 0)
+    max_per_sym = int(entry_cfg.get("max_entries_per_symbol", 2) or 0)
 
-    snap = triad_mod.compute_snapshot(state, tracker, trap_top_n=max_bull + max_bear)
+    snap = triad_mod.compute_snapshot(state, tracker, trap_top_n=max_bull + max_bear,
+                                      persist_seconds=persist, now=now)
     # Publish for the screener even when the strategy is disabled.
     state["strategy"]["triad_snapshot"] = {"ts": now, "rows": snap}
 
@@ -671,19 +676,40 @@ def _process_triad(state: dict) -> None:
     except (KeyError, TypeError):
         pass
 
+    # Emitted-but-not-yet-visible entries also count as open (fixes the
+    # duplicate-entry race seen 2026-07-16: ICICIBANK/HDFCBANK double fires
+    # while the first order sat in the worker queue).
+    pending = tracker.setdefault("pending", {})
+    for s in list(pending):
+        if s in open_syms or now - pending[s] > 90:
+            del pending[s]
+    open_syms |= set(pending)
+
+    # Regimes are consumed as EVENTS, not states:
+    #  - CONFIRM enters only on the scan unanimity FORMS (prev regime differed).
+    #  - A TRAP episode fires once; it re-arms only after the episode ends.
+    prev_regime = tracker.get("prev_regime", {})
+    trap_used   = tracker.setdefault("trap_used", {})
+    counts      = tracker.setdefault("entry_counts", {})
+
     bull_c, bear_c = [], []
     for sym, r in snap.items():
+        reg = r["regime"]
+        if not reg.startswith("TRAP"):
+            trap_used.pop(sym, None)   # episode over → re-arm
         if sym in open_syms or (not allow_re and sym in traded):
             continue
-        reg = r["regime"]
-        if confirm_on and reg == "CONFIRM_BULL":
+        if max_per_sym > 0 and counts.get(sym, 0) >= max_per_sym:
+            continue
+        if confirm_on and reg == "CONFIRM_BULL" and prev_regime.get(sym) != "CONFIRM_BULL":
             bull_c.append((sym, r, "CONFIRM"))
-        elif confirm_on and reg == "CONFIRM_BEAR":
+        elif confirm_on and reg == "CONFIRM_BEAR" and prev_regime.get(sym) != "CONFIRM_BEAR":
             bear_c.append((sym, r, "CONFIRM"))
-        elif trap_on and reg == "TRAP_CE_FIRE":
+        elif trap_on and reg == "TRAP_CE_FIRE" and not trap_used.get(sym):
             bull_c.append((sym, r, "TRAP"))
-        elif trap_on and reg == "TRAP_PE_FIRE":
+        elif trap_on and reg == "TRAP_PE_FIRE" and not trap_used.get(sym):
             bear_c.append((sym, r, "TRAP"))
+    tracker["prev_regime"] = {sym: r["regime"] for sym, r in snap.items()}
 
     # Cross-sectional selection: strongest |DV| first, fill remaining slots.
     key = lambda t: abs(float(t[1].get("dv") or 0))
@@ -725,6 +751,10 @@ def _process_triad(state: dict) -> None:
             _write_signal_csv(state, signal, snapshots_path)
             traded.add(sym)
             open_syms.add(sym)
+            pending[sym] = now                       # counts as open until visible
+            counts[sym] = counts.get(sym, 0) + 1     # per-symbol daily budget
+            if kind == "TRAP":
+                trap_used[sym] = True                # one fire per episode
             if side == "CE":
                 open_bull += 1
             else:
@@ -743,12 +773,19 @@ def _process_triad(state: dict) -> None:
 
 
 def _triad_exits(state: dict, snap: dict, now: float) -> None:
-    # The layer that confirmed the entry exits it: DV crossing against the
-    # position, or spot recrossing VWAP against it. Stamps TRIAD_EXIT; the
-    # position monitor honours the stamped trigger (like ND_EXIT / MANUAL).
+    # v2 exits — the trade must be allowed to BREATHE:
+    #   * Maturation: alignment exits are honoured only after min_hold_seconds.
+    #     Risk exits (SL / trailing / EOD) run in the position monitor from
+    #     second zero and are unaffected.
+    #   * Conviction: a flow exit needs the ESTABLISHED DV sign against the
+    #     position AND DA agreeing (flow negative and worsening) — a paused
+    #     inflow is not a reversal. VWAP exit needs the ESTABLISHED adverse
+    #     side, not a touch.
+    # Stamps TRIAD_EXIT; the position monitor honours the stamped trigger.
     exit_cfg  = registry.strategy_cfg(state, "triad").get("exit", {})
     flow_flip = bool(exit_cfg.get("exit_on_flow_flip", True))
     vwap_flip = bool(exit_cfg.get("exit_on_vwap_flip", True))
+    min_hold  = float(exit_cfg.get("min_hold_seconds", 300) or 0)
     if not (flow_flip or vwap_flip):
         return
     try:
@@ -759,18 +796,24 @@ def _triad_exits(state: dict, snap: dict, now: float) -> None:
                     continue
                 if pos.get("exit_details", {}).get("trigger") is not None:
                     continue
+                fill_t = float(pos.get("entry_details", {}).get("fill_time_epoch", 0) or 0)
+                if fill_t > 0 and (now - fill_t) < min_hold:
+                    continue   # not matured — only SL/TSL/EOD may exit yet
                 sym  = pos.get("instrument_details", {}).get("symbol", "")
                 side = pos.get("instrument_details", {}).get("option_type", "")
                 r = snap.get(sym)
                 if r is None:
                     continue
-                dv   = float(r.get("dv") or 0)
-                spot, vwap = float(r.get("spot") or 0), float(r.get("vwap") or 0)
+                dv_est = int(r.get("dv_est") or 0)
+                vw_est = int(r.get("vwap_est") or 0)
+                da     = float(r.get("da") or 0)
                 flipped = False
-                if flow_flip and ((side == "CE" and dv < 0) or (side == "PE" and dv > 0)):
-                    flipped, why = True, f"DV flipped ({dv:.0f})"
-                elif vwap_flip and vwap > 0 and ((side == "CE" and spot < vwap) or (side == "PE" and spot > vwap)):
-                    flipped, why = True, f"spot recrossed VWAP ({spot:.2f} vs {vwap:.2f})"
+                if flow_flip and ((side == "CE" and dv_est < 0 and da < 0) or
+                                  (side == "PE" and dv_est > 0 and da > 0)):
+                    flipped, why = True, f"flow reversed (dv_est={dv_est}, da={da:.0f})"
+                elif vwap_flip and ((side == "CE" and vw_est < 0) or
+                                    (side == "PE" and vw_est > 0)):
+                    flipped, why = True, "spot established through VWAP against position"
                 if flipped:
                     exd = pos["exit_details"]
                     exd["trigger"] = "TRIAD_EXIT"

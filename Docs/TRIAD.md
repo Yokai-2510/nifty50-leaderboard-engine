@@ -1,5 +1,23 @@
 # TRIAD — Flow–Structure Alignment Strategy (S5)
 
+> **v2 (2026-07-17) — continuation semantics.** v1 keyed on instantaneous
+> 1-second signs: 35 trades in 10 minutes, median hold 2s, friction-dead.
+> v2 keeps the three layers but moves every measurement to the timescale of
+> sustained moves:
+> * A flow/VWAP sign only counts once **held since its last flip for the
+>   persistence window** (default 120s). Applies to entries AND exits — and
+>   auto-quarantines the chaotic first minutes.
+> * STRUCTURE (walls) is **anchored to the session open**, not the previous
+>   scan: a floor is put OI built since open with put premium down since open.
+> * **Entries are events**: CONFIRM fires only when unanimity FORMS; a TRAP
+>   episode fires once and re-arms only after the episode ends. Per-symbol
+>   daily entry budget (default 2); pending entries count as open (race fix).
+> * **Exits matured**: alignment exits honoured only after min-hold (default
+>   300s); flow exit needs the established DV sign against the position AND
+>   DA agreeing. SL/trailing run from second zero: SL −22%, trail arms +8%,
+>   distance 4% — the envelope validated on 92 ND trades (winners trough
+>   ~−2% then run ~+17%).
+
 Intraday options strategy for the Nifty-50 constituent universe.
 **Price decides direction; option flow confirms; option structure vetoes.**
 No tunable signal constants — every input is a **sign** (comparison of two
