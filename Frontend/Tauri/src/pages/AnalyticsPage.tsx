@@ -553,6 +553,8 @@ export function AnalyticsPage() {
                   <SortTh id="nd" sort={triadSort}>Net Delta</SortTh>
                   <SortTh id="dv" sort={triadSort}>DV /s</SortTh>
                   <SortTh id="da" sort={triadSort}>DA /s²</SortTh>
+                  <SortTh id="eff_z" sort={triadSort}>Eff z</SortTh>
+                  <SortTh id="q_score" sort={triadSort}>Q</SortTh>
                   <SortTh id="bull_signs" sort={triadSort}>Bull</SortTh>
                   <SortTh id="bear_signs" sort={triadSort}>Bear</SortTh>
                   <th>Walls</th>
@@ -561,7 +563,7 @@ export function AnalyticsPage() {
               </thead>
               <tbody>
                 {triadRows.length === 0 ? (
-                  <tr><td colSpan={13} style={{ textAlign: "center", padding: 32 }}>
+                  <tr><td colSpan={15} style={{ textAlign: "center", padding: 32 }}>
                     <span className="text-muted">No TRIAD snapshot yet (published during market hours)</span>
                   </td></tr>
                 ) : (
@@ -584,12 +586,16 @@ export function AnalyticsPage() {
                         <td className={pctClass(r.nd as number)} style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>{formatDelta(r.nd as number)}</td>
                         <td className={pctClass(r.dv as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRate(r.dv)}</td>
                         <td className={pctClass(r.da as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatRate(r.da)}</td>
+                        <td className={pctClass(r.eff_z as number)} style={{ fontFamily: "var(--font-mono)" }}>{r.eff_z != null ? Number(r.eff_z).toFixed(2) : "-"}</td>
+                        <td style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>{r.q_score != null ? Number(r.q_score).toFixed(2) : "-"}</td>
                         <td className="text-success" style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{String(r.bull_signs ?? 0)}/6</td>
                         <td className="text-danger" style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{String(r.bear_signs ?? 0)}/6</td>
                         <td className="text-xs">
                           {r.floor ? <span className="badge green" style={{ marginRight: 4 }}>FLOOR</span> : null}
                           {r.ceiling ? <span className="badge red" style={{ marginRight: 4 }}>CEIL</span> : null}
-                          {r.uncertainty ? <span className="badge yellow">IV↑</span> : null}
+                          {r.uncertainty ? <span className="badge yellow" style={{ marginRight: 4 }}>IV↑</span> : null}
+                          {(r.breach_bull || r.breach_bear) ? <span className="badge yellow" style={{ marginRight: 4 }}>BRK</span> : null}
+                          {r.absorption ? <span className="badge red">ABS</span> : null}
                         </td>
                         <td>{badge ? <span className={`badge ${badge}`} style={{ fontSize: 10 }}>{regime.replace(/_/g, " ")}</span> : <span className="text-muted text-xs">NOISE</span>}</td>
                       </tr>

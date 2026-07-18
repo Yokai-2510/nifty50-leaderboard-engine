@@ -641,13 +641,10 @@ def _process_triad(state: dict) -> None:
     entry_cfg = registry.strategy_cfg(state, "triad").get("entry", {})
     max_bull  = int(entry_cfg.get("max_bullish_stocks", 2) or 0)
     max_bear  = int(entry_cfg.get("max_bearish_stocks", 2) or 0)
-    # Measurement window: a flow/VWAP sign only counts once HELD this long
-    # (kills tick-noise churn at entry AND exit; auto-quarantines the open).
-    persist   = float(entry_cfg.get("sign_persistence_seconds", 120) or 0)
     max_per_sym = int(entry_cfg.get("max_entries_per_symbol", 2) or 0)
 
     snap = triad_mod.compute_snapshot(state, tracker, trap_top_n=max_bull + max_bear,
-                                      persist_seconds=persist, now=now)
+                                      now=now)
     # Publish for the screener even when the strategy is disabled.
     state["strategy"]["triad_snapshot"] = {"ts": now, "rows": snap}
 
@@ -711,8 +708,9 @@ def _process_triad(state: dict) -> None:
             bear_c.append((sym, r, "TRAP"))
     tracker["prev_regime"] = {sym: r["regime"] for sym, r in snap.items()}
 
-    # Cross-sectional selection: strongest |DV| first, fill remaining slots.
-    key = lambda t: abs(float(t[1].get("dv") or 0))
+    # Cross-sectional selection: highest continuation-quality score first
+    # (efficiency z + breach/frontier bonuses), fill remaining slots.
+    key = lambda t: float(t[1].get("q_score") or 0)
     picks = [(s, r, k, "CE") for s, r, k in sorted(bull_c, key=key, reverse=True)[:max(0, max_bull - open_bull)]] \
           + [(s, r, k, "PE") for s, r, k in sorted(bear_c, key=key, reverse=True)[:max(0, max_bear - open_bear)]]
 
@@ -722,11 +720,16 @@ def _process_triad(state: dict) -> None:
                                             strategy_id="triad", forced_side=side)
         bias_data = {
             "direction": decision.direction, "mode": "triad_" + kind.lower(),
-            "change_pct": float(r.get("change_pct") or 0), "strength": abs(float(r.get("dv") or 0)),
+            "change_pct": float(r.get("change_pct") or 0), "strength": float(r.get("q_score") or 0),
             "bias_calculation": {
                 "regime": r["regime"], "entry_kind": kind,
                 "spot": r["spot"], "vwap": r["vwap"], "rank": r["rank"],
                 "rank_vel": r["rank_vel"], "nd": r["nd"], "dv": r["dv"], "da": r["da"],
+                "eff_z": r.get("eff_z"), "z_slope": r.get("z_slope"),
+                "q_score": r.get("q_score"),
+                "frontier": bool(r.get("frontier_bull") if side == "CE" else r.get("frontier_bear")),
+                "commitment": bool(r.get("commit_bull") if side == "CE" else r.get("commit_bear")),
+                "wall_breach": bool(r.get("breach_bull") if side == "CE" else r.get("breach_bear")),
                 "floor_forming": r["floor"], "ceiling_forming": r["ceiling"],
             },
         }
@@ -753,6 +756,13 @@ def _process_triad(state: dict) -> None:
             open_syms.add(sym)
             pending[sym] = now                       # counts as open until visible
             counts[sym] = counts.get(sym, 0) + 1     # per-symbol daily budget
+            # Thesis line: the level that ignited the trade. For a breach entry
+            # the breached wall strike; otherwise the frontier price at entry.
+            # Falling back through it = thesis dead (structural stop).
+            level = float(r.get("ce_wall") or 0) if (side == "CE" and r.get("breach_bull")) else \
+                    float(r.get("pe_wall") or 0) if (side == "PE" and r.get("breach_bear")) else \
+                    float(r.get("spot") or 0)
+            tracker.setdefault("ignition", {})[sym] = {"side": side, "level": level}
             if kind == "TRAP":
                 trap_used[sym] = True                # one fire per episode
             if side == "CE":
@@ -769,57 +779,67 @@ def _process_triad(state: dict) -> None:
                                 strategy_id="triad")
 
     tracker["traded"] = sorted(traded)
-    _triad_exits(state, snap, now)
+    _triad_exits(state, snap, now, tracker)
 
 
-def _triad_exits(state: dict, snap: dict, now: float) -> None:
-    # v2 exits — the trade must be allowed to BREATHE:
-    #   * Maturation: alignment exits are honoured only after min_hold_seconds.
-    #     Risk exits (SL / trailing / EOD) run in the position monitor from
-    #     second zero and are unaffected.
-    #   * Conviction: a flow exit needs the ESTABLISHED DV sign against the
-    #     position AND DA agreeing (flow negative and worsening) — a paused
-    #     inflow is not a reversal. VWAP exit needs the ESTABLISHED adverse
-    #     side, not a touch.
-    # Stamps TRIAD_EXIT; the position monitor honours the stamped trigger.
-    exit_cfg  = registry.strategy_cfg(state, "triad").get("exit", {})
-    flow_flip = bool(exit_cfg.get("exit_on_flow_flip", True))
-    vwap_flip = bool(exit_cfg.get("exit_on_vwap_flip", True))
-    min_hold  = float(exit_cfg.get("min_hold_seconds", 300) or 0)
-    if not (flow_flip or vwap_flip):
+def _triad_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
+    # v3 exits — reversal EVIDENCE, not timers and not single wobbles:
+    #   1. Absorption — top-tier aggressive flow with bottom-tier price
+    #      progress in the position's direction: the move is being sold into.
+    #      Precedes price reversal; earliest honest exit.
+    #   2. Flow reversal, two witnesses — DV against the position AND DA
+    #      agreeing (flow adverse and worsening). A pause never exits.
+    #   3. Thesis break — spot back through the ignition level (the breached
+    #      wall strike, or the frontier price that fired the entry). A price
+    #      level derived from the trade's own event, not a % or a clock.
+    # SL / trailing / EOD run in the position monitor from second zero.
+    exit_cfg   = registry.strategy_cfg(state, "triad").get("exit", {})
+    on_flow    = bool(exit_cfg.get("exit_on_flow_flip", True))
+    on_absorb  = bool(exit_cfg.get("exit_on_absorption", True))
+    on_thesis  = bool(exit_cfg.get("exit_on_thesis_break", True))
+    if not (on_flow or on_absorb or on_thesis):
         return
+    ignition = tracker.setdefault("ignition", {})
     try:
         with state["locks"]["positions"]:
+            active_syms = set()
             for pos in state["positions"]["positions"]:
                 pdd = pos.get("position_details", {})
                 if pdd.get("strategy_id") != "triad" or pdd.get("status") != "ACTIVE":
                     continue
-                if pos.get("exit_details", {}).get("trigger") is not None:
-                    continue
-                fill_t = float(pos.get("entry_details", {}).get("fill_time_epoch", 0) or 0)
-                if fill_t > 0 and (now - fill_t) < min_hold:
-                    continue   # not matured — only SL/TSL/EOD may exit yet
                 sym  = pos.get("instrument_details", {}).get("symbol", "")
                 side = pos.get("instrument_details", {}).get("option_type", "")
+                active_syms.add(sym)
+                if pos.get("exit_details", {}).get("trigger") is not None:
+                    continue
                 r = snap.get(sym)
                 if r is None:
                     continue
-                dv_est = int(r.get("dv_est") or 0)
-                vw_est = int(r.get("vwap_est") or 0)
-                da     = float(r.get("da") or 0)
+                dv = float(r.get("dv") or 0)
+                da = float(r.get("da") or 0)
+                spot = float(r.get("spot") or 0)
+                ign  = ignition.get(sym) or {}
+                level = float(ign.get("level") or 0)
                 flipped = False
-                if flow_flip and ((side == "CE" and dv_est < 0 and da < 0) or
-                                  (side == "PE" and dv_est > 0 and da > 0)):
-                    flipped, why = True, f"flow reversed (dv_est={dv_est}, da={da:.0f})"
-                elif vwap_flip and ((side == "CE" and vw_est < 0) or
-                                    (side == "PE" and vw_est > 0)):
-                    flipped, why = True, "spot established through VWAP against position"
+                if on_absorb and r.get("absorption"):
+                    flipped, why = True, "absorption — flow no longer moves price"
+                elif on_flow and ((side == "CE" and dv < 0 and da < 0) or
+                                  (side == "PE" and dv > 0 and da > 0)):
+                    flipped, why = True, f"flow reversed (dv={dv:.0f}, da={da:.0f})"
+                elif on_thesis and level > 0 and spot > 0 and (
+                        (side == "CE" and spot < level) or
+                        (side == "PE" and spot > level)):
+                    flipped, why = True, f"thesis break (spot {spot:.2f} vs ignition {level:.2f})"
                 if flipped:
                     exd = pos["exit_details"]
                     exd["trigger"] = "TRIAD_EXIT"
                     exd["trigger_time_epoch"] = now
                     exd["trigger_price"] = pos.get("position_stats", {}).get("current_ltp", 0.0)
                     _log.info(f"TRIAD exit stamped: {sym} {side} — {why}")
+            # Drop ignition levels for symbols no longer active.
+            for s in list(ignition):
+                if s not in active_syms and s not in tracker.get("pending", {}):
+                    del ignition[s]
     except Exception as e:
         _log.warning(f"triad exit stamping failed: {e}")
 

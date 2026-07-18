@@ -293,13 +293,13 @@ export function StrategyPage() {
     return (
       <>
         {sid === "triad" ? (
-          <FormSection title="ALIGNMENT EXITS (primary)">
+          <FormSection title="REVERSAL-EVIDENCE EXITS (primary)">
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
-              The layer that confirmed the entry exits it — no profit target; the trade is over when the alignment is over. Risk exits below still apply as backstops.
+              No profit target and no timers — the trade ends when reversal EVIDENCE appears. Hold time is emergent: minutes-to-hours while the move keeps printing frontiers on efficient impact. Risk exits below run from second zero as backstops.
             </div>
-            <SwitchField label="Exit on Flow Reversal" desc="Exit when the ESTABLISHED DV sign turns against the position AND DA agrees (flow negative and worsening) — a paused inflow is not a reversal" keyPath={`strategies.${sid}.exit.exit_on_flow_flip`} config={config!} onPatch={onPatch} />
-            <SwitchField label="Exit on VWAP Loss" desc="Exit when spot ESTABLISHES through VWAP against the position (held side, not a touch)" keyPath={`strategies.${sid}.exit.exit_on_vwap_flip`} config={config!} onPatch={onPatch} />
-            <InputField label="Min Hold (maturation)" desc="Alignment exits are honoured only after this hold — the position gets to breathe. Stop-loss / trailing / EOD run from second zero regardless." keyPath={`strategies.${sid}.exit.min_hold_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
+            <SwitchField label="Exit on Absorption" desc="Top-tier aggressive flow with bottom-tier price progress in your direction — the move is being sold into. Precedes price reversal; the earliest honest exit." keyPath={`strategies.${sid}.exit.exit_on_absorption`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Flow Reversal" desc="Two witnesses: DV against the position AND DA agreeing (flow adverse and worsening). A pause never exits." keyPath={`strategies.${sid}.exit.exit_on_flow_flip`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Thesis Break" desc="Spot back through the ignition level — the breached wall strike, or the frontier price that fired the entry. A price level from the trade's own event, not a % or a clock." keyPath={`strategies.${sid}.exit.exit_on_thesis_break`} config={config!} onPatch={onPatch} />
           </FormSection>
         ) : null}
         {sid === "nd_threshold" ? (
@@ -370,25 +370,24 @@ export function StrategyPage() {
     if (sid === "triad") {
       return (
         <>
-          <FormSection title="REGIMES">
+          <FormSection title="REGIMES & QUALIFIERS">
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs" >
-              TRIAD has <strong>no tunable signal constants</strong> — every signal is a sign or a
-              cross-sectional rank. Six signs per stock: spot vs VWAP · rank velocity · DV · DA ·
-              put-write floor · no call-write ceiling. <strong>CONFIRM</strong> enters when all six
-              agree. <strong>TRAP</strong> enters against a crowd whose big cumulative ND is losing
-              to price, the moment its DV cracks. Live sign table: Screener → TRIAD.
+              v3 "Qualified Ignition": core six signs (VWAP side · rank velocity · DV · DA · floor ·
+              no ACTIVE ceiling) must be unanimous <strong>and</strong> the continuation qualifiers must
+              pass — impact-efficiency z &gt; 0 (thin opposition), no absorption (big flow that moves
+              nothing), and either a <strong>wall breach</strong> (spot crossing the max-OI strike:
+              trapped writers become forced buyers) or <strong>frontier + fresh OI commitment +
+              rising relative strength</strong>. All per-tick; no persistence windows, no timers.
+              Live table: Screener → TRIAD.
             </div>
-            <SwitchField label="CONFIRM Entries" desc="Trade full six-sign agreement (with the move)" keyPath={`strategies.${sid}.entry.confirm_enabled`} config={config!} onPatch={onPatch} />
-            <SwitchField label="TRAP Entries" desc="Trade trapped-crowd capitulations (against the flow crowd, with price)" keyPath={`strategies.${sid}.entry.trap_enabled`} config={config!} onPatch={onPatch} />
+            <SwitchField label="CONFIRM Entries" desc="Trade qualified core agreement (fires only when the qualified regime FORMS)" keyPath={`strategies.${sid}.entry.confirm_enabled`} config={config!} onPatch={onPatch} />
+            <SwitchField label="TRAP Entries" desc="Trade trapped-crowd capitulations (one fire per episode; absorption-vetoed)" keyPath={`strategies.${sid}.entry.trap_enabled`} config={config!} onPatch={onPatch} />
           </FormSection>
           <FormSection title="SELECTION & CAPACITY">
-            <InputField label="Max Bullish Stocks" desc="Concurrent CE cap; when more qualify, the strongest |DV| cross-sectionally win the slots" keyPath={`strategies.${sid}.entry.max_bullish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Max Bullish Stocks" desc="Concurrent CE cap; when more qualify, the highest continuation-quality score wins the slots" keyPath={`strategies.${sid}.entry.max_bullish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
             <InputField label="Max Bearish Stocks" desc="Concurrent PE cap (same cross-sectional selection)" keyPath={`strategies.${sid}.entry.max_bearish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
-            <SwitchField label="Allow Re-entry" desc="Allow a stock to be traded again after its position closed (fresh alignment only). One open position per stock either way." keyPath={`strategies.${sid}.entry.allow_reentry`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Allow Re-entry" desc="Allow a stock to be traded again after its position closed (fresh qualified formation only). One open position per stock either way." keyPath={`strategies.${sid}.entry.allow_reentry`} config={config!} onPatch={onPatch} />
             <InputField label="Max Entries / Symbol / Day" desc="Daily entry budget per stock — every round trip has a fixed real cost (spread + brokerage), so trade count itself is bounded" keyPath={`strategies.${sid}.entry.max_entries_per_symbol`} config={config!} onPatch={onPatch} type="number" width="sm" />
-          </FormSection>
-          <FormSection title="TIMESCALE (measurement, not signal tuning)">
-            <InputField label="Sign Persistence" desc="A flow/VWAP sign only counts once it has HELD this long since its last flip. Keeps entries AND exits on the timescale of sustained moves — also auto-quarantines the chaotic first minutes (nothing can be established at 09:15:04)." keyPath={`strategies.${sid}.entry.sign_persistence_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
           </FormSection>
           {entryFiltersSection(sid)}
         </>

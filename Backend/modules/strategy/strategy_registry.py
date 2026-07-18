@@ -179,7 +179,8 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
         # cross-sectional ranks. What lives here: regime toggles, capacity,
         # and MEASUREMENT/RISK scales (persistence window, maturation, caps).
         block["entry"] = {
-            # Trade full six-sign agreement (fires only when unanimity FORMS).
+            # Trade full core agreement + continuation qualifiers (fires only
+            # when the qualified regime FORMS).
             "confirm_enabled":     True,
             # Trade trapped-crowd capitulations (one fire per episode).
             "trap_enabled":        True,
@@ -189,24 +190,20 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             "max_bearish_stocks":  2,
             # Re-enter a stock after its position closed (fresh alignment only).
             "allow_reentry":       True,
-            # A flow/VWAP sign only counts once HELD this long since its last
-            # flip. Measurement scale, not a signal threshold: keeps the
-            # strategy on the timescale of sustained moves (v1 keyed on 1s
-            # signs → 2s median holds, friction-dead).
-            "sign_persistence_seconds": 120,
             # Daily entry budget per symbol — a round trip has a fixed real
             # cost, so trade count itself must be bounded.
             "max_entries_per_symbol":   2,
         }
         block["exit"] = {
-            # Alignment exits: flow reversal needs the ESTABLISHED DV sign
-            # against the position AND DA agreeing; VWAP exit needs the
-            # established adverse side.
-            "exit_on_flow_flip":  True,
-            "exit_on_vwap_flip":  True,
-            # Maturation: alignment exits are honoured only after this hold.
-            # SL / trailing / EOD run from second zero regardless.
-            "min_hold_seconds":   300,
+            # Reversal-evidence exits (all instantaneous, no timers):
+            # flow reversal = DV against the position AND DA agreeing.
+            "exit_on_flow_flip":     True,
+            # absorption = top-tier flow with bottom-tier price progress —
+            # the move is being sold into.
+            "exit_on_absorption":    True,
+            # thesis break = spot back through the ignition level (breached
+            # wall strike, or the frontier price that fired the entry).
+            "exit_on_thesis_break":  True,
         }
         # Risk envelope validated on this platform's ND trades (92 trades,
         # 4 sessions): winners trough ~-2% then run ~+17%, so the stop must

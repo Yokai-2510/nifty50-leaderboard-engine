@@ -1,22 +1,24 @@
 # TRIAD — Flow–Structure Alignment Strategy (S5)
 
-> **v2 (2026-07-17) — continuation semantics.** v1 keyed on instantaneous
-> 1-second signs: 35 trades in 10 minutes, median hold 2s, friction-dead.
-> v2 keeps the three layers but moves every measurement to the timescale of
-> sustained moves:
-> * A flow/VWAP sign only counts once **held since its last flip for the
->   persistence window** (default 120s). Applies to entries AND exits — and
->   auto-quarantines the chaotic first minutes.
-> * STRUCTURE (walls) is **anchored to the session open**, not the previous
->   scan: a floor is put OI built since open with put premium down since open.
-> * **Entries are events**: CONFIRM fires only when unanimity FORMS; a TRAP
->   episode fires once and re-arms only after the episode ends. Per-symbol
->   daily entry budget (default 2); pending entries count as open (race fix).
-> * **Exits matured**: alignment exits honoured only after min-hold (default
->   300s); flow exit needs the established DV sign against the position AND
->   DA agreeing. SL/trailing run from second zero: SL −22%, trail arms +8%,
->   distance 4% — the envelope validated on 92 ND trades (winners trough
->   ~−2% then run ~+17%).
+> **v3 (2026-07-18) — Qualified Ignition.** v2's persistence windows removed:
+> observation-lag is not assurance (alpha decays while you watch). Signs are
+> instantaneous again (v1 speed); continuation is demanded from MECHANISMS
+> readable on the current tick:
+> * **Impact efficiency**: |move since open| per unit of net flow, z-scored
+>   across the 50 — high = thin opposition ahead. Its inverse is the
+>   **absorption veto/exit**: top-decile flow with bottom-decile progress.
+> * **Wall breach**: walls are state-aware — heavy call writing ABOVE spot
+>   vetoes; the same wall BREACHED makes its writers forced buyers (the
+>   strongest entry event). Levels are the max-OI strikes themselves.
+> * **Fresh commitment**: OI building on the winning side since open.
+> * **Frontier**: entries only at new session extremes — price discovery,
+>   not mid-range bounces.
+> CONFIRM = core six unanimous + eff_z>0 + no absorption + (breach OR
+> frontier+commitment+rising RS z). Exits are reversal EVIDENCE: absorption,
+> DV+DA both adverse, or spot back through the ignition level (structural
+> stop). No timers anywhere; SL −22% / trail +8%/4% as the risk envelope.
+> Per-symbol daily budget 2; pending-entry race fixed. v2's 120s/300s
+> windows are retired.
 
 Intraday options strategy for the Nifty-50 constituent universe.
 **Price decides direction; option flow confirms; option structure vetoes.**
