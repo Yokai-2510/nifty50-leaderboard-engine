@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRuntimeActions } from "../state/RuntimeContext";
 import { useSort, SortTh } from "../sorting";
 
-type AnalyticsTab = "live_lb" | "pre_market" | "post_settlement" | "market_open" | "eod" | "option_volume" | "overtakes" | "triad";
+type AnalyticsTab = "live_lb" | "pre_market" | "post_settlement" | "market_open" | "eod" | "option_volume" | "overtakes" | "triad" | "odc";
 type LeaderboardSide = "gainers" | "losers";
 
 const TABS: { id: AnalyticsTab; label: string }[] = [
@@ -14,6 +14,7 @@ const TABS: { id: AnalyticsTab; label: string }[] = [
   { id: "option_volume", label: "Option Volume" },
   { id: "overtakes", label: "Overtake Logs" },
   { id: "triad", label: "TRIAD" },
+  { id: "odc", label: "ODC" },
 ];
 
 const SNAPSHOT_MAP: Record<string, string> = {
@@ -148,6 +149,8 @@ export function AnalyticsPage() {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [overtakes, setOvertakes] = useState<Record<string, unknown>[]>([]);
   const [triadRows, setTriadRows] = useState<Record<string, unknown>[]>([]);
+  const [odcRows, setOdcRows] = useState<Record<string, unknown>[]>([]);
+  const [odcSsos, setOdcSsos] = useState<number | null>(null);
   const [optionVolume, setOptionVolume] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -198,6 +201,16 @@ export function AnalyticsPage() {
       const result = await actions.getOvertakeLogs();
       setOvertakes(result ?? []);
     } catch { setOvertakes([]); }
+    setLoading(false);
+  }, [actions]);
+
+  const loadOdc = useCallback(async () => {
+    try {
+      const result = await actions.getOdcScreener();
+      setOdcRows(result?.rows ?? []);
+      setOdcSsos(result?.ssos ?? null);
+      setLastUpdated(new Date().toLocaleTimeString("en-IN", { hour12: false }));
+    } catch { /* keep previous */ }
     setLoading(false);
   }, [actions]);
 
@@ -253,9 +266,10 @@ export function AnalyticsPage() {
     if (tab === "live_lb") void loadLiveLeaderboard();
     else if (tab === "overtakes") void loadOvertakes();
     else if (tab === "triad") void loadTriad();
+    else if (tab === "odc") { setLoading(true); void loadOdc(); }
     else if (tab === "option_volume") void loadOptionVolume();
     else void loadSnapshot(SNAPSHOT_MAP[tab] ?? tab);
-  }, [tab, loadLiveLeaderboard, loadSnapshot, loadOvertakes, loadTriad, loadOptionVolume]);
+  }, [tab, loadLiveLeaderboard, loadSnapshot, loadOvertakes, loadTriad, loadOdc, loadOptionVolume]);
 
   // Auto-refresh live leaderboard every 2s — data-only update, no remount
   useEffect(() => {
@@ -278,6 +292,13 @@ export function AnalyticsPage() {
     return () => clearInterval(interval);
   }, [tab, loadTriad]);
 
+  // ODC scans ~1s inside the entry window — poll fast while it is open
+  useEffect(() => {
+    if (tab !== "odc") return;
+    const interval = setInterval(() => void loadOdc(), 1000);
+    return () => clearInterval(interval);
+  }, [tab, loadOdc]);
+
   const leaderboard = data as Record<string, unknown> | null;
   const gainers = (leaderboard?.leaderboard as Record<string, unknown>)?.top_gainers as Record<string, unknown>[] ??
                   (leaderboard?.top_gainers as Record<string, unknown>[]) ?? [];
@@ -291,8 +312,9 @@ export function AnalyticsPage() {
   const lbSort    = useSort(activeList, (r, k) => (r as Record<string, unknown>)[k]);
   const ovSort    = useSort(optionVolume, (r, k) => (r as Record<string, unknown>)[k]);
   const triadSort = useSort(triadRows, (r, k) => (r as Record<string, unknown>)[k]);
+  const odcSort   = useSort(odcRows,   (r, k) => (r as Record<string, unknown>)[k]);
 
-  const isSnapshotTab = tab !== "live_lb" && tab !== "overtakes" && tab !== "triad" && tab !== "option_volume";
+  const isSnapshotTab = tab !== "live_lb" && tab !== "overtakes" && tab !== "triad" && tab !== "odc" && tab !== "option_volume";
   const snapshotEmpty = isSnapshotTab && !loading && (!data || (gainers.length === 0 && losers.length === 0));
 
   return (
@@ -315,7 +337,7 @@ export function AnalyticsPage() {
       )}
 
       {/* Leaderboard views (Live, Pre Market, Post Settlement, Market Open, EOD) */}
-      {tab !== "overtakes" && tab !== "triad" && tab !== "option_volume" && !loading && !snapshotEmpty && (
+      {tab !== "overtakes" && tab !== "triad" && tab !== "odc" && tab !== "option_volume" && !loading && !snapshotEmpty && (
         <section className="panel">
           {/* Header: Toggle + count + timestamp */}
           <div className="panel-head" style={{ justifyContent: "space-between" }}>
@@ -518,6 +540,76 @@ export function AnalyticsPage() {
                       </td>
                     </tr>
                   ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* ODC — live opening-drive scan (the table S6 locks from) */}
+      {tab === "odc" && !loading && (
+        <section className="panel">
+          <div className="panel-head" style={{ justifyContent: "space-between" }}>
+            <h3>ODC Screener — Opening Drive</h3>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              {odcSsos != null && <span className="text-muted text-xs">+{Number(odcSsos).toFixed(0)}s since open</span>}
+              <span className="text-muted text-sm">{odcRows.length} stocks</span>
+              {lastUpdated && <span className="text-muted text-xs">Last updated: {lastUpdated}</span>}
+            </div>
+          </div>
+          <div className="text-muted text-xs" style={{ padding: "0 0 8px" }}>
+            Populates only during the entry window after market open. A stock LOCKS when momentum quality
+            (efficiency not below the field, displacement and flow above it) AND all three direction votes
+            (spot drive · CE/PE premium divergence · aggressor flow) agree, held for the required consecutive scans.
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <SortTh id="symbol" sort={odcSort}>Symbol</SortTh>
+                  <SortTh id="ret_pct" sort={odcSort}>Move %</SortTh>
+                  <SortTh id="eff" sort={odcSort}>Efficiency</SortTh>
+                  <SortTh id="eff_z" sort={odcSort}>Eff z</SortTh>
+                  <SortTh id="ret_z" sort={odcSort}>Move z</SortTh>
+                  <SortTh id="dv_z" sort={odcSort}>Flow z</SortTh>
+                  <SortTh id="prem_div" sort={odcSort}>CE−PE Prem</SortTh>
+                  <th>Votes</th>
+                  <SortTh id="streak" sort={odcSort}>Streak</SortTh>
+                  <SortTh id="q_score" sort={odcSort}>Q</SortTh>
+                  <th>State</th>
+                </tr>
+              </thead>
+              <tbody>
+                {odcRows.length === 0 ? (
+                  <tr><td colSpan={11} style={{ textAlign: "center", padding: 32 }}>
+                    <span className="text-muted">No ODC scan yet — populates in the entry window after 09:15</span>
+                  </td></tr>
+                ) : (
+                  odcSort.rows.map((r, i) => {
+                    const dir = Number(r.direction ?? 0);
+                    const votes = (r.votes as number[]) ?? [];
+                    return (
+                      <tr key={String(r.symbol ?? i)}>
+                        <td style={{ fontWeight: 600 }}>{String(r.symbol ?? "-")}</td>
+                        <td className={pctClass(r.ret_pct as number)} style={{ fontFamily: "var(--font-mono)" }}>{formatPct(r.ret_pct as number)}</td>
+                        <td style={{ fontFamily: "var(--font-mono)" }}>{r.eff != null ? Number(r.eff).toFixed(2) : "-"}</td>
+                        <td className={pctClass(r.eff_z as number)} style={{ fontFamily: "var(--font-mono)" }}>{r.eff_z != null ? Number(r.eff_z).toFixed(2) : "-"}</td>
+                        <td className={pctClass(r.ret_z as number)} style={{ fontFamily: "var(--font-mono)" }}>{r.ret_z != null ? Number(r.ret_z).toFixed(2) : "-"}</td>
+                        <td className={pctClass(r.dv_z as number)} style={{ fontFamily: "var(--font-mono)" }}>{r.dv_z != null ? Number(r.dv_z).toFixed(2) : "-"}</td>
+                        <td className={pctClass(r.prem_div as number)} style={{ fontFamily: "var(--font-mono)" }}>{r.prem_div != null ? Number(r.prem_div).toFixed(2) : "-"}</td>
+                        <td className="text-mono text-xs">{votes.length === 3 ? votes.map((v) => (v > 0 ? "+" : v < 0 ? "−" : "0")).join(" ") : "-"}</td>
+                        <td style={{ fontFamily: "var(--font-mono)" }}>{String(r.streak ?? 0)}</td>
+                        <td style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>{r.q_score != null ? Number(r.q_score).toFixed(2) : "-"}</td>
+                        <td>
+                          {r.locked ? <span className={`badge ${dir > 0 ? "green" : "red"}`} style={{ fontSize: 10 }}>LOCK {dir > 0 ? "CE" : "PE"}</span>
+                            : r.uncertainty ? <span className="badge yellow" style={{ fontSize: 10 }}>IV↑</span>
+                            : dir !== 0 ? <span className="badge blue" style={{ fontSize: 10 }}>{dir > 0 ? "BULL" : "BEAR"}</span>
+                            : <span className="text-muted text-xs">—</span>}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

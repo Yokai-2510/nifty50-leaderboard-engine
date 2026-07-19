@@ -411,6 +411,17 @@ def _build_app():
                       key=lambda r: r.get("rank") or 999)
         return {"ts": snap.get("ts", 0), "rows": rows}
 
+    @app.get("/screener/odc")
+    def screener_odc():
+        """Per-stock ODC scan — the exact table the S6 processor locks from
+        (published each ~1s scan inside the entry window; retains the last
+        scan afterwards so the window can be reviewed post-hoc)."""
+        state = _state_ref
+        snap = state.get("strategy", {}).get("odc_snapshot") or {}
+        rows = sorted((snap.get("rows") or {}).values(),
+                      key=lambda r: -float(r.get("q_score") or 0))
+        return {"ts": snap.get("ts", 0), "ssos": snap.get("ssos"), "rows": rows}
+
     @app.get("/market/option_volume")
     def market_option_volume():
         """Per-symbol option order-flow: CE/PE buy vs sell volume, delta, and

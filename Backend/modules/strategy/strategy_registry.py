@@ -38,7 +38,7 @@ from typing import Any, Dict
 
 # volume_overtake retired 2026-07-15 (superseded by TRIAD). Its code and any
 # saved config block remain on disk but it is never scheduled or shown.
-STRATEGY_IDS = ("bootstrap", "leaderboard_overtake", "nd_threshold", "triad")
+STRATEGY_IDS = ("bootstrap", "leaderboard_overtake", "nd_threshold", "triad", "odc")
 
 STRATEGY_META = {
     "bootstrap": {
@@ -59,6 +59,17 @@ STRATEGY_META = {
                        "put-write floor, no call-write ceiling) — enters on CONFIRM "
                        "unanimity or a TRAP capitulation; exits when the alignment "
                        "breaks. No tunable signal constants.",
+    },
+    "odc": {
+        "name":        "Opening Drive Capture",
+        "description": "The new bootstrap: observes all 50 stocks live in the "
+                       "first minute, enters only names that lock BOTH "
+                       "cross-sectional momentum quality (efficiency, "
+                       "displacement, flow intensity all above the field) AND "
+                       "three-vote direction unanimity (spot drive, CE/PE "
+                       "premium divergence, aggressor flow) with an "
+                       "uncertainty veto. Event-driven: strong opens confirm "
+                       "in seconds; if nothing qualifies, nothing trades.",
     },
     "nd_threshold": {
         "name":        "Net Delta Threshold",
@@ -85,6 +96,8 @@ DIRECTION_MODES = {
     ],
     # triad: direction is decided by PRICE (VWAP side); no selectable mode.
     "triad": [],
+    # odc: direction from three-vote unanimity; no selectable mode.
+    "odc": [],
 }
 
 # Direction modes that were removed (were really filters or duplicates). Any
@@ -96,6 +109,7 @@ _DEFAULT_MODE = {
     "leaderboard_overtake": "gap_direction",
     "nd_threshold": "nd_direction",
     "triad": "price",   # fixed — never user-selectable
+    "odc":   "votes",   # fixed — never user-selectable
 }
 
 
@@ -211,6 +225,35 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
         # +8%/4% trail netted +36k on the same entries.
         ec = block.get("exit_conditions")
         if isinstance(ec, dict):
+            ec["stop_loss"]     = {"enabled": True, "percentage": -22}
+            ec["target"]        = {"enabled": False, "percentage": 100}
+            ec["trailing_stop"] = {"enabled": True, "activation_pct": 8,
+                                   "trail_distance_pct": 4}
+    elif sid == "odc":  # the new bootstrap; ships disabled, enable to run
+        block["enabled"] = False
+        block["entry"] = {
+            # Observation + entry window, seconds after the configured market
+            # open. Entries are event-driven inside it; earliest lock is
+            # min_confirm_scans after the first tick (~09:15:03-05).
+            "entry_window_seconds":  60,
+            # Consecutive qualified scans required before a lock (tick-count
+            # persistence — guards one-tick flickers, not a clock).
+            "min_confirm_scans":     3,
+            # Max concurrent ODC positions taken inside the window; when more
+            # lock than slots remain, highest q_score (eff+ret+flow z) wins.
+            "max_stocks":            3,
+        }
+        block["exit"] = {
+            # Flow reversal with two witnesses: DV against the position AND
+            # DA agreeing.
+            "exit_on_flow_reversal": True,
+            # Thesis break: spot back through its OPEN price — the drive the
+            # trade was riding has fully retraced.
+            "exit_on_thesis_break":  True,
+        }
+        ec = block.get("exit_conditions")
+        if isinstance(ec, dict):
+            # Same validated envelope as TRIAD: loose SL, tight trail.
             ec["stop_loss"]     = {"enabled": True, "percentage": -22}
             ec["target"]        = {"enabled": False, "percentage": 100}
             ec["trailing_stop"] = {"enabled": True, "activation_pct": 8,

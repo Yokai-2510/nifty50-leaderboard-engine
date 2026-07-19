@@ -12,10 +12,11 @@ import { useRuntimeActions } from "../state/RuntimeContext";
  */
 
 // Volume Overtake retired 2026-07-15 — superseded by TRIAD.
-const TABS = ["Bootstrap Orders", "Leaderboard Overtake", "ND Threshold", "TRIAD", "Global"] as const;
+const TABS = ["Bootstrap Orders", "ODC", "Leaderboard Overtake", "ND Threshold", "TRIAD", "Global"] as const;
 
 const STRATEGY_TABS: Record<string, string> = {
   "Bootstrap Orders": "bootstrap",
+  "ODC": "odc",
   "Leaderboard Overtake": "leaderboard_overtake",
   "ND Threshold": "nd_threshold",
   "TRIAD": "triad",
@@ -33,6 +34,7 @@ const DIRECTION_MODES: Record<string, string[]> = {
   leaderboard_overtake: ["gap_direction", "post_settlement_bias", "nd_direction"],
   nd_threshold: ["nd_direction", "gap_direction", "post_settlement_bias", "strike_imbalance"],
   triad: [],   // direction is fixed: price (VWAP side) decides
+  odc: [],     // direction from three-vote unanimity; no selectable mode
 };
 
 /** Display names for direction methods (raw config values unchanged). */
@@ -167,6 +169,24 @@ export function StrategyPage() {
     const base = `strategies.${sid}.direction`;
     const modeLabel = (m: string) => MODE_LABELS[m] ?? prettyOption(m);
 
+    // ODC: direction requires three independent votes to agree.
+    if (sid === "odc") {
+      return (
+        <FormSection title="DIRECTION LOGIC">
+          <div style={{ gridColumn: "1 / -1" }}>
+            <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Fixed by the strategy — three-vote unanimity</div>
+            <div className="text-muted" style={{ fontSize: 12, lineHeight: 1.6, maxWidth: 620 }}>
+              Never the gap sign. All three must agree or the stock is skipped:
+              <strong> spot drive</strong> (price vs its open),
+              <strong> premium divergence</strong> (ΔCE − ΔPE across fresh option legs), and
+              <strong> aggressor flow</strong> (DV sign). If CE and PE premiums are BOTH rising,
+              that is uncertainty repricing, not direction — the name is vetoed.
+            </div>
+          </div>
+        </FormSection>
+      );
+    }
+
     // TRIAD: price decides — spot above VWAP → CE side, below → PE side.
     if (sid === "triad") {
       return (
@@ -292,6 +312,15 @@ export function StrategyPage() {
     const base = `strategies.${sid}.exit_conditions`;
     return (
       <>
+        {sid === "odc" ? (
+          <FormSection title="REVERSAL-EVIDENCE EXITS (primary)">
+            <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
+              No profit target, no timers. The drive is ridden until evidence says it is over. Stop-loss / trailing / EOD below run from fill as the risk frame.
+            </div>
+            <SwitchField label="Exit on Flow Reversal" desc="Two witnesses: DV against the position AND DA agreeing (flow adverse and worsening). A pause in inflow never exits." keyPath={`strategies.${sid}.exit.exit_on_flow_reversal`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Thesis Break" desc="Spot back through its OPEN price — the drive the trade was riding has fully retraced, so the thesis is dead. A structural level, not a percentage." keyPath={`strategies.${sid}.exit.exit_on_thesis_break`} config={config!} onPatch={onPatch} />
+          </FormSection>
+        ) : null}
         {sid === "triad" ? (
           <FormSection title="REVERSAL-EVIDENCE EXITS (primary)">
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
@@ -362,6 +391,26 @@ export function StrategyPage() {
             <InputField label="All-Stocks Timeout" desc="Max seconds to wait for every stock to tick; after this, rank with whatever arrived" keyPath={`strategies.${sid}.entry.all_stocks_timeout_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
             <SwitchField label="Wait for ALL Strikes" desc="Wait until every subscribed strike has a post-9:15 tick (for strike-aggregating direction). Does NOT reject — proceeds after the timeout below." keyPath={`strategies.${sid}.entry.wait_for_all_strikes`} config={config!} onPatch={onPatch} />
             <InputField label="All-Strikes Timeout" desc="Max seconds to wait for strike ticks; after this, fire anyway with whatever arrived" keyPath={`strategies.${sid}.entry.all_strikes_timeout_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
+          </FormSection>
+          {entryFiltersSection(sid)}
+        </>
+      );
+    }
+    if (sid === "odc") {
+      return (
+        <>
+          <FormSection title="OPENING DRIVE CAPTURE">
+            <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
+              The new bootstrap. Observes <strong>all 50 stocks live</strong> inside the window after
+              open and enters only names that LOCK on both: cross-sectional <strong>momentum quality</strong>
+              (trend efficiency not below the field, displacement and option-flow intensity above it)
+              and <strong>three-vote direction unanimity</strong>. Event-driven — a strong drive locks in
+              seconds; if nothing qualifies before the window closes, <strong>ODC trades nothing that day</strong>.
+              Live table: Screener → ODC.
+            </div>
+            <InputField label="Entry Window" desc="Seconds after market open during which ODC observes and may enter. Entries fire the moment a candidate locks — this is a deadline, not a wait. 60 = entries only until 09:16:00." keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
+            <InputField label="Confirm Scans" desc="Consecutive qualified ~1s scans required before a lock. A tick-count, not a clock: guards one-scan flickers. 3 → earliest entry roughly 3s after the first tick." keyPath={`strategies.${sid}.entry.min_confirm_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Max Stocks" desc="Cap on ODC positions for the session. When more names lock than slots remain, the highest quality score (efficiency + displacement + flow z) wins." keyPath={`strategies.${sid}.entry.max_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
           </FormSection>
           {entryFiltersSection(sid)}
         </>

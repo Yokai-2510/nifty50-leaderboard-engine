@@ -91,6 +91,7 @@ const STRATEGY_NAMES: Record<string, string> = {
   volume_overtake: "Volume Overtake",
   nd_threshold: "ND Threshold",
   triad: "TRIAD",
+  odc: "ODC",
 };
 
 const DIRECTION_MODE_NAMES: Record<string, string> = {
@@ -103,6 +104,7 @@ const DIRECTION_MODE_NAMES: Record<string, string> = {
   nd_threshold_cross: "ND Threshold Crossing",
   triad_confirm: "TRIAD Confirm (all six signs)",
   triad_trap: "TRIAD Trap (crowd capitulation)",
+  odc_votes: "ODC (three-vote unanimity)",
   basic: "Category (Basic)",
 };
 

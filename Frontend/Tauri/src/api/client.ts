@@ -230,6 +230,10 @@ export class ApiClient {
     return this.request<{ ts: number; rows: Record<string, unknown>[] }>("GET", "/screener/triad");
   }
 
+  getOdcScreener() {
+    return this.request<{ ts: number; ssos?: number; rows: Record<string, unknown>[] }>("GET", "/screener/odc");
+  }
+
   getLogFiles() {
     return this.request<LogFileMeta[]>("GET", "/logs/files");
   }

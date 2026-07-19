@@ -40,6 +40,7 @@ from strategy.direction_prediction import update_direction_metrics
 from strategy.strategy_utils        import entry_data_is_valid
 from strategy import strategy_registry as registry
 from strategy import triad as triad_mod
+from strategy import odc as odc_mod
 from utils.utilities               import is_market_active
 
 _log = _logger.bind(module="SIGNAL")
@@ -61,6 +62,7 @@ def generate_signals(state: dict) -> None:
                 # volume_overtake retired 2026-07-15 — superseded by TRIAD.
                 _process_nd_threshold(state)
                 _process_triad(state)
+                _process_odc(state)
 
             if time.time() - last_cleanup >= 10.0:
                 _cleanup_evaluation_queue(state)
@@ -842,6 +844,221 @@ def _triad_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
                     del ignition[s]
     except Exception as e:
         _log.warning(f"triad exit stamping failed: {e}")
+
+
+# ---------------------------------------------------------------------------
+# ODC (S6) - Opening Drive Capture, "the new bootstrap"
+# ---------------------------------------------------------------------------
+
+def _odc_prem_delta(state: dict, tracker: dict, mo_epoch: float) -> dict:
+    """Per-symbol (d_ce, d_pe): premium change summed over FRESH legs only.
+
+    Each leg is baselined at ITS OWN first post-open tick, not at a shared
+    scan-1 snapshot. This is deliberate:
+      * illiquid strikes carry stale pre-open prints - baselining the raw
+        chain sum would bake those into the reference;
+      * the subscribed leg set can change inside the window - a new leg
+        appearing would look like a premium jump on a summed baseline.
+    Per-leg baselines make the measure stale-proof and composition-safe: a
+    leg contributes 0 until it has moved from its own first real print.
+    """
+    legbase = tracker.setdefault("leg_base", {})
+    out = {}
+    with state["locks"]["market_data"]:
+        options = state["market_data"]["options"]
+        for sym, chains in options.items():
+            d_ce = d_pe = 0.0
+            for side in ("CE", "PE"):
+                acc = 0.0
+                for strike, leg in chains.get(side, {}).items():
+                    ltpc = leg.get("ltpc", {}) or {}
+                    ltp = float(ltpc.get("ltp", 0) or 0)
+                    if ltp <= 0:
+                        continue
+                    if not _tick_is_fresh(ltpc.get("ltt", 0), mo_epoch):
+                        continue          # stale print - never counted
+                    key = (sym, side, strike)
+                    b = legbase.get(key)
+                    if b is None:
+                        legbase[key] = ltp   # first fresh print = this leg's base
+                        continue             # contributes 0 on its baseline scan
+                    acc += ltp - b
+                if side == "CE":
+                    d_ce = acc
+                else:
+                    d_pe = acc
+            out[sym] = (d_ce, d_pe)
+    return out
+
+
+def _process_odc(state: dict) -> None:
+    # Observes all 50 stocks live inside the entry window after market open
+    # and enters only candidates that LOCK: cross-sectional momentum gates
+    # (efficiency / displacement / flow intensity all above the field) AND
+    # three-vote direction unanimity AND scan persistence. Event-driven -
+    # a candidate fires the scan it locks (earliest ~3-5s). If nothing
+    # qualifies before the window closes, ODC trades nothing that day.
+    if not registry.is_enabled(state, "odc"):
+        return
+    sstate  = state["strategy"]["state"]
+    tracker = sstate.setdefault("odc_tracker", {"entered": [], "done": False,
+                                                "last_run": 0.0})
+    now = time.time()
+    if now - float(tracker.get("last_run", 0)) < 1.0:   # ~1s scan cadence
+        return
+    tracker["last_run"] = now
+
+    entry_cfg  = registry.strategy_cfg(state, "odc").get("entry", {})
+    window     = float(entry_cfg.get("entry_window_seconds", 60) or 60)
+    min_scans  = int(entry_cfg.get("min_confirm_scans", 3) or 1)
+    max_stocks = int(entry_cfg.get("max_stocks", 3) or 0)
+
+    now_ist = datetime.now(_IST)
+    mo = state.get("config", {}).get("market", {}).get("market_open", "09:15:00")
+    try:
+        h, m, sec = (int(x) for x in mo.split(":"))
+        open_t = now_ist.replace(hour=h, minute=m, second=sec, microsecond=0)
+    except Exception:
+        open_t = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    ssos = (now_ist - open_t).total_seconds()
+    mo_epoch = open_t.timestamp()
+
+    # Exits run for the whole session, not just inside the window.
+    _odc_exits(state, now)
+
+    if ssos < 0 or tracker.get("done"):
+        return
+    if ssos > window:
+        tracker["done"] = True
+        _log.info("ODC window closed (%.0fs) - entries taken: %d"
+                  % (window, len(tracker.get("entered", []))))
+        return
+
+    with state["locks"]["market_data"]:
+        stocks = {sym: {"ltp": d.get("ltp"), "open": d.get("open")}
+                  for sym, d in state["market_data"]["stocks"].items()}
+        flow = {sym: {"dv": r.get("dv")} for sym, r in
+                state["market_data"].get("option_flow", {}).get("rows", {}).items()}
+    prem_delta = _odc_prem_delta(state, tracker, mo_epoch)
+
+    scan = odc_mod.compute_scan(stocks, flow, prem_delta, tracker, min_scans)
+    state["strategy"]["odc_snapshot"] = {"ts": now, "ssos": round(ssos, 1),
+                                         "rows": scan}
+    if not scan:
+        return
+
+    entered = set(tracker.get("entered", []))
+    slots = max(0, max_stocks - len(entered))
+    if slots <= 0:
+        return
+    locked = sorted((r for r in scan.values()
+                     if r["locked"] and r["symbol"] not in entered),
+                    key=lambda r: -float(r.get("q_score") or 0))[:slots]
+    snapshots_path = state["config"]["paths"]["snapshots"]
+
+    for r in locked:
+        sym  = r["symbol"]
+        side = "CE" if r["direction"] > 0 else "PE"
+        category = "GAINER" if side == "CE" else "LOSER"
+        decision = evaluate_bootstrap_entry(state, sym, category,
+                                            strategy_id="odc", forced_side=side)
+        bias_data = {
+            "direction": decision.direction, "mode": "odc_votes",
+            "change_pct": float(r.get("ret_pct") or 0),
+            "strength": float(r.get("q_score") or 0),
+            "bias_calculation": {
+                "entry_kind": "ODC_LOCK", "votes": list(r.get("votes") or ()),
+                "eff": r.get("eff"), "eff_z": r.get("eff_z"),
+                "ret_z": r.get("ret_z"), "dv_z": r.get("dv_z"),
+                "prem_div": r.get("prem_div"), "streak": r.get("streak"),
+                "q_score": r.get("q_score"), "open_price": r.get("open"),
+                "seconds_since_open": round(ssos, 1),
+            },
+        }
+        evt = {"timestamp": now, "side": side, "regime": "ODC_LOCK",
+               "dv": r.get("dv"), "nd": None, "da": None}
+
+        if decision.passed:
+            guard_cfg = state["config"]["strategy"].get("entry_filters", {}).get("stale_tick_guard", {})
+            with state["locks"]["market_data"]:
+                feed_ts  = state["market_data"].get("_feed_ts", 0)
+                stock_md = dict(state["market_data"]["stocks"].get(sym, {}))
+            ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
+            if not ok:
+                _write_rejected_csv(state, sym, category, evt,
+                                    "STALE_TICK:" + str(reason), snapshots_path,
+                                    strategy_id="odc")
+                continue
+            signal = _build_signal(sym, category, decision, evt, now,
+                                   is_bootstrap=False, bias_data=bias_data,
+                                   strategy_id="odc")
+            _emit_signal(state, signal)
+            _write_signal_csv(state, signal, snapshots_path)
+            entered.add(sym)   # also the pending guard - no duplicate fires
+            _log.info("ODC LOCK %s -> %s @ +%.0fs (q=%s votes=%s eff_z=%s)"
+                      % (sym, side, ssos, r.get("q_score"), r.get("votes"),
+                         r.get("eff_z")))
+        else:
+            with state["locks"]["signals"]:
+                state["signals"]["stats"]["total_rejected"] += 1
+            _write_rejected_csv(state, sym, category, evt,
+                                decision.reject_reason, snapshots_path,
+                                strategy_id="odc")
+    tracker["entered"] = sorted(entered)
+
+
+def _odc_exits(state: dict, now: float) -> None:
+    # Reversal evidence, no clocks:
+    #   flow reversal - DV against the position AND DA agreeing (a pause is
+    #                   not a reversal);
+    #   thesis break  - spot back through its OPEN price: the drive being
+    #                   ridden has fully retraced, thesis dead.
+    # SL / trailing / EOD run in the position monitor from fill.
+    exit_cfg  = registry.strategy_cfg(state, "odc").get("exit", {})
+    on_flow   = bool(exit_cfg.get("exit_on_flow_reversal", True))
+    on_thesis = bool(exit_cfg.get("exit_on_thesis_break", True))
+    if not (on_flow or on_thesis):
+        return
+    try:
+        with state["locks"]["positions"]:
+            todo = [p for p in state["positions"]["positions"]
+                    if p.get("position_details", {}).get("strategy_id") == "odc"
+                    and p.get("position_details", {}).get("status") == "ACTIVE"
+                    and p.get("exit_details", {}).get("trigger") is None]
+        if not todo:
+            return
+        with state["locks"]["market_data"]:
+            stocks = {sy: (d.get("ltp"), d.get("open")) for sy, d in
+                      state["market_data"]["stocks"].items()}
+            flow = {sy: (r.get("dv"), r.get("da")) for sy, r in
+                    state["market_data"].get("option_flow", {}).get("rows", {}).items()}
+        with state["locks"]["positions"]:
+            for pos in todo:
+                sym  = pos.get("instrument_details", {}).get("symbol", "")
+                side = pos.get("instrument_details", {}).get("option_type", "")
+                ltp, opn = stocks.get(sym, (None, None))
+                dv, da   = flow.get(sym, (None, None))
+                dv = float(dv or 0); da = float(da or 0)
+                spot = float(ltp or 0); opn = float(opn or 0)
+                flipped = False
+                why = ""
+                if on_flow and ((side == "CE" and dv < 0 and da < 0) or
+                                (side == "PE" and dv > 0 and da > 0)):
+                    flipped = True
+                    why = "flow reversed (dv=%.0f, da=%.0f)" % (dv, da)
+                elif on_thesis and spot > 0 and opn > 0 and (
+                        (side == "CE" and spot < opn) or
+                        (side == "PE" and spot > opn)):
+                    flipped = True
+                    why = "thesis break (spot %.2f vs open %.2f)" % (spot, opn)
+                if flipped:
+                    exd = pos["exit_details"]
+                    exd["trigger"] = "ODC_EXIT"
+                    exd["trigger_time_epoch"] = now
+                    exd["trigger_price"] = pos.get("position_stats", {}).get("current_ltp", 0.0)
+                    _log.info("ODC exit stamped: %s %s - %s" % (sym, side, why))
+    except Exception as e:
+        _log.warning("odc exit stamping failed: %s" % e)
 
 
 # ---------------------------------------------------------------------------

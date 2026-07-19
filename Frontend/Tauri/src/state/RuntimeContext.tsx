@@ -45,6 +45,7 @@ export interface RuntimeActions {
   getOvertakeLogs: () => Promise<Record<string, unknown>[] | null>;
   getVolumeOvertakeLogs: () => Promise<Record<string, unknown>[] | null>;
   getTriadScreener: () => Promise<{ ts: number; rows: Record<string, unknown>[] } | null>;
+  getOdcScreener: () => Promise<{ ts: number; ssos?: number; rows: Record<string, unknown>[] } | null>;
   getReportDates: () => Promise<string[]>;
   getReportPositions: (date: string) => Promise<Record<string, unknown>[]>;
   getReportPositionsFull: (date: string) => Promise<PositionRecord[]>;
@@ -632,6 +633,10 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     try { return await client.getTriadScreener(); } catch { return null; }
   }, [client]);
 
+  const getOdcScreener = useCallback(async (): Promise<{ ts: number; ssos?: number; rows: Record<string, unknown>[] } | null> => {
+    try { return await client.getOdcScreener(); } catch { return null; }
+  }, [client]);
+
   const getReportDates = useCallback(async (): Promise<string[]> => {
     try {
       const result = await client.getReportDates();
@@ -736,7 +741,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     login, logout, refreshNow, refreshDiskNow: refreshDiskData, runConnectivityTest, runControl,
     exitPosition, loadConfigFile, saveConfigFile, patchConfigLive,
     loadLogFiles, loadLogContent, getMarketData,
-    getSnapshotData, getOvertakeLogs, getVolumeOvertakeLogs, getTriadScreener, getReportDates,
+    getSnapshotData, getOvertakeLogs, getVolumeOvertakeLogs, getTriadScreener, getOdcScreener, getReportDates,
     getReportPositions, getReportTrades, getReportSignals, getReportOverview, getReportDownloadUrl, setAutoContinue,
     validateCreds, retryPhase1,
     getOptionVolume, getReportPositionsFull,
@@ -762,6 +767,7 @@ export function RuntimeProvider({ children }: PropsWithChildren) {
     getOvertakeLogs: () => actionsRef.current.getOvertakeLogs(),
     getVolumeOvertakeLogs: () => actionsRef.current.getVolumeOvertakeLogs(),
     getTriadScreener: () => actionsRef.current.getTriadScreener(),
+    getOdcScreener: () => actionsRef.current.getOdcScreener(),
     getReportDates: () => actionsRef.current.getReportDates(),
     getReportPositions: (d) => actionsRef.current.getReportPositions(d),
     getReportPositionsFull: (d) => actionsRef.current.getReportPositionsFull(d),
