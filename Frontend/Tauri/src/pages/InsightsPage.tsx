@@ -23,8 +23,10 @@ function pnlClass(v: unknown): string {
 const STRATEGY_LABELS: Record<string, string> = {
   bootstrap: "Bootstrap Orders",
   leaderboard_overtake: "TG/TL Leaderboard Overtake",
-  volume_overtake: "Volume Ratio Overtake",
+  volume_overtake: "Volume Ratio Overtake",   // retired — kept for historical trades
   nd_threshold: "Net Delta Threshold",
+  triad: "TRIAD Flow-Structure",
+  odc: "Opening Drive Capture",
   unknown: "Unattributed",
 };
 

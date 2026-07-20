@@ -469,13 +469,18 @@ function isExitInProgress(pos: PositionRecord): boolean {
 const STRATEGY_LABELS: Record<string, string> = {
   bootstrap: "Bootstrap",
   leaderboard_overtake: "Leaderboard OT",
-  volume_overtake: "Volume OT",
+  volume_overtake: "Volume OT",   // retired — kept for historical trades
   nd_threshold: "ND Threshold",
+  triad: "TRIAD",
+  odc: "ODC",
 };
 
+// NOTE: the word-boundary below must stay a literal two-char escape. A patch
+// script once wrote a real 0x08 byte here, leaving a regex that matched
+// nothing, so unmapped ids fell through uncapitalised.
 function strategyLabel(id: string | undefined): string {
   if (!id) return "—";
-  return STRATEGY_LABELS[id] ?? id.replace(/_/g, " ").replace(/\w/g, (c) => c.toUpperCase());
+  return STRATEGY_LABELS[id] ?? id.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export function TradesPage({ active, closed, onExit }: TradesPageProps) {

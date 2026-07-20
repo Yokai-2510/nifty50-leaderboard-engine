@@ -474,8 +474,10 @@ function StrategyBreakdown({ trades }: { trades: PositionRecord[] }) {
   const stratLabels: Record<string, string> = {
     bootstrap: "Bootstrap Orders",
     leaderboard_overtake: "TG/TL Leaderboard Overtake",
-    volume_overtake: "Volume Ratio Overtake",
+    volume_overtake: "Volume Ratio Overtake",   // retired — kept for historical trades
     nd_threshold: "Net Delta Threshold",
+    triad: "TRIAD Flow-Structure",
+    odc: "Opening Drive Capture",
   };
   const groups: Record<string, { trades: number; wins: number; losses: number; pnl: number }> = {};
   for (const p of trades) {

@@ -41,6 +41,10 @@ logs/
 
 # Tests & Coverage
 tests/
+# ...but Backend/tests holds committed source tests, not coverage output.
+# Without this exception the blanket rule above silently swallows them.
+!Backend/tests/
+!Backend/tests/**
 .pytest_cache/
 .coverage
 htmlcov/
