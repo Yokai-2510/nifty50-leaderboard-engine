@@ -36,9 +36,10 @@ the forced flow must be observed before entry.
 ## 3. Data required
 
 **Per tick:** index spot, session open, session VWAP; per strike per side:
-last traded price, best bid/ask, aggressive buy volume, aggressive sell volume.
-Aggressive volume is classified by the quote rule (at/above ask = buy, at/below
-bid = sell, else split at midpoint).
+last traded price, best bid/ask, aggressive buy volume, aggressive sell volume,
+and the per-instrument Greeks and implied volatility disseminated by the
+market-data feed. Aggressive volume is classified by the quote rule (at/above
+ask = buy, at/below bid = sell, else split at midpoint).
 
 **Per OI dissemination (~1 minute):** open interest per strike per side.
 
@@ -67,14 +68,18 @@ For each strike `k` with open interest `OI_k`:
 GEX_k = OI_k × Γ_k × M × S²  ×  (+1 for calls, −1 for puts)
 ```
 
-where `Γ_k` is Black–Scholes gamma at current spot `S`, `M` is the contract
-multiplier, and the sign convention assumes dealers are net short customer-bought
-options (short calls and short puts). Net dealer gamma is `GEX = Σ GEX_k`.
+where `Γ_k` is the strike's gamma **taken directly from the market-data feed**,
+`M` is the contract multiplier, and the sign convention assumes dealers are net
+short customer-bought options (short calls and short puts). Net dealer gamma is
+`GEX = Σ GEX_k`.
 
-Implied volatility per strike is backed out of quoted premiums. Where that is
-not feasible, a proxy is acceptable for regime classification: weight each
-strike's OI by a moneyness kernel centred at ATM, since gamma concentrates near
-the money regardless of the exact vol surface.
+No option-pricing model is run inside the strategy. The feed disseminates
+per-instrument Greeks and implied volatility alongside each premium tick, so
+feed gamma is already consistent with the premiums being traded, reflects the
+market's current implied volatility, and updates at tick cadence. Where a
+strike's feed Greeks are absent or zero (illiquid wings), that strike's
+contribution falls back to a moneyness-kernel weight centred at ATM — gamma
+concentrates near the money regardless of the exact volatility surface.
 
 ### Derived levels, recomputed every tick
 
@@ -301,9 +306,10 @@ computed regime inverts. The Layer-2 behavioural confirmation exists precisely
 to catch this: if the assumed regime were wrong, the price path would not show
 the matching signature, and the disagreement rule keeps the strategy flat.
 
-**Implied volatility estimation.** Gamma requires per-strike IV. Premium-derived
-IV is noisy on illiquid wings; the ATM-kernel proxy degrades gracefully but
-blurs the flip point. Treat the flip point as a zone, not a line.
+**Feed Greek quality.** Gamma is consumed from the data feed rather than
+computed. On illiquid wings feed Greeks can be absent, stale or zero; those
+strikes fall back to the ATM-kernel weight, which blurs the flip point. Treat
+the flip point as a zone, not a line.
 
 **OI cadence.** The map refreshes approximately once per minute. Between
 refreshes the strategy tracks position-on-map at tick speed but cannot see the
