@@ -209,15 +209,21 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             "max_entries_per_symbol":   2,
         }
         block["exit"] = {
-            # Reversal-evidence exits (all instantaneous, no timers):
-            # flow reversal = DV against the position AND DA agreeing.
-            "exit_on_flow_flip":     True,
-            # absorption = top-tier flow with bottom-tier price progress —
-            # the move is being sold into.
-            "exit_on_absorption":    True,
-            # thesis break = spot back through the ignition level (breached
+            # v4: exactly TWO signal exits, both keyed to levels/structure
+            # (the v3 dv-flip exit keyed on a per-tick derivative that flips
+            # sign nearly every scan — it cut a +56% MFE trade at +4%).
+            # SL / trailing / EOD run in the position monitor from second
+            # zero and are configured in exit_conditions.
+            # thesis break — spot back through the ignition level (breached
             # wall strike, or the frontier price that fired the entry).
             "exit_on_thesis_break":  True,
+            # premium divergence — spot makes new favorable extremes while
+            # the option's premium fails to follow (2 consecutive scans):
+            # the options market is fading the move; exit into strength.
+            "exit_on_premium_divergence": True,
+            # Grace period for SIGNAL exits only (hard SL is never delayed).
+            # A v2-era key the v3 stamper silently ignored — now honored.
+            "min_hold_seconds": 120,
         }
         # Risk envelope validated on this platform's ND trades (92 trades,
         # 4 sessions): winners trough ~-2% then run ~+17%, so the stop must
@@ -244,12 +250,16 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             "max_stocks":            3,
         }
         block["exit"] = {
-            # Flow reversal with two witnesses: DV against the position AND
-            # DA agreeing.
-            "exit_on_flow_reversal": True,
-            # Thesis break: spot back through its OPEN price — the drive the
-            # trade was riding has fully retraced.
-            "exit_on_thesis_break":  True,
+            # v2: exactly TWO signal exits, both keyed to levels/structure
+            # (the old dv-flip exit cut a +12% MFE trade to flat within
+            # seconds on 2026-07-20).
+            # drive break — spot back through its session OPEN: the opening
+            # drive the trade was riding has fully retraced.
+            "exit_on_drive_break":   True,
+            # premium divergence — spot makes new favorable extremes while
+            # the option's premium fails to follow (2 consecutive scans):
+            # exit into strength.
+            "exit_on_premium_divergence": True,
         }
         ec = block.get("exit_conditions")
         if isinstance(ec, dict):

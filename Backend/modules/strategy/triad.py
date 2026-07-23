@@ -1,37 +1,54 @@
 """
-triad — Flow–Structure Alignment (S5, v3 "Qualified Ignition").
+triad — Flow–Structure Alignment (S5, v4 "Conviction Ignition").
 
 Price decides direction; flow confirms; structure vetoes — evaluated on the
-CURRENT tick (v1 speed). v2's persistence windows are gone: observation-lag
-is not assurance. Continuation is instead demanded from MECHANISMS that
-force follow-through, all readable now, all event- or session-anchored:
+CURRENT tick (v1 speed). v4 keeps v1's six-sign core and stacks a CONVICTION
+layer on top: the stock must not merely agree with itself, it must be the
+FIELD'S leader with visible, replenishing institutional flow. Rationale: a
+genuine overnight repricing is executed by algos slicing a parent order over
+tens of minutes — it CANNOT complete instantly, so its continuation is
+mechanically assured while the residue keeps arriving. The conviction gates
+are the observable signature of exactly that; retail bursts and stop-runs
+fail them within a few scans.
 
-  M1  Thin opposition — impact efficiency: |price progress since open| per
-      unit of cumulative net aggressive flow, z-scored across the universe.
-      High = a vacuum ahead (continuation). Its inverse is the ABSORPTION
-      veto: top-tier flow with bottom-tier progress = someone big is selling
-      into the move.
-  M2  Forced counterparty — walls are state-aware: heavy call writing ABOVE
-      spot is a ceiling (veto); the same wall just BREACHED turns its
-      writers into forced buyers (the strongest entry event there is).
-  M3  Fresh commitment — OI building on the winning side since open
-      (initiation) vs collapsing (a covering move that dies).
-  M4  Frontier — continuation lives at new session extremes. A stock making
-      a new high THIS scan is in price discovery; mid-range turns are
-      bounces, not momentum.
+  CORE (v1, unanimous):  spot>VWAP · rank velocity (boundary-saturated) ·
+                         DV>0 · DA>0 · floor forming · no ACTIVE ceiling.
+                         OI-derived signs are treated as UNKNOWN — not
+                         false — until the first OI refresh arrives (the
+                         exchange disseminates OI ~1/min; requiring OI
+                         motion before that silently disabled the strategy
+                         for the first minute of the session).
 
-Signals per stock (bullish form; bearish mirrors):
-  CORE  (unanimous):  spot>VWAP · rank velocity (boundary-saturated) ·
-                      DV>0 · DA>0 · floor since open · no ACTIVE ceiling
-  QUALIFIERS:         eff_z > 0 · no absorption · and
-                      (wall breach) OR (frontier + commitment + RS z rising)
+  CONVICTION (all required; cross-sectional / tick-count, no clocks):
+    dominance      |ND| in the field's top decile, signed with the trade —
+                   a whisper and a scream no longer score the same.
+    leadership     top-3 of the leaderboard on the trade's side with rank
+                   not deteriorating — the stock IS the leader.
+    duty-cycle     ≥80% of the last ≤10 non-zero flow readings on the
+                   trade's side (min 5) — replenishment, not one spike.
+    premium front  the side's summed premium at its session high — the
+                   options market agreeing with the move, not fading it.
 
-Regimes: CONFIRM_BULL/BEAR (core+qualifiers) · TRAP_*_ARMED/FIRE (crowd
-capitulation, absorption-vetoed) · NOISE. Entries are consumed as EVENTS by
-the processor (formation / episode logic lives there).
+  IGNITION (any one; armed STATES, not single-scan knife-edges — v3's
+  frontier/breach were tested on the exact tick they occurred and read
+  0/50 all session):
+    wall hold      spot holding beyond the max-OI strike whose writers are
+                   trapped — forced covering pressure while it holds.
+    cascade        DA one-sided for ≥3 consecutive scans — the accelerating
+                   signature of forced covering / stop runs.
+    extreme zone   spot in the outer 10% of its own session range (price
+                   discovery), once a real range exists.
+
+  VETOES: absorption (top-decile flow, bottom-decile progress — someone
+  large is selling into it) · uncertainty (both premium sums rising).
+
+Regimes: CONFIRM_BULL/BEAR (core+conviction+ignition) · TRAP_*_ARMED/FIRE
+(crowd capitulation, magnitude-gated, unchanged from v3) · NOISE. Entries
+are consumed as EVENTS by the processor, which additionally demands TWO
+consecutive qualified scans with net flow still increasing between them.
 
 No time constants. Anchors: session open, strike levels, session extremes,
-sign flips. Magnitudes: cross-sectional z / decile ranks.
+sign flips. Magnitudes: cross-sectional z / decile ranks / tick counts.
 """
 
 import time
@@ -86,8 +103,8 @@ def _zs(values: Dict[str, float]) -> Dict[str, float]:
 
 def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
                      now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
-    """Per-symbol TRIAD v3 state. Mutates tracker (session baselines,
-    extremes, prev spot/z/dv-sign)."""
+    """Per-symbol TRIAD v4 state. Mutates tracker (session baselines,
+    extremes, flow history, premium highs, DA streaks, prev spot/z/dv)."""
     now = time.time() if now is None else now
 
     with state["locks"]["market_data"]:
@@ -111,6 +128,10 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
     prev_spot  = tracker.setdefault("prev_spot", {})
     prev_z     = tracker.setdefault("prev_z", {})
     prev_dv    = tracker.setdefault("prev_dv_sign", {})
+    dv_hist    = tracker.setdefault("dv_hist", {})    # last ≤10 flow signs/sym
+    prem_hi    = tracker.setdefault("prem_hi", {})    # side premium session highs
+    da_pos     = tracker.setdefault("da_pos", {})     # consecutive DA>0 scans
+    da_neg     = tracker.setdefault("da_neg", {})     # consecutive DA<0 scans
 
     # ---- pass 1: raw per-symbol reads + cross-sectional inputs -----------
     raw: Dict[str, Dict[str, Any]] = {}
@@ -138,15 +159,19 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
     eff_z = _zs(eff_in)
     cs_z  = _zs(ret_in)   # cross-sectional strength z (for the z-slope)
 
-    # decile boundaries for the absorption test (self-scaling with universe)
+    # decile boundaries (self-scaling with universe size)
     n_u = len(raw)
     top_k = max(n_u // 10, 1)
     dv_rank_desc: List[Tuple[str, float]] = sorted(absdv.items(), key=lambda kv: -kv[1])
     top_dv = {s for s, v in dv_rank_desc[:top_k] if v > 0}
     eff_rank_asc: List[Tuple[str, float]] = sorted(eff_z.items(), key=lambda kv: kv[1])
     low_eff = {s for s, _ in eff_rank_asc[:top_k]}
+    # dominance pool: top decile by ACCUMULATED net flow magnitude
+    nd_rank_desc = sorted(((s, abs(r["nd"])) for s, r in raw.items()),
+                          key=lambda kv: -kv[1])
+    top_nd = {s for s, v in nd_rank_desc[:top_k] if v > 0}
 
-    # ---- pass 2: signs, walls, qualifiers, regime ------------------------
+    # ---- pass 2: signs, structure, conviction, ignition, regime ----------
     out: Dict[str, Dict[str, Any]] = {}
     for sym, r in raw.items():
         sd, fr = r["sd"], r["fr"]
@@ -173,8 +198,12 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
         floor_w   = pe_doi > 0 and pe_dpr < 0     # puts written since open
         ceiling_w = ce_doi > 0 and ce_dpr < 0     # calls written since open
         uncertainty = ce_dpr > 0 and pe_dpr > 0
+        # OI disseminates ~1/min: until the first refresh moves it, OI-derived
+        # signs are UNKNOWN, not false. Requiring them before that silently
+        # disabled every entry for the first minute of the session.
+        oi_live = base is not None and (abs(ce_doi) > 0 or abs(pe_doi) > 0)
 
-        # M2: wall state + breach events. The wall level is the max-OI strike.
+        # M2: wall state. Breach events kept for the screener display.
         ce_wall, pe_wall = sums["ce_wall"], sums["pe_wall"]
         p_spot = prev_spot.get(sym, spot)
         above_ceiling = ce_wall > 0 and spot > ce_wall
@@ -184,22 +213,21 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
         ceiling_active = ceiling_w and not above_ceiling   # wall still ahead
         floor_active   = floor_w   and not below_floor
 
-        # M4: frontier — new session extreme this scan (vs tracked extremes).
+        # Session extremes (update first: the current tick is part of the range).
         hi = sess_hi.get(sym)
         lo = sess_lo.get(sym)
-        frontier_bull = hi is None or spot >= hi
+        frontier_bull = hi is None or spot >= hi   # display only in v4
         frontier_bear = lo is None or spot <= lo
         sess_hi[sym] = spot if hi is None or spot > hi else hi
         sess_lo[sym] = spot if lo is None or spot < lo else lo
 
-        # M3: fresh commitment on the winning side.
+        # M3: fresh commitment (display; wall-hold ignition subsumes its role).
         commit_bull = ce_doi > 0
         commit_bear = pe_doi > 0
 
         # M1 inverse: absorption — heavy current flow, bottom-tier progress.
         absorption = sym in top_dv and sym in low_eff
 
-        # Q5: still pulling away from the field.
         z_now = cs_z.get(sym, 0.0)
         z_slope = z_now - prev_z.get(sym, z_now)
 
@@ -207,14 +235,64 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
         s2_bull = rank_vel > 0 or (rank_vel == 0 and rank == 1)
         s2_bear = rank_vel < 0 or (rank_vel == 0 and rank == n_ranked and n_ranked > 1)
 
-        core_bull = [s1 > 0, s2_bull, dv_s > 0, da_s > 0, floor_w, not ceiling_active]
-        core_bear = [s1 < 0, s2_bear, dv_s < 0, da_s < 0, ceiling_w, not floor_active]
+        core_bull = [s1 > 0, s2_bull, dv_s > 0, da_s > 0,
+                     (floor_w if oi_live else True),
+                     not (ceiling_active if oi_live else False)]
+        core_bear = [s1 < 0, s2_bear, dv_s < 0, da_s < 0,
+                     (ceiling_w if oi_live else True),
+                     not (floor_active if oi_live else False)]
+
+        # ---- CONVICTION (v4) -------------------------------------------
+        # duty-cycle: last ≤10 flow readings; zeros kept but not counted.
+        h = dv_hist.setdefault(sym, [])
+        h.append(dv_s)
+        if len(h) > 10:
+            del h[0]
+        nz = [s for s in h if s]
+        duty_frac_bull = (sum(1 for s in nz if s > 0) / len(nz)) if nz else 0.0
+        duty_bull = len(nz) >= 5 and duty_frac_bull >= 0.8
+        duty_bear = len(nz) >= 5 and (1.0 - duty_frac_bull) >= 0.8
+
+        # premium frontier: the side's summed premium at its session high.
+        ph = prem_hi.setdefault(sym, {"ce": 0.0, "pe": 0.0})
+        prem_front_bull = sums["ce_prem"] > 0 and sums["ce_prem"] >= ph["ce"]
+        prem_front_bear = sums["pe_prem"] > 0 and sums["pe_prem"] >= ph["pe"]
+        if sums["ce_prem"] > ph["ce"]:
+            ph["ce"] = sums["ce_prem"]
+        if sums["pe_prem"] > ph["pe"]:
+            ph["pe"] = sums["pe_prem"]
+
+        dominance_bull = sym in top_nd and nd > 0
+        dominance_bear = sym in top_nd and nd < 0
+        leadership_bull = 0 < rank <= 3 and rank_vel >= 0
+        leadership_bear = n_ranked > 3 and rank >= n_ranked - 2 and rank_vel <= 0
+
+        conviction_bull = (dominance_bull and leadership_bull and
+                           duty_bull and prem_front_bull)
+        conviction_bear = (dominance_bear and leadership_bear and
+                           duty_bear and prem_front_bear)
+
+        # ---- IGNITION (armed states) -----------------------------------
+        da_pos[sym] = da_pos.get(sym, 0) + 1 if da_s > 0 else 0
+        da_neg[sym] = da_neg.get(sym, 0) + 1 if da_s < 0 else 0
+        cascade_bull = da_pos[sym] >= 3
+        cascade_bear = da_neg[sym] >= 3
+
+        hi2, lo2 = sess_hi[sym], sess_lo[sym]
+        rng = hi2 - lo2
+        range_pos = (spot - lo2) / rng if rng > 0 else None
+        zone_bull = range_pos is not None and range_pos >= 0.9
+        zone_bear = range_pos is not None and range_pos <= 0.1
+
+        wall_hold_bull = ceiling_w and above_ceiling   # trapped call writers
+        wall_hold_bear = floor_w and below_floor       # trapped put writers
+
+        ignition_bull = wall_hold_bull or cascade_bull or zone_bull
+        ignition_bear = wall_hold_bear or cascade_bear or zone_bear
 
         e_z = eff_z.get(sym, 0.0)
-        qual_bull = e_z > 0 and not absorption and (
-            breach_bull or (frontier_bull and commit_bull and z_slope > 0))
-        qual_bear = e_z > 0 and not absorption and (
-            breach_bear or (frontier_bear and commit_bear and z_slope < 0))
+        qual_bull = e_z > 0 and not absorption and conviction_bull and ignition_bull
+        qual_bear = e_z > 0 and not absorption and conviction_bear and ignition_bear
 
         regime = "NOISE"
         if not uncertainty:
@@ -230,9 +308,10 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
                     regime = "TRAP_CE_FIRE" if (p_dv <= 0 and dv_s > 0) else "TRAP_CE_ARMED"
 
         # selection score: efficiency first, mechanism bonuses on top
-        q_score = e_z + (2.0 if (breach_bull or breach_bear) else 0.0) \
-                      + (1.0 if (frontier_bull or frontier_bear) else 0.0) \
-                      + abs(z_slope)
+        q_score = e_z + abs(z_slope) \
+            + (2.0 if (wall_hold_bull or wall_hold_bear) else 0.0) \
+            + (1.0 if (cascade_bull or cascade_bear) else 0.0) \
+            + (1.0 if (zone_bull or zone_bear) else 0.0)
 
         out[sym] = {
             "symbol": sym, "spot": spot, "vwap": vwap,
@@ -246,6 +325,15 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
             "ce_wall": ce_wall, "pe_wall": pe_wall,
             "floor": floor_w, "ceiling": ceiling_w,
             "uncertainty": uncertainty,
+            "oi_live": oi_live,
+            "dominance": 1 if dominance_bull else (-1 if dominance_bear else 0),
+            "leadership": 1 if leadership_bull else (-1 if leadership_bear else 0),
+            "duty": round(duty_frac_bull, 2) if nz else None,
+            "prem_frontier_bull": prem_front_bull,
+            "prem_frontier_bear": prem_front_bear,
+            "wall_hold_bull": wall_hold_bull, "wall_hold_bear": wall_hold_bear,
+            "cascade_bull": cascade_bull, "cascade_bear": cascade_bear,
+            "range_pos": round(range_pos, 3) if range_pos is not None else None,
             "bull_signs": sum(1 for b in core_bull if b),
             "bear_signs": sum(1 for b in core_bear if b),
             "q_score": round(q_score, 3),

@@ -317,8 +317,8 @@ export function StrategyPage() {
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
               No profit target, no timers. The drive is ridden until evidence says it is over. Stop-loss / trailing / EOD below run from fill as the risk frame.
             </div>
-            <SwitchField label="Exit on Flow Reversal" desc="Two witnesses: DV against the position AND DA agreeing (flow adverse and worsening). A pause in inflow never exits." keyPath={`strategies.${sid}.exit.exit_on_flow_reversal`} config={config!} onPatch={onPatch} />
-            <SwitchField label="Exit on Thesis Break" desc="Spot back through its OPEN price — the drive the trade was riding has fully retraced, so the thesis is dead. A structural level, not a percentage." keyPath={`strategies.${sid}.exit.exit_on_thesis_break`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Drive Break" desc="Spot back through its session OPEN — the opening drive the trade was riding has fully retraced, so the thesis is dead. A structural level, not a percentage." keyPath={`strategies.${sid}.exit.exit_on_drive_break`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Premium Divergence" desc="Spot keeps making favorable extremes while the option's own premium fails to follow (2 consecutive scans) — the options market is fading the move. Exits into strength." keyPath={`strategies.${sid}.exit.exit_on_premium_divergence`} config={config!} onPatch={onPatch} />
           </FormSection>
         ) : null}
         {sid === "triad" ? (
@@ -326,9 +326,9 @@ export function StrategyPage() {
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
               No profit target and no timers — the trade ends when reversal EVIDENCE appears. Hold time is emergent: minutes-to-hours while the move keeps printing frontiers on efficient impact. Risk exits below run from second zero as backstops.
             </div>
-            <SwitchField label="Exit on Absorption" desc="Top-tier aggressive flow with bottom-tier price progress in your direction — the move is being sold into. Precedes price reversal; the earliest honest exit." keyPath={`strategies.${sid}.exit.exit_on_absorption`} config={config!} onPatch={onPatch} />
-            <SwitchField label="Exit on Flow Reversal" desc="Two witnesses: DV against the position AND DA agreeing (flow adverse and worsening). A pause never exits." keyPath={`strategies.${sid}.exit.exit_on_flow_flip`} config={config!} onPatch={onPatch} />
             <SwitchField label="Exit on Thesis Break" desc="Spot back through the ignition level — the breached wall strike, or the frontier price that fired the entry. A price level from the trade's own event, not a % or a clock." keyPath={`strategies.${sid}.exit.exit_on_thesis_break`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Premium Divergence" desc="Spot keeps making favorable extremes while the option's own premium fails to follow (2 consecutive scans) — the options market is fading the move. Exits into strength." keyPath={`strategies.${sid}.exit.exit_on_premium_divergence`} config={config!} onPatch={onPatch} />
+            <InputField label="Signal-Exit Min Hold" desc="Grace period (seconds) before the two signal exits above may fire. Hard SL / trailing / EOD in the position monitor are never delayed by this." keyPath={`strategies.${sid}.exit.min_hold_seconds`} config={config!} onPatch={onPatch} type="number" suffix="s" width="sm" />
           </FormSection>
         ) : null}
         {sid === "nd_threshold" ? (
