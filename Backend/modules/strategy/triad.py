@@ -20,12 +20,14 @@ fail them within a few scans.
                          for the first minute of the session).
 
   CONVICTION (all required; cross-sectional / tick-count, no clocks):
-    dominance      |ND| in the field's top decile, signed with the trade —
+    dominance      |ND| in the field's top QUINTILE, signed with the trade —
                    a whisper and a scream no longer score the same.
-    leadership     top-3 of the leaderboard on the trade's side with rank
-                   not deteriorating — the stock IS the leader.
+    leadership     top quintile of the field by SIGNED displacement on the
+                   trade's side — a leader of the move, without confining
+                   entries to a fixed top-N of the leaderboard (rank
+                   velocity already lives in the core's S2).
     duty-cycle     ≥80% of the last ≤10 non-zero flow readings on the
-                   trade's side (min 5) — replenishment, not one spike.
+                   trade's side (min 3) — replenishment, not one spike.
     premium front  the side's summed premium at its session high — the
                    options market agreeing with the move, not fading it.
 
@@ -166,10 +168,17 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
     top_dv = {s for s, v in dv_rank_desc[:top_k] if v > 0}
     eff_rank_asc: List[Tuple[str, float]] = sorted(eff_z.items(), key=lambda kv: kv[1])
     low_eff = {s for s, _ in eff_rank_asc[:top_k]}
-    # dominance pool: top decile by ACCUMULATED net flow magnitude
+    # conviction pools are QUINTILES: wide enough for a ~20-trade day, still
+    # cross-sectional leadership rather than above-average.
+    k5 = max(n_u // 5, 1)
+    # dominance pool: top quintile by ACCUMULATED net flow magnitude
     nd_rank_desc = sorted(((s, abs(r["nd"])) for s, r in raw.items()),
                           key=lambda kv: -kv[1])
-    top_nd = {s for s, v in nd_rank_desc[:top_k] if v > 0}
+    top_nd = {s for s, v in nd_rank_desc[:k5] if v > 0}
+    # displacement leadership per side: top quintile by SIGNED change_pct
+    cp_sorted = sorted(ret_in.items(), key=lambda kv: -kv[1])
+    lead_bull = {s for s, v in cp_sorted[:k5] if v > 0}
+    lead_bear = {s for s, v in cp_sorted[-k5:] if v < 0}
 
     # ---- pass 2: signs, structure, conviction, ignition, regime ----------
     out: Dict[str, Dict[str, Any]] = {}
@@ -250,8 +259,8 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
             del h[0]
         nz = [s for s in h if s]
         duty_frac_bull = (sum(1 for s in nz if s > 0) / len(nz)) if nz else 0.0
-        duty_bull = len(nz) >= 5 and duty_frac_bull >= 0.8
-        duty_bear = len(nz) >= 5 and (1.0 - duty_frac_bull) >= 0.8
+        duty_bull = len(nz) >= 3 and duty_frac_bull >= 0.8
+        duty_bear = len(nz) >= 3 and (1.0 - duty_frac_bull) >= 0.8
 
         # premium frontier: the side's summed premium at its session high.
         ph = prem_hi.setdefault(sym, {"ce": 0.0, "pe": 0.0})
@@ -264,8 +273,10 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
 
         dominance_bull = sym in top_nd and nd > 0
         dominance_bear = sym in top_nd and nd < 0
-        leadership_bull = 0 < rank <= 3 and rank_vel >= 0
-        leadership_bear = n_ranked > 3 and rank >= n_ranked - 2 and rank_vel <= 0
+        # Leadership is the displacement quintile on the trade's side — NOT a
+        # fixed top-N of the leaderboard (rank velocity already lives in S2).
+        leadership_bull = sym in lead_bull
+        leadership_bear = sym in lead_bear
 
         conviction_bull = (dominance_bull and leadership_bull and
                            duty_bull and prem_front_bull)

@@ -23,8 +23,9 @@ that repricing pay for their own costs.
     V2 premium diverg.  = sign(ΔCE premium − ΔPE premium since open)
     V3 aggressor flow   = sign(DV)
     veto: CE and PE premiums both rising (uncertainty repricing).
-    veto: the drive FIGHTS the overnight gap — a gap-fade, not an
-          institutional continuation (unknown prev_close = no veto).
+    Gap alignment is REPORTED, never a veto: openings that dip and then
+    rip against the gap are among the strongest drives of the day, and
+    the three live votes already demand the rip be real before a lock.
 
   PERSISTENCE: the locked state must hold for min_confirm_scans
   consecutive scans (a tick-count, not a clock), and the premium
@@ -159,11 +160,12 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
         direction = v1 if (v1 != 0 and v1 == v2 == v3) else 0
         uncertainty = r["d_ce"] > 0 and r["d_pe"] > 0
 
-        # Gap alignment veto: an opening drive that FIGHTS the overnight gap
-        # is a fade, not an institutional continuation. Unknown prev_close
-        # (pc <= 0) is UNKNOWN, not a veto.
+        # Gap alignment — INFORMATIONAL ONLY, never a veto. Dip-then-rip
+        # openings (drive against the gap) are among the strongest moves of
+        # the session; the three live votes already require the rip to be
+        # real. Unknown prev_close (pc <= 0) reports as no-gap.
         gap = (r["open"] - r["pc"]) if r["pc"] > 0 else 0.0
-        gap_veto = direction != 0 and gap != 0 and _sign(gap) == -direction
+        gap_fade = direction != 0 and gap != 0 and _sign(gap) == -direction
 
         ez, rz, dz = eff_z.get(sym, 0.0), ret_z.get(sym, 0.0), dv_z.get(sym, 0.0)
         # Efficiency keeps >= 0 (in the first scans almost every stock is
@@ -174,8 +176,7 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
         momentum_ok = (ez >= 0 and sym in elig_ret and sym in elig_dv
                        and (not vol_gate_on or sym in elig_vol))
 
-        qualified = (direction != 0 and momentum_ok
-                     and not uncertainty and not gap_veto)
+        qualified = (direction != 0 and momentum_ok and not uncertainty)
         prev_streak = streak.get(sym, 0)
         streak[sym] = prev_streak + 1 if qualified else 0
         prem_div = r["d_ce"] - r["d_pe"]
@@ -193,7 +194,7 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
             "ret_pct": round(r["ret"] * 100, 3), "eff": round(r["eff"], 3),
             "eff_z": round(ez, 3), "ret_z": round(rz, 3), "dv_z": round(dz, 3),
             "dv": r["dv"], "prem_div": round(prem_div, 3),
-            "gap": round(gap, 2), "gap_veto": gap_veto,
+            "gap": round(gap, 2), "gap_fade": gap_fade,
             "vol": r["vol"],
             "leader_ret": sym in elig_ret, "leader_dv": sym in elig_dv,
             "leader_vol": (sym in elig_vol) if vol_gate_on else None,

@@ -276,27 +276,27 @@ class TestLeadershipGate(unittest.TestCase):
 
 class TestGapVetoAndVolume(unittest.TestCase):
 
-    def test_opposing_gap_vetoes_the_lock(self):
-        """A drive that FIGHTS the overnight gap is a fade, not an
-        institutional continuation — veto it."""
+    def test_dip_then_rip_against_the_gap_still_locks(self):
+        """Gap alignment is REPORTED, never a veto: a stock that gaps down
+        and then rips upward is among the strongest drives of the day. The
+        three live votes already require the rip to be real."""
         stocks, flow, prem = field()
         stocks["LEAD"]["prev_close"] = 103.0   # gapped DOWN, driving UP
         rows, _ = scan(stocks, flow, prem)
-        self.assertTrue(rows["LEAD"]["gap_veto"])
-        self.assertFalse(rows["LEAD"]["locked"])
+        self.assertTrue(rows["LEAD"]["gap_fade"], "the fade is flagged...")
+        self.assertTrue(rows["LEAD"]["locked"], "...but never blocks")
 
     def test_aligned_gap_locks(self):
         stocks, flow, prem = field()
         stocks["LEAD"]["prev_close"] = 99.0    # gapped UP, driving UP
         rows, _ = scan(stocks, flow, prem)
-        self.assertFalse(rows["LEAD"]["gap_veto"])
+        self.assertFalse(rows["LEAD"]["gap_fade"])
         self.assertTrue(rows["LEAD"]["locked"])
 
-    def test_unknown_prev_close_is_not_a_veto(self):
-        """Unknown is unknown — a missing prev_close must never read as
-        a veto (the unknown-vs-zero doctrine)."""
+    def test_unknown_prev_close_reports_no_gap(self):
+        """Unknown is unknown — a missing prev_close reports as no-gap."""
         rows, _ = scan(*field())
-        self.assertFalse(rows["LEAD"]["gap_veto"])
+        self.assertFalse(rows["LEAD"]["gap_fade"])
         self.assertTrue(rows["LEAD"]["locked"])
 
     def test_low_volume_leader_fails_the_commitment_gate(self):

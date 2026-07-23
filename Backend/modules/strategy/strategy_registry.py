@@ -239,15 +239,18 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
         block["enabled"] = False
         block["entry"] = {
             # Observation + entry window, seconds after the configured market
-            # open. Entries are event-driven inside it; earliest lock is
-            # min_confirm_scans after the first tick (~09:15:03-05).
-            "entry_window_seconds":  60,
+            # open. Entries are event-driven inside it — a strong-conviction
+            # lock at +0:07 or +2:17 fires immediately; the window is only
+            # the MAX deadline (300s = 09:20). Long enough to catch
+            # dip-then-rip openings, where the real drive starts a minute or
+            # two in, against the initial move.
+            "entry_window_seconds":  300,
             # Consecutive qualified scans required before a lock (tick-count
             # persistence — guards one-tick flickers, not a clock).
             "min_confirm_scans":     3,
-            # Max concurrent ODC positions taken inside the window; when more
-            # lock than slots remain, highest q_score (eff+ret+flow z) wins.
-            "max_stocks":            3,
+            # Max ODC positions taken inside the window; when more lock than
+            # slots remain, highest q_score (eff+ret+flow z) wins.
+            "max_stocks":            2,
         }
         block["exit"] = {
             # v2: exactly TWO signal exits, both keyed to levels/structure
