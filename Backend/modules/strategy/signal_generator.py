@@ -834,6 +834,14 @@ def _triad_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
     on_thesis = bool(exit_cfg.get("exit_on_thesis_break", True))
     on_pdiv   = bool(exit_cfg.get("exit_on_premium_divergence", True))
     min_hold  = float(exit_cfg.get("min_hold_seconds", 0) or 0)
+    # Both signal exits get a NOISE BUFFER so they fire on a real break, not on
+    # a single tick of spread/quote bounce (2026-07-24: thesis break fired at
+    # spot 0.07% below entry, premium divergence at 0.13% off the high — both
+    # were quote noise, and min_hold then held the dead trade 5 min before
+    # dumping it red). Buffers are % and configurable.
+    thesis_buf = float(exit_cfg.get("thesis_break_buffer_pct", 0.25) or 0) / 100.0
+    pdiv_dd    = float(exit_cfg.get("premium_div_drawdown_pct", 3.0) or 0) / 100.0
+    pdiv_scans = int(exit_cfg.get("premium_div_min_scans", 3) or 1)
     if not (on_thesis or on_pdiv):
         return
     ignition = tracker.setdefault("ignition", {})
@@ -855,7 +863,8 @@ def _triad_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
                     continue
                 spot = float(r.get("spot") or 0)
                 stats = pos.get("position_stats", {})
-                opt  = float(stats.get("current_ltp") or 0)
+                # Mark at MID (set by monitor_position); fall back to LTP.
+                opt  = float(stats.get("current_mark") or stats.get("current_ltp") or 0)
                 held = float(stats.get("holding_time_seconds") or 0)
 
                 # Track favorable spot extreme + option premium high since
@@ -867,9 +876,9 @@ def _triad_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
                     t["ext"] = spot
                 if opt > 0 and opt >= t["opt_hi"]:
                     t["opt_hi"] = opt
-                    t["div"] = 0            # premium confirmed the move
-                elif new_ext and opt > 0:
-                    t["div"] += 1           # spot advanced, premium did not
+                    t["div"] = 0            # premium confirmed the move (new high)
+                elif new_ext and opt > 0 and opt < t["opt_hi"] * (1.0 - pdiv_dd):
+                    t["div"] += 1           # spot advanced, premium MEANINGFULLY behind
 
                 if held < min_hold:
                     continue                # grace period for SIGNAL exits only
@@ -878,10 +887,10 @@ def _triad_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
                 level = float(ign.get("level") or 0)
                 flipped = False
                 if on_thesis and level > 0 and spot > 0 and (
-                        (side == "CE" and spot < level) or
-                        (side == "PE" and spot > level)):
+                        (side == "CE" and spot < level * (1.0 - thesis_buf)) or
+                        (side == "PE" and spot > level * (1.0 + thesis_buf))):
                     flipped, why = True, f"thesis break (spot {spot:.2f} vs ignition {level:.2f})"
-                elif on_pdiv and t["div"] >= 2:
+                elif on_pdiv and t["div"] >= pdiv_scans:
                     flipped, why = True, ("premium divergence (spot advancing, "
                                           f"option {opt:.2f} < high {t['opt_hi']:.2f})")
                 if flipped:
@@ -1069,19 +1078,28 @@ def _process_odc(state: dict) -> None:
 
 
 def _odc_exits(state: dict, now: float, tracker: dict = None) -> None:
-    # v2 exits — exactly TWO signal exits, both keyed to LEVELS/STRUCTURE,
-    # never to per-tick derivatives (the old dv-flip exit cut a +12% MFE
-    # trade to flat on 2026-07-20 within seconds of entry):
-    #   1. Drive break        — spot back through its session OPEN: the
-    #      opening drive being ridden has fully retraced, thesis dead.
-    #   2. Premium divergence — spot keeps making favorable extremes while
-    #      the option's own premium fails to follow (2 consecutive): the
-    #      options market is fading the move; exit into strength.
+    # v2 exits — TWO signal exits, deliberately LOOSE (ODC rides violent
+    # opening momentum; a tight exit clips exactly the burst it is there to
+    # capture). Both keyed to LEVELS, never per-tick derivatives.
+    #   1. Drive break — spot back through its session OPEN, minus an
+    #      OPENING-VOLATILITY buffer. The open minutes are the most volatile
+    #      of the day and ODC's best entries DIP below the open before they
+    #      rip (dip-then-rip); a bare "spot < open" exit would stop those out
+    #      at the worst moment. The buffer scales with the stock's own opening
+    #      range, so a normal opening wiggle is tolerated and only a genuine
+    #      full reversal (dip deeper than the open's own volatility) exits.
+    #   2. Premium divergence — spot makes new favorable extremes while the
+    #      option's premium gives back a MEANINGFUL amount from its high, held
+    #      for several scans. Exit into strength, not on quote noise.
     # SL / trailing / EOD run in the position monitor from fill.
     exit_cfg = registry.strategy_cfg(state, "odc").get("exit", {})
     on_drive = bool(exit_cfg.get("exit_on_drive_break",
                                  exit_cfg.get("exit_on_thesis_break", True)))
     on_pdiv  = bool(exit_cfg.get("exit_on_premium_divergence", True))
+    drive_min = float(exit_cfg.get("drive_break_buffer_pct", 0.5) or 0) / 100.0
+    drive_vm  = float(exit_cfg.get("drive_break_vol_mult", 0.5) or 0)
+    pdiv_dd   = float(exit_cfg.get("premium_div_drawdown_pct", 5.0) or 0) / 100.0
+    pdiv_scans = int(exit_cfg.get("premium_div_min_scans", 4) or 1)
     if not (on_drive or on_pdiv):
         return
     ex_track = tracker.setdefault("exit_track", {}) if tracker is not None else {}
@@ -1106,26 +1124,37 @@ def _odc_exits(state: dict, now: float, tracker: dict = None) -> None:
                 active.add(sym)
                 ltp, opn = stocks.get(sym, (None, None))
                 spot = float(ltp or 0); opn = float(opn or 0)
-                opt  = float(pos.get("position_stats", {}).get("current_ltp") or 0)
+                stats = pos.get("position_stats", {})
+                opt  = float(stats.get("current_mark") or stats.get("current_ltp") or 0)
 
-                t = ex_track.setdefault(sym, {"ext": spot, "opt_hi": opt, "div": 0})
+                t = ex_track.setdefault(sym, {"ext": spot, "opt_hi": opt, "div": 0,
+                                              "hi": spot, "lo": spot})
+                if spot > 0:
+                    t["hi"] = max(t.get("hi", spot), spot)
+                    t["lo"] = min(t.get("lo", spot), spot)
                 new_ext = (spot > t["ext"]) if side == "CE" else (spot < t["ext"])
                 if new_ext:
                     t["ext"] = spot
                 if opt > 0 and opt >= t["opt_hi"]:
                     t["opt_hi"] = opt
-                    t["div"] = 0            # premium confirmed the move
-                elif new_ext and opt > 0:
-                    t["div"] += 1           # spot advanced, premium did not
+                    t["div"] = 0            # premium confirmed the move (new high)
+                elif new_ext and opt > 0 and opt < t["opt_hi"] * (1.0 - pdiv_dd):
+                    t["div"] += 1           # spot advanced, premium MEANINGFULLY behind
+
+                # Opening-volatility buffer: tolerate a dip proportional to the
+                # position's own realized range, floored at drive_min.
+                op_range = ((t["hi"] - t["lo"]) / opn) if opn > 0 else 0.0
+                drive_buf = max(drive_min, drive_vm * op_range)
 
                 flipped = False
                 why = ""
                 if on_drive and spot > 0 and opn > 0 and (
-                        (side == "CE" and spot < opn) or
-                        (side == "PE" and spot > opn)):
+                        (side == "CE" and spot < opn * (1.0 - drive_buf)) or
+                        (side == "PE" and spot > opn * (1.0 + drive_buf))):
                     flipped = True
-                    why = "drive break (spot %.2f vs open %.2f)" % (spot, opn)
-                elif on_pdiv and t["div"] >= 2:
+                    why = "drive break (spot %.2f vs open %.2f -%.2f%%)" % (
+                        spot, opn, drive_buf * 100)
+                elif on_pdiv and t["div"] >= pdiv_scans:
                     flipped = True
                     why = ("premium divergence (spot advancing, option "
                            "%.2f < high %.2f)" % (opt, t["opt_hi"]))

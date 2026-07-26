@@ -116,56 +116,88 @@ def place_entry_order(state: dict, signal: dict, worker_id: int) -> Optional[dic
         return position
 
     # ── Live mode ─────────────────────────────────────────────────────────────
-    instr = position["instrument_details"]
-    entry_validity = order_cfg.get("entry_validity", "IOC")
-    order_result = place_order(
-        api_cfg          = api_cfg,
-        order_cfg        = order_cfg,
-        headers          = headers,
-        api_state        = state["positions"]["api_state"],
-        instrument_token = instr["instrument_token"],
-        quantity         = instr["quantity"],
-        price            = entry_limit_price,
-        transaction_type = "BUY",
-        tag              = position["position_details"]["id"],
-        validity         = entry_validity,
-    )
+    # Fill-FIRST entry: an aggressive marketable LIMIT (ask + buffer, IOC) that
+    # crosses the spread. If it still does not fill (fast market, thin top of
+    # book), retry up to entry_retry_attempts — each retry RE-READS the book and
+    # re-crosses at the CURRENT ask + buffer, because a stale price is the main
+    # reason a marketable IOC misses. A hard broker reject (margin/circuit) stops
+    # the loop immediately; the FAILED commit happens once, after attempts end.
+    instr           = position["instrument_details"]
+    entry_validity  = order_cfg.get("entry_validity", "IOC")
+    max_entry_tries = 1 + int(order_cfg.get("entry_retry_attempts", 0) or 0)
 
-    order_end = time.time()
-    lat["order_place_end_epoch"] = order_end
-    lat["order_place_end_ist"]   = epoch_to_ist(order_end)
-    lat["order_api_ms"]          = (order_end - order_start) * 1000
-    lat["signal_to_order_ms"]    = (order_start - signal["timestamp"]) * 1000
-    position["advanced_details"]["entry_api_response"] = order_result["response"]
+    confirmed = False
+    for attempt in range(max_entry_tries):
+        if attempt > 0:
+            with state["locks"]["market_data"]:
+                try:
+                    option = (state["market_data"]["options"]
+                              [signal["symbol"]][signal["option_type"]][signal["strike"]])
+                except (KeyError, TypeError):
+                    break
+                entry_limit_price = calculate_entry_limit_price(order_cfg, option)
+            if entry_limit_price <= 0:
+                break
+            position["entry_details"]["order_price"]       = entry_limit_price
+            position["entry_details"]["entry_retry_count"] = attempt
 
-    save_api_log(
-        api_cfg.get("api_logs_path", state["config"]["paths"]["api_logs"]),
-        "order_place_entry", order_result["response"],
-        position["position_details"]["id"]
-    )
+        order_result = place_order(
+            api_cfg          = api_cfg,
+            order_cfg        = order_cfg,
+            headers          = headers,
+            api_state        = state["positions"]["api_state"],
+            instrument_token = instr["instrument_token"],
+            quantity         = instr["quantity"],
+            price            = entry_limit_price,
+            transaction_type = "BUY",
+            tag              = position["position_details"]["id"],
+            validity         = entry_validity,
+        )
 
-    if not order_result["success"]:
-        _log.error(f"ENTRY FAILED {signal['symbol']}: {order_result['error']}")
+        order_end = time.time()
+        lat["order_place_end_epoch"] = order_end
+        lat["order_place_end_ist"]   = epoch_to_ist(order_end)
+        lat["order_api_ms"]          = (order_end - order_start) * 1000
+        lat["signal_to_order_ms"]    = (order_start - signal["timestamp"]) * 1000
+        position["advanced_details"]["entry_api_response"] = order_result["response"]
+
+        save_api_log(
+            api_cfg.get("api_logs_path", state["config"]["paths"]["api_logs"]),
+            "order_place_entry", order_result["response"],
+            position["position_details"]["id"]
+        )
+
+        if not order_result["success"]:
+            _log.error(f"ENTRY PLACE FAILED {signal['symbol']} "
+                       f"(attempt {attempt + 1}/{max_entry_tries}): {order_result['error']}")
+            continue   # transport/placement failure — retry if attempts remain
+
+        position["entry_details"]["order_id"]     = order_result["order_id"]
+        position["entry_details"]["order_placed"] = True
+
+        if not confirm_required:
+            _mark_entry_filled(position, entry_limit_price, signal)
+            position["entry_details"]["broker_confirmed"] = False
+            position["position_details"]["status"]        = "ACTIVE"
+            confirmed = True
+            break
+
+        outcome = confirm_entry(state, position, positions_cfg, api_cfg, headers,
+                                worker_id, commit_failure=False)
+        if outcome == "filled":
+            confirmed = True
+            break
+        if outcome == "rejected":
+            break   # hard broker reject — re-firing would just reject again
+
+    if not confirmed:
+        _log.error(f"ENTRY UNFILLED {signal['symbol']} after {max_entry_tries} attempt(s)")
         position["position_details"]["status"] = "FAILED"
         _add_to_positions(state, position)
         with state["locks"]["positions"]:
             stats = _ensure_positions_stats_schema(state)
             stats["total_entries_rejected"] += 1
         return None
-
-    position["entry_details"]["order_id"]     = order_result["order_id"]
-    position["entry_details"]["order_placed"] = True
-
-    # Live mode: poll for fill confirmation (sequential in this worker).
-    if confirm_required:
-        confirmed = confirm_entry(state, position, positions_cfg, api_cfg, headers, worker_id)
-        if not confirmed:
-            return None
-    else:
-        # Backward-compatible fallback when confirmations are explicitly disabled.
-        _mark_entry_filled(position, entry_limit_price, signal)
-        position["entry_details"]["broker_confirmed"] = False
-        position["position_details"]["status"] = "ACTIVE"
 
     _add_to_positions(state, position)
     _log_entry(position, mode)
@@ -178,12 +210,31 @@ def confirm_entry(
     positions_cfg: dict,
     api_cfg:       dict,
     headers:       dict,
-    worker_id:     int
-) -> bool:
+    worker_id:     int,
+    commit_failure: bool = True,
+) -> str:
     # Polls the broker until the entry order is confirmed filled or times out.
+    # Returns "filled" | "rejected" | "timeout".
+    #   commit_failure=False lets the retry loop re-price and re-fire instead of
+    #   marking the position FAILED here — the loop commits the failure once,
+    #   after attempts are exhausted, so a retried entry is never double-added.
     timeout  = positions_cfg.get("confirmation_timeout_seconds", 3)
     deadline = time.time() + timeout
     lat      = position["advanced_details"]["latency"]
+
+    def _fail(status_str: str, reason: str = "") -> str:
+        if commit_failure:
+            position["position_details"]["status"] = "FAILED"
+            position["entry_details"]["status"]    = status_str.upper()
+            if reason:
+                position["entry_details"]["rejection_reason"] = reason
+            if status_str == "timeout":
+                position["entry_details"]["confirmation_timeout"] = True
+            _add_to_positions(state, position)
+            with state["locks"]["positions"]:
+                stats = _ensure_positions_stats_schema(state)
+                stats["total_entries_rejected"] += 1
+        return status_str
 
     while time.time() < deadline:
         status = get_order_status(api_cfg, headers, state["positions"]["api_state"],
@@ -210,31 +261,17 @@ def confirm_entry(
                 stats["holding_ohlc"]["open"]             = position["entry_details"]["filled_price"]
                 stats["holding_ohlc"]["open_time_epoch"]  = fill_epoch
                 stats["holding_ohlc"]["open_time_ist"]    = epoch_to_ist(fill_epoch)
-                return True
+                return "filled"
 
             if data.get("status") == "rejected":
                 _log.warning(f"ENTRY REJECTED by broker: {position['instrument_details']['symbol']}")
-                position["position_details"]["status"]      = "FAILED"
-                position["entry_details"]["status"]         = "REJECTED"
-                position["entry_details"]["rejection_reason"] = data.get("status_message", "BROKER_REJECT")
-                _add_to_positions(state, position)
-                with state["locks"]["positions"]:
-                    stats = _ensure_positions_stats_schema(state)
-                    stats["total_entries_rejected"] += 1
-                return False
+                return _fail("rejected", data.get("status_message", "BROKER_REJECT"))
 
         position["entry_details"]["confirmation_attempts"] += 1
         time.sleep(0.05)
 
     _log.warning(f"ENTRY TIMEOUT: {position['instrument_details']['symbol']}")
-    position["position_details"]["status"]        = "FAILED"
-    position["entry_details"]["status"]           = "TIMEOUT"
-    position["entry_details"]["confirmation_timeout"] = True
-    _add_to_positions(state, position)
-    with state["locks"]["positions"]:
-        stats = _ensure_positions_stats_schema(state)
-        stats["total_entries_rejected"] += 1
-    return False
+    return _fail("timeout")
 
 
 # ---------------------------------------------------------------------------

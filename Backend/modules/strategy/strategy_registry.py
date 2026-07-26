@@ -221,6 +221,12 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             # the option's premium fails to follow (2 consecutive scans):
             # the options market is fading the move; exit into strength.
             "exit_on_premium_divergence": True,
+            # Noise buffers so a signal exit needs a REAL break, not a single
+            # tick of spread/quote bounce (2026-07-24 fired at 0.07% below
+            # entry / 0.13% off high). Both %; tune per volatility regime.
+            "thesis_break_buffer_pct":   0.25,  # spot must break ignition by this
+            "premium_div_drawdown_pct":  3.0,   # option must be this far below its high
+            "premium_div_min_scans":     3,     # for this many consecutive scans
             # Grace period for SIGNAL exits only (hard SL is never delayed).
             # A v2-era key the v3 stamper silently ignored — now honored.
             "min_hold_seconds": 120,
@@ -260,9 +266,18 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             # drive the trade was riding has fully retraced.
             "exit_on_drive_break":   True,
             # premium divergence — spot makes new favorable extremes while
-            # the option's premium fails to follow (2 consecutive scans):
-            # exit into strength.
+            # the option's premium gives back a meaningful amount, held for
+            # several scans. Exit into strength.
             "exit_on_premium_divergence": True,
+            # ODC exits are deliberately LOOSE — it rides violent opening
+            # momentum. The drive-break buffer scales with the position's own
+            # OPENING RANGE (drive_vol_mult × range), floored at drive_min, so
+            # the dip-then-rip openings ODC targets are not stopped out on the
+            # dip. Premium divergence needs a real give-back over several scans.
+            "drive_break_buffer_pct":    0.5,   # min tolerated dip below open
+            "drive_break_vol_mult":      0.5,   # × the opening range
+            "premium_div_drawdown_pct":  5.0,
+            "premium_div_min_scans":     4,
         }
         ec = block.get("exit_conditions")
         if isinstance(ec, dict):

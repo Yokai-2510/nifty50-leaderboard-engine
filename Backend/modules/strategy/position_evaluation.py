@@ -232,6 +232,8 @@ def _update_position_feed(position: dict, options_snap: dict, stocks_snap: dict)
                        .get(instr["option_type"], {})
                        .get(instr["strike"], {}))
         current_ltp  = option.get("ltpc", {}).get("ltp", 0.0)
+        bid          = float(option.get("best_bid", {}).get("price", 0.0) or 0.0)
+        ask          = float(option.get("best_ask", {}).get("price", 0.0) or 0.0)
         current_spot = stocks_snap.get("ltp", 0.0)
     except (KeyError, TypeError):
         return
@@ -242,17 +244,26 @@ def _update_position_feed(position: dict, options_snap: dict, stocks_snap: dict)
     now     = time.time()
     now_ist = epoch_to_ist(now)
 
+    # Mark to MID (fair value), not LTP. Entry fills near the ask, so an
+    # LTP mark shows the position several % underwater the instant it opens —
+    # purely the bid-ask spread, not adverse movement — and prints in and out
+    # as the LTP bounces between bid and ask. That phantom loss both misreads
+    # P&L and fires spread-noise exits. MID is the honest mark and is stable;
+    # it falls back to LTP only when the book is one-sided/absent.
+    mark = ((bid + ask) / 2.0) if (bid > 0 and ask > 0) else current_ltp
+
     stats["current_ltp"]  = current_ltp
+    stats["current_mark"] = round(mark, 2)
     stats["current_spot"] = current_spot
 
-    if current_ltp > stats["peak_price"]:
-        stats["peak_price"] = current_ltp
-    if current_ltp < stats["lowest_price"] or stats["lowest_price"] == 0.0:
-        stats["lowest_price"] = current_ltp
+    if mark > stats["peak_price"]:
+        stats["peak_price"] = mark
+    if mark < stats["lowest_price"] or stats["lowest_price"] == 0.0:
+        stats["lowest_price"] = mark
 
     entry        = position["entry_details"]["filled_price"]
     quantity     = instr["quantity"]
-    pnl_per_unit = current_ltp - entry
+    pnl_per_unit = mark - entry
     stats["pnl"]     = round(pnl_per_unit * quantity, 2)
     stats["pnl_pct"] = round((pnl_per_unit / entry) * 100, 4) if entry > 0 else 0.0
 

@@ -300,10 +300,17 @@ export function StrategyPage() {
       <FormSection title="INSTRUMENT SELECTION">
         <SelectField label="Strike Reference" keyPath={`${base}.strike_reference`} config={config!} onPatch={onPatch} options={["ATM", "OTM", "ITM"]} />
         <InputField label="Strike Offset" keyPath={`${base}.strike_offset`} config={config!} onPatch={onPatch} type="number" width="sm" />
-        <SelectField label="Entry Price Source" keyPath={`${base}.order_placement.entry_price_source`} config={config!} onPatch={onPatch} options={["ask", "mid", "bid", "ltp"]} />
-        <InputField label="Entry Slippage %" keyPath={`${base}.order_placement.entry_slippage_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
-        <SelectField label="Exit Price Source" keyPath={`${base}.order_placement.exit_price_source`} config={config!} onPatch={onPatch} options={["bid", "mid", "ask", "ltp"]} />
+        <SelectField label="Entry Price Source" desc="Where the entry limit is anchored. 'ask' = marketable buy that crosses the spread for an instant fill (recommended)." keyPath={`${base}.order_placement.entry_price_source`} config={config!} onPatch={onPatch} options={["ask", "mid", "bid", "ltp"]} />
+        <InputField label="Entry Slippage %" desc="Buffer added to the entry anchor. Larger = crosses deeper = fills more certainly (fill-first)." keyPath={`${base}.order_placement.entry_slippage_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+        <SelectField label="Exit Price Source" desc="'bid' = marketable sell that crosses down into bids for an instant exit (recommended)." keyPath={`${base}.order_placement.exit_price_source`} config={config!} onPatch={onPatch} options={["bid", "mid", "ask", "ltp"]} />
         <InputField label="Exit Slippage %" keyPath={`${base}.order_placement.exit_slippage_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" />
+        <SelectField label="Product" desc="NSE STOCK OPTIONS: use D (Delivery/NRML). Intraday (I) is not offered for stock options and would be rejected. D relies on the strategy's own EOD square-off." keyPath={`${base}.order_placement.product`} config={config!} onPatch={onPatch} options={["D", "I"]} />
+        <SelectField label="Order Type" desc="NSE stock options accept LIMIT only — MARKET orders are not permitted." keyPath={`${base}.order_placement.order_type`} config={config!} onPatch={onPatch} options={["LIMIT"]} />
+        <SelectField label="Entry Validity" desc="IOC = fill-what-you-can-now then cancel (no resting buy above market). Pairs with the entry retry loop." keyPath={`${base}.order_placement.entry_validity`} config={config!} onPatch={onPatch} options={["IOC", "DAY"]} />
+        <SelectField label="Exit Validity" desc="DAY = a marketable sell fills instantly and any remainder rests until filled (safest for exits)." keyPath={`${base}.order_placement.exit_validity`} config={config!} onPatch={onPatch} options={["DAY", "IOC"]} />
+        <InputField label="Entry Retry Attempts" desc="Re-fire an unfilled entry, re-priced from a fresh quote each time, for instant fills on fast markets. 0 = single shot." keyPath={`${base}.order_placement.entry_retry_attempts`} config={config!} onPatch={onPatch} type="number" width="sm" />
+        <InputField label="Exit Retry Attempts" desc="Re-fire a rejected exit with a fresh price. Exits must get out, so keep >= 2." keyPath={`${base}.order_placement.exit_retry_attempts`} config={config!} onPatch={onPatch} type="number" width="sm" />
+        <InputField label="Fill Confirm Timeout" desc="Seconds to poll the broker for a fill before treating the attempt as unfilled and retrying." keyPath={`${base}.order_placement.confirmation_timeout_seconds`} config={config!} onPatch={onPatch} type="number" suffix="s" width="sm" />
       </FormSection>
     );
   }
@@ -317,8 +324,12 @@ export function StrategyPage() {
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
               No profit target, no timers. The drive is ridden until evidence says it is over. Stop-loss / trailing / EOD below run from fill as the risk frame.
             </div>
-            <SwitchField label="Exit on Drive Break" desc="Spot back through its session OPEN — the opening drive the trade was riding has fully retraced, so the thesis is dead. A structural level, not a percentage." keyPath={`strategies.${sid}.exit.exit_on_drive_break`} config={config!} onPatch={onPatch} />
-            <SwitchField label="Exit on Premium Divergence" desc="Spot keeps making favorable extremes while the option's own premium fails to follow (2 consecutive scans) — the options market is fading the move. Exits into strength." keyPath={`strategies.${sid}.exit.exit_on_premium_divergence`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Drive Break" desc="Spot back through its session OPEN minus an opening-volatility buffer — the opening drive has fully reversed. Tolerates a dip proportional to the open's own range, so dip-then-rip entries are not stopped out on the dip." keyPath={`strategies.${sid}.exit.exit_on_drive_break`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Premium Divergence" desc="Spot keeps making favorable extremes while the option's premium gives back a meaningful amount, held for several scans — the options market is fading the move. Exits into strength." keyPath={`strategies.${sid}.exit.exit_on_premium_divergence`} config={config!} onPatch={onPatch} />
+            <InputField label="Drive-Break Min Buffer %" desc="Minimum dip below the open tolerated before drive-break fires." keyPath={`strategies.${sid}.exit.drive_break_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Drive-Break Vol Mult" desc="Extra tolerance = this × the opening range. Higher = more room for volatile opens." keyPath={`strategies.${sid}.exit.drive_break_vol_mult`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Premium Div Drawdown %" desc="Option must be this far below its post-entry high to count as diverging." keyPath={`strategies.${sid}.exit.premium_div_drawdown_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Premium Div Min Scans" desc="Consecutive diverging scans required before exiting." keyPath={`strategies.${sid}.exit.premium_div_min_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
           </FormSection>
         ) : null}
         {sid === "triad" ? (
@@ -326,9 +337,12 @@ export function StrategyPage() {
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
               No profit target and no timers — the trade ends when reversal EVIDENCE appears. Hold time is emergent: minutes-to-hours while the move keeps printing frontiers on efficient impact. Risk exits below run from second zero as backstops.
             </div>
-            <SwitchField label="Exit on Thesis Break" desc="Spot back through the ignition level — the breached wall strike, or the frontier price that fired the entry. A price level from the trade's own event, not a % or a clock." keyPath={`strategies.${sid}.exit.exit_on_thesis_break`} config={config!} onPatch={onPatch} />
-            <SwitchField label="Exit on Premium Divergence" desc="Spot keeps making favorable extremes while the option's own premium fails to follow (2 consecutive scans) — the options market is fading the move. Exits into strength." keyPath={`strategies.${sid}.exit.exit_on_premium_divergence`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Thesis Break" desc="Spot back through the ignition level (the breached wall strike, or the frontier price that fired the entry) by more than the noise buffer — a real structural break, not a tick of quote bounce." keyPath={`strategies.${sid}.exit.exit_on_thesis_break`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Premium Divergence" desc="Spot keeps making favorable extremes while the option's premium gives back a meaningful amount, held for several scans — the options market is fading the move. Exits into strength." keyPath={`strategies.${sid}.exit.exit_on_premium_divergence`} config={config!} onPatch={onPatch} />
             <InputField label="Signal-Exit Min Hold" desc="Grace period (seconds) before the two signal exits above may fire. Hard SL / trailing / EOD in the position monitor are never delayed by this." keyPath={`strategies.${sid}.exit.min_hold_seconds`} config={config!} onPatch={onPatch} type="number" suffix="s" width="sm" />
+            <InputField label="Thesis-Break Buffer %" desc="Spot must break the ignition level by this much before thesis-break fires — filters quote noise." keyPath={`strategies.${sid}.exit.thesis_break_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Premium Div Drawdown %" desc="Option must be this far below its post-entry high to count as diverging." keyPath={`strategies.${sid}.exit.premium_div_drawdown_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Premium Div Min Scans" desc="Consecutive diverging scans required before exiting." keyPath={`strategies.${sid}.exit.premium_div_min_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
           </FormSection>
         ) : null}
         {sid === "nd_threshold" ? (
