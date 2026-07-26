@@ -701,15 +701,17 @@ def _process_triad(state: dict) -> None:
             del pending[s]
     open_syms |= set(pending)
 
-    # Regimes are consumed as EVENTS, not states:
-    #  - CONFIRM (v4) requires TWO consecutive qualified scans with net flow
-    #    still increasing between them, and fires once per formation. The
-    #    second scan costs ~1s and kills the one-tick flickers that made v3
-    #    a 2-second scalper.
+    # Regimes are consumed as EVENTS, not states. This is v3 entry (the six-
+    # sign core + Qualified-Ignition qualifiers in triad.compute_snapshot),
+    # with ONE light assurance touch: a CONFIRM must hold for TWO consecutive
+    # scans before it fires (the "confirmed" part), which removes one-tick
+    # flickers without filtering hard. There is deliberately NO extra
+    # net-flow-rising / conviction gate — those over-filtered v4 and dropped
+    # good scalps; the six signs already ARE the conviction, and the exit
+    # rework is what makes each capture worth taking.
     #  - A TRAP episode fires once; it re-arms only after the episode ends.
     prev_regime  = tracker.get("prev_regime", {})
     prev_regime2 = tracker.get("prev_regime2", {})
-    prev_nd      = tracker.get("prev_nd", {})
     trap_used    = tracker.setdefault("trap_used", {})
     counts       = tracker.setdefault("entry_counts", {})
 
@@ -722,17 +724,13 @@ def _process_triad(state: dict) -> None:
             continue
         if max_per_sym > 0 and counts.get(sym, 0) >= max_per_sym:
             continue
-        nd_now  = float(r.get("nd") or 0)
-        nd_prev = float(prev_nd.get(sym) or 0)
         if confirm_on and reg == "CONFIRM_BULL" \
                 and prev_regime.get(sym) == "CONFIRM_BULL" \
-                and prev_regime2.get(sym) != "CONFIRM_BULL" \
-                and nd_now > nd_prev:
+                and prev_regime2.get(sym) != "CONFIRM_BULL":
             bull_c.append((sym, r, "CONFIRM"))
         elif confirm_on and reg == "CONFIRM_BEAR" \
                 and prev_regime.get(sym) == "CONFIRM_BEAR" \
-                and prev_regime2.get(sym) != "CONFIRM_BEAR" \
-                and nd_now < nd_prev:
+                and prev_regime2.get(sym) != "CONFIRM_BEAR":
             bear_c.append((sym, r, "CONFIRM"))
         elif trap_on and reg == "TRAP_CE_FIRE" and not trap_used.get(sym):
             bull_c.append((sym, r, "TRAP"))
@@ -740,7 +738,6 @@ def _process_triad(state: dict) -> None:
             bear_c.append((sym, r, "TRAP"))
     tracker["prev_regime2"] = dict(prev_regime)
     tracker["prev_regime"]  = {sym: r["regime"] for sym, r in snap.items()}
-    tracker["prev_nd"]      = {sym: float(r.get("nd") or 0) for sym, r in snap.items()}
 
     # Cross-sectional selection: highest continuation-quality score first
     # (efficiency z + breach/frontier bonuses), fill remaining slots.

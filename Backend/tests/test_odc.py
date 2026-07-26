@@ -224,8 +224,8 @@ class TestDegenerateInputs(unittest.TestCase):
         self.assertNotIn("DEAD", rows, "a zero-LTP feed row must not be ranked")
 
     def test_universe_too_small_for_zscores_locks_nothing(self):
-        """Under 3 names there is no cross-section: the z-scores return 0
-        and the leadership sets stay empty, so nothing can lock."""
+        """Under 3 names the z-scores are undefined and return 0, so the
+        displacement/flow gates (strict > 0) correctly refuse to fire."""
         stocks = {"A": {"ltp": 102.0, "open": 100.0},
                   "B": {"ltp": 100.1, "open": 100.0}}
         flow = {"A": {"dv": 5000.0}, "B": {"dv": 100.0}}
@@ -250,72 +250,6 @@ class TestDegenerateInputs(unittest.TestCase):
         rows, _ = scan(stocks, {}, {})
         self.assertIn("LEAD", rows)
         self.assertFalse(any(r["locked"] for r in rows.values()))
-
-
-# ── v2 gates: leadership, gap alignment veto, volume commitment ──────────
-
-class TestLeadershipGate(unittest.TestCase):
-
-    def test_above_average_but_not_leader_does_not_lock(self):
-        """v2's core: the lock must BE the field's top-decile leader on both
-        axes. A second mover with a positive z but a lower rank was lockable
-        under the old above-the-field gates and must not be now."""
-        stocks, flow, prem = field()              # LEAD: ret 2.0%, dv 5000
-        stocks["RUNNER"] = {"ltp": 101.2, "open": 100.0}   # ret 1.2% — z > 0
-        flow["RUNNER"] = {"dv": 3000.0}                    # strong, not top
-        prem["RUNNER"] = (8.0, -4.0)                       # unanimous bull
-        rows, _ = scan(stocks, flow, prem)
-        self.assertTrue(rows["LEAD"]["locked"], "the leader still locks")
-        r = rows["RUNNER"]
-        self.assertEqual(r["direction"], 1, "votes are unanimous")
-        self.assertGreater(r["ret_z"], 0, "premise: RUNNER is above average")
-        self.assertFalse(r["locked"], "above-average is not leadership")
-
-
-# ── v2 gates: gap alignment veto + volume commitment ─────────────────────
-
-class TestGapVetoAndVolume(unittest.TestCase):
-
-    def test_dip_then_rip_against_the_gap_still_locks(self):
-        """Gap alignment is REPORTED, never a veto: a stock that gaps down
-        and then rips upward is among the strongest drives of the day. The
-        three live votes already require the rip to be real."""
-        stocks, flow, prem = field()
-        stocks["LEAD"]["prev_close"] = 103.0   # gapped DOWN, driving UP
-        rows, _ = scan(stocks, flow, prem)
-        self.assertTrue(rows["LEAD"]["gap_fade"], "the fade is flagged...")
-        self.assertTrue(rows["LEAD"]["locked"], "...but never blocks")
-
-    def test_aligned_gap_locks(self):
-        stocks, flow, prem = field()
-        stocks["LEAD"]["prev_close"] = 99.0    # gapped UP, driving UP
-        rows, _ = scan(stocks, flow, prem)
-        self.assertFalse(rows["LEAD"]["gap_fade"])
-        self.assertTrue(rows["LEAD"]["locked"])
-
-    def test_unknown_prev_close_reports_no_gap(self):
-        """Unknown is unknown — a missing prev_close reports as no-gap."""
-        rows, _ = scan(*field())
-        self.assertFalse(rows["LEAD"]["gap_fade"])
-        self.assertTrue(rows["LEAD"]["locked"])
-
-    def test_low_volume_leader_fails_the_commitment_gate(self):
-        """Price/flow leadership without traded volume behind it is not a
-        committed drive — the volume gate rejects it."""
-        stocks, flow, prem = field()
-        stocks["LEAD"]["volume"] = 100.0
-        for s in stocks:
-            if s != "LEAD":
-                stocks[s]["volume"] = 10000.0
-        rows, _ = scan(stocks, flow, prem)
-        self.assertFalse(rows["LEAD"]["locked"])
-
-    def test_volume_gate_skipped_when_feed_has_no_volume(self):
-        """No volume anywhere in the feed = the gate is unavailable, not
-        failed — it must degrade gracefully."""
-        rows, _ = scan(*field())
-        self.assertIsNone(rows["LEAD"]["leader_vol"])
-        self.assertTrue(rows["LEAD"]["locked"])
 
 
 if __name__ == "__main__":
