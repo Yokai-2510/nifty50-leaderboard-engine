@@ -177,8 +177,8 @@ def calculate_paper_charges(entry_price: float, exit_price: float, quantity: int
     exit_turnover  = exit_price  * quantity
 
     brokerage = 20.0 * 2                                    # ₹20/order × 2 orders
-    stt       = exit_turnover  * 0.000125                   # 0.0125% sell-side only
-    exchange  = (entry_turnover + exit_turnover) * 0.00053  # 0.053% both sides
+    stt       = exit_turnover  * 0.0015                       # 0.15% sell-side on premium (01-Apr-2026)
+    exchange  = (entry_turnover + exit_turnover) * 0.0003553  # NSE 0.03553% on premium (01-Mar-2026)
     sebi      = (entry_turnover + exit_turnover) * 0.000001 # 0.0001% both sides
     gst       = (brokerage + exchange) * 0.18               # 18% on brokerage + exchange
     stamp     = entry_turnover * 0.00003                    # 0.003% buy-side only

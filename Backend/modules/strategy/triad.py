@@ -145,6 +145,14 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
     top_dv = {s for s, v in dv_rank_desc[:top_k] if v > 0}
     eff_rank_asc: List[Tuple[str, float]] = sorted(eff_z.items(), key=lambda kv: kv[1])
     low_eff = {s for s, _ in eff_rank_asc[:top_k]}
+    # LIGHT direction tightening: flow behind a signal must carry real SIZE,
+    # not merely the right sign. v3 read DV as a bare sign, so a whisper
+    # (RELIANCE dv=497) fired identically to a scream (ITC dv=55750) - that
+    # produced the counter-trend TRAP entries of 2026-07-27. The bar is the
+    # field MEDIAN |DV|: cross-sectional, no constant, and it removes only the
+    # bottom half of flow rather than filtering hard.
+    _dvs = sorted(v for v in absdv.values() if v > 0)
+    dv_med = _dvs[len(_dvs) // 2] if _dvs else 0.0
 
     # ---- pass 2: signs, walls, qualifiers, regime ------------------------
     out: Dict[str, Dict[str, Any]] = {}
@@ -207,13 +215,16 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
         s2_bull = rank_vel > 0 or (rank_vel == 0 and rank == 1)
         s2_bear = rank_vel < 0 or (rank_vel == 0 and rank == n_ranked and n_ranked > 1)
 
+        # Flow must be meaningfully sized, not just correctly signed.
+        flow_big = absdv.get(sym, 0.0) >= dv_med
+
         core_bull = [s1 > 0, s2_bull, dv_s > 0, da_s > 0, floor_w, not ceiling_active]
         core_bear = [s1 < 0, s2_bear, dv_s < 0, da_s < 0, ceiling_w, not floor_active]
 
         e_z = eff_z.get(sym, 0.0)
-        qual_bull = e_z > 0 and not absorption and (
+        qual_bull = e_z > 0 and not absorption and flow_big and (
             breach_bull or (frontier_bull and commit_bull and z_slope > 0))
-        qual_bear = e_z > 0 and not absorption and (
+        qual_bear = e_z > 0 and not absorption and flow_big and (
             breach_bear or (frontier_bear and commit_bear and z_slope < 0))
 
         regime = "NOISE"
@@ -222,7 +233,7 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
                 regime = "CONFIRM_BULL"
             elif all(core_bear) and qual_bear:
                 regime = "CONFIRM_BEAR"
-            elif sym in trap_pool and not absorption:
+            elif sym in trap_pool and not absorption and flow_big:
                 p_dv = prev_dv.get(sym, 0)
                 if nd > 0 and s1 < 0 and rank_vel <= 0:
                     regime = "TRAP_PE_FIRE" if (p_dv >= 0 and dv_s < 0) else "TRAP_PE_ARMED"
@@ -246,6 +257,7 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
             "ce_wall": ce_wall, "pe_wall": pe_wall,
             "floor": floor_w, "ceiling": ceiling_w,
             "uncertainty": uncertainty,
+            "flow_big": flow_big, "dv_median": round(dv_med, 1),
             "bull_signs": sum(1 for b in core_bull if b),
             "bear_signs": sum(1 for b in core_bear if b),
             "q_score": round(q_score, 3),

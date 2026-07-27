@@ -724,13 +724,14 @@ def _process_triad(state: dict) -> None:
             continue
         if max_per_sym > 0 and counts.get(sym, 0) >= max_per_sym:
             continue
-        if confirm_on and reg == "CONFIRM_BULL" \
-                and prev_regime.get(sym) == "CONFIRM_BULL" \
-                and prev_regime2.get(sym) != "CONFIRM_BULL":
+        # v3 semantics restored: CONFIRM fires the scan unanimity FORMS.
+        # The 2-consecutive-scan requirement added 2026-07-25 structurally
+        # killed this path (v3's qualifiers are single-scan EVENTS - a wall
+        # breach is true on exactly the crossing tick and cannot be true twice
+        # running), producing 0 CONFIRM entries across four sessions.
+        if confirm_on and reg == "CONFIRM_BULL" and prev_regime.get(sym) != "CONFIRM_BULL":
             bull_c.append((sym, r, "CONFIRM"))
-        elif confirm_on and reg == "CONFIRM_BEAR" \
-                and prev_regime.get(sym) == "CONFIRM_BEAR" \
-                and prev_regime2.get(sym) != "CONFIRM_BEAR":
+        elif confirm_on and reg == "CONFIRM_BEAR" and prev_regime.get(sym) != "CONFIRM_BEAR":
             bear_c.append((sym, r, "CONFIRM"))
         elif trap_on and reg == "TRAP_CE_FIRE" and not trap_used.get(sym):
             bull_c.append((sym, r, "TRAP"))
@@ -836,6 +837,8 @@ def _triad_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
     # spot 0.07% below entry, premium divergence at 0.13% off the high — both
     # were quote noise, and min_hold then held the dead trade 5 min before
     # dumping it red). Buffers are % and configurable.
+    mom_scans  = int(exit_cfg.get("momentum_grace_scans", 45) or 0)
+    mom_mfe    = float(exit_cfg.get("momentum_min_mfe_pct", 2.0) or 0)
     thesis_buf = float(exit_cfg.get("thesis_break_buffer_pct", 0.25) or 0) / 100.0
     pdiv_dd    = float(exit_cfg.get("premium_div_drawdown_pct", 3.0) or 0) / 100.0
     pdiv_scans = int(exit_cfg.get("premium_div_min_scans", 3) or 1)
@@ -876,6 +879,24 @@ def _triad_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
                     t["div"] = 0            # premium confirmed the move (new high)
                 elif new_ext and opt > 0 and opt < t["opt_hi"] * (1.0 - pdiv_dd):
                     t["div"] += 1           # spot advanced, premium MEANINGFULLY behind
+
+                # RAPID-MOMENTUM ASSURANCE: TRIAD enters on ignition, so a
+                # real ignition shows favourable progress QUICKLY. If the trade
+                # has not printed at least momentum_min_mfe_pct within
+                # momentum_grace_scans scans the ignition failed - leave now
+                # rather than holding a dead position to min_hold (2026-07-27:
+                # 12 trades sat the full 300s and were then dumped red).
+                t["scans"] = t.get("scans", 0) + 1
+                mfe = float(stats.get("max_favorable_move") or 0)
+                if mom_scans > 0 and t["scans"] >= mom_scans and mfe < mom_mfe:
+                    exd = pos["exit_details"]
+                    exd["trigger"] = "TRIAD_EXIT"
+                    exd["trigger_time_epoch"] = now
+                    exd["trigger_price"] = opt
+                    _log.info("TRIAD exit stamped: %s %s - ignition failed "
+                              "(MFE %.2f%% < %.2f%% after %d scans)"
+                              % (sym, side, mfe, mom_mfe, t["scans"]))
+                    continue
 
                 if held < min_hold:
                     continue                # grace period for SIGNAL exits only
@@ -1003,7 +1024,8 @@ def _process_odc(state: dict) -> None:
                 state["market_data"].get("option_flow", {}).get("rows", {}).items()}
     prem_delta = _odc_prem_delta(state, tracker, mo_epoch)
 
-    scan = odc_mod.compute_scan(stocks, flow, prem_delta, tracker, min_scans)
+    min_eff = float(entry_cfg.get("min_efficiency", 0.65) or 0)
+    scan = odc_mod.compute_scan(stocks, flow, prem_delta, tracker, min_scans, min_eff)
     state["strategy"]["odc_snapshot"] = {"ts": now, "ssos": round(ssos, 1),
                                          "rows": scan}
     if not scan or tracker.get("done"):

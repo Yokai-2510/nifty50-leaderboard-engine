@@ -224,6 +224,11 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             # Noise buffers so a signal exit needs a REAL break, not a single
             # tick of spread/quote bounce (2026-07-24 fired at 0.07% below
             # entry / 0.13% off high). Both %; tune per volatility regime.
+            # Rapid-momentum assurance: a real ignition shows progress FAST.
+            # No MFE >= momentum_min_mfe_pct within momentum_grace_scans
+            # scans => the ignition failed, leave immediately.
+            "momentum_grace_scans":      45,
+            "momentum_min_mfe_pct":      2.0,
             "thesis_break_buffer_pct":   0.25,  # spot must break ignition by this
             "premium_div_drawdown_pct":  3.0,   # option must be this far below its high
             "premium_div_min_scans":     3,     # for this many consecutive scans
@@ -254,6 +259,11 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             # Consecutive qualified scans required before a lock (tick-count
             # persistence — guards one-tick flickers, not a clock).
             "min_confirm_scans":     3,
+            # Unidirectionality floor: |net move| / path travelled. 1.0 = every
+            # tick went the same way (no pullback => no seller supplying the
+            # move => thin opposition ahead). Below this the drive is a
+            # scribble, not a rapid one-way rise. 0 disables.
+            "min_efficiency":        0.65,
             # Max ODC positions taken inside the window; when more lock than
             # slots remain, highest q_score (eff+ret+flow z) wins.
             "max_stocks":            2,

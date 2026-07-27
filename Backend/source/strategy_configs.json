@@ -2,9 +2,9 @@
   "_doc": "HFT momentum strategy config. Pipeline: leaderboard \u2192 entry_filters \u2192 direction_prediction \u2192 instrument_selection \u2192 exit_conditions. Active position lifecycle in positions. 7 top-level sections.",
   "trading_mode": {
     "_doc": "Controls real vs simulated execution. mode: 'paper'=no orders placed, fills simulated at limit price; 'live'=real order placed, broker-polled fill confirmation. place_actual_orders and require_broker_confirmation are auto-derived from mode.",
-    "mode": "live",
-    "place_actual_orders": true,
-    "require_broker_confirmation": true
+    "mode": "paper",
+    "place_actual_orders": false,
+    "require_broker_confirmation": false
   },
   "leaderboard": {
     "_doc": "Nifty 50 stock ranking by % change from prev_close. update_interval_ms: rank cycle speed (50ms = 20 Hz). All 50 stocks are ranked (no slicing). min_stocks_for_ranking: skip cycle if fewer valid stocks. exclude_circuit_limits: filter stocks at or near \u00b1circuit_limit_threshold_pct. exclude_suspended_stocks: filter zero-volume (halted) stocks.",
@@ -15,14 +15,6 @@
   },
   "entry_filters": {
     "_doc": "Sequential pre-signal gate. Each sub-filter is independently toggled. Order applied: bootstrap_orders \u2192 change_pct_threshold \u2192 discard_overtakes \u2192 spread \u2192 premium \u2192 volume.",
-    "stale_tick_guard": {
-      "_doc": "Final quote-sanity gate before an entry order. Entry is ALWAYS priced at the ASK, never the last-traded price, so a stale LTP cannot affect the fill. The real protections are require_two_sided_quote (a live book must exist) and max_spread_pct (liquidity). max_trade_age_ms and ltp_book_tolerance_pct only look at the LAST TRADE, which on thin options (COALINDIA, ONGC, WIPRO) is routinely old while the book stays live \u2014 keep them loose or they reject perfectly tradeable setups. max_spread_pct and ltp_book_tolerance_pct are FRACTIONS (0.15 = 15%).",
-      "enabled": true,
-      "require_two_sided_quote": true,
-      "max_spread_pct": 0.15,
-      "max_trade_age_ms": 300000,
-      "ltp_book_tolerance_pct": 0.5
-    },
     "bootstrap_orders": {
       "_doc": "Fire signals at market open (09:15) without waiting for an overtake. Fires once per session for top GAINER and top LOSER. wait_for_first_tick: skip if leaderboard has no live price yet.",
       "enabled": true,
@@ -51,6 +43,14 @@
       "enabled": false,
       "min_ltp": 40,
       "max_ltp": 450
+    },
+    "stale_tick_guard": {
+      "_doc": "Final quote-sanity gate before entry. Entry is ALWAYS priced at the ASK, so a stale LTP cannot affect the fill. Real protections: require_two_sided_quote + max_spread_pct. max_trade_age_ms / ltp_book_tolerance_pct only police the LAST TRADE, which on thin options is routinely old while the book stays live. Fractions, not percents (0.15 = 15%).",
+      "enabled": false,
+      "require_two_sided_quote": true,
+      "max_spread_pct": 0.15,
+      "max_trade_age_ms": 300000,
+      "ltp_book_tolerance_pct": 0.5
     }
   },
   "direction_prediction": {
@@ -69,14 +69,18 @@
     "_doc": "Selects which option strike to trade after direction is decided. ATM/OTM/ITM at strike_offset strikes out. order_placement: entry at ask+slippage for near-instant fill; exit at bid-slippage for competitive sell.",
     "strike_offset": 2,
     "order_placement": {
-      "_doc": "entry_price_source='ask': use best_ask + slippage_buffer_pct \u2192 fills nearly as fast as a market order. exit_price_source='bid': use best_bid - slippage_buffer_pct \u2192 competitive sell fills quickly.",
-      "entry_price_source": "bid",
-      "entry_slippage_buffer_pct": 0.3,
-      "exit_price_source": "ask",
-      "exit_slippage_buffer_pct": 0.5,
+      "entry_price_source": "ask",
+      "entry_slippage_buffer_pct": 1.5,
+      "exit_price_source": "bid",
+      "exit_slippage_buffer_pct": 1,
       "disable_slippage_when_no_orderbook": false,
       "entry_validity": "IOC",
-      "exit_validity": "DAY"
+      "exit_validity": "DAY",
+      "product": "D",
+      "order_type": "LIMIT",
+      "entry_retry_attempts": 2,
+      "exit_retry_attempts": 3,
+      "confirmation_timeout_seconds": 3
     },
     "strike_reference": "ITM"
   },
@@ -138,7 +142,7 @@
     }
   },
   "paper_trading": {
-    "starting_capital": "500000",
+    "starting_capital": 1000000,
     "simulate_charges": true,
     "show_realistic_pnl": true
   },
@@ -147,7 +151,7 @@
       "name": "Bootstrap Orders",
       "description": "Enters the top gainer (CE) and top loser (PE) at market open, gated on the first live post-open tick of the stock and the selected strike (optionally every subscribed strike).",
       "direction": {
-        "mode": "post_settlement_bias",
+        "mode": "gap_direction",
         "allow_neutral": false,
         "post_settlement_bias": {
           "bucket": "ITM",
@@ -162,19 +166,19 @@
           "min_abs_nd": 0
         },
         "gap_direction": {
-          "threshold_pct": 0.0
+          "threshold_pct": 0
         },
         "flow_confirm": {
           "min_abs_nd": 0
         },
         "velocity_confirm": {
-          "min_abs_dv": 0.0
+          "min_abs_dv": 0
         },
         "fr_side": {
-          "min_fr_gap": 0.0
+          "min_fr_gap": 0
         },
         "momentum_confirmed": {
-          "min_fr_gap": 0.0
+          "min_fr_gap": 0
         },
         "composite": {
           "min_votes": 2
@@ -186,33 +190,38 @@
       "instrument_selection": {
         "strike_offset": 2,
         "order_placement": {
-          "entry_price_source": "bid",
-          "entry_slippage_buffer_pct": 0.3,
-          "exit_price_source": "ask",
-          "exit_slippage_buffer_pct": 0.5,
+          "entry_price_source": "ask",
+          "entry_slippage_buffer_pct": 1.5,
+          "exit_price_source": "bid",
+          "exit_slippage_buffer_pct": 1,
           "disable_slippage_when_no_orderbook": false,
           "entry_validity": "IOC",
-          "exit_validity": "DAY"
+          "exit_validity": "DAY",
+          "product": "D",
+          "order_type": "LIMIT",
+          "entry_retry_attempts": 2,
+          "exit_retry_attempts": 3,
+          "confirmation_timeout_seconds": 3
         },
-        "strike_reference": "ITM"
+        "strike_reference": "OTM"
       },
       "exit_conditions": {
         "stop_loss": {
-          "enabled": false,
-          "percentage": -20
+          "enabled": true,
+          "percentage": -8
         },
         "target": {
-          "enabled": false,
+          "enabled": true,
           "percentage": 30
         },
         "trailing_stop": {
           "enabled": true,
-          "activation_pct": 10,
-          "trail_distance_pct": 3
+          "activation_pct": 25,
+          "trail_distance_pct": 12
         },
         "time_exit": {
-          "enabled": true,
-          "holding_seconds": 4800
+          "enabled": false,
+          "holding_seconds": 9600
         },
         "eod_exit": {
           "enabled": true,
@@ -223,14 +232,14 @@
         },
         "trailing_target": {
           "enabled": true,
-          "activation_pct": 10,
+          "activation_pct": 40,
           "extend_distance_pct": 5,
-          "max_extension_pct": 30
+          "max_extension_pct": 80
         }
       },
       "positions": {
         "position_size_lots": 1,
-        "max_positions_per_symbol": 1
+        "max_positions_per_symbol": 3
       },
       "enabled": true,
       "entry": {
@@ -238,7 +247,12 @@
         "wait_for_all_strikes": false,
         "entry_window_seconds": 180,
         "all_strikes_timeout_seconds": 30,
-        "fire_after_seconds": 3
+        "fire_after_seconds": 1,
+        "wait_for_all_stocks": true,
+        "all_stocks_timeout_seconds": 30
+      },
+      "trading_mode": {
+        "mode": "paper"
       },
       "entry_filters": {
         "flow_agreement": {
@@ -248,17 +262,18 @@
         "velocity_agreement": {
           "enabled": false,
           "min_abs_dv": 0
+        },
+        "acceleration_agreement": {
+          "enabled": false,
+          "min_abs_da": 0
         }
-      },
-      "trading_mode": {
-        "mode": "live"
       }
     },
     "leaderboard_overtake": {
       "name": "TG/TL Leaderboard Overtake",
       "description": "Enters when a new symbol takes rank 1 on the top-gainer or top-loser price leaderboard (classic rank momentum).",
       "direction": {
-        "mode": "post_settlement_bias",
+        "mode": "gap_direction",
         "allow_neutral": false,
         "post_settlement_bias": {
           "bucket": "ITM",
@@ -273,19 +288,19 @@
           "min_abs_nd": 0
         },
         "gap_direction": {
-          "threshold_pct": 0.0
+          "threshold_pct": 0
         },
         "flow_confirm": {
           "min_abs_nd": 0
         },
         "velocity_confirm": {
-          "min_abs_dv": 0.0
+          "min_abs_dv": 0
         },
         "fr_side": {
-          "min_fr_gap": 0.0
+          "min_fr_gap": 0
         },
         "momentum_confirmed": {
-          "min_fr_gap": 0.0
+          "min_fr_gap": 0
         },
         "composite": {
           "min_votes": 2
@@ -297,28 +312,33 @@
       "instrument_selection": {
         "strike_offset": 2,
         "order_placement": {
-          "entry_price_source": "bid",
-          "entry_slippage_buffer_pct": 0.3,
-          "exit_price_source": "ask",
-          "exit_slippage_buffer_pct": 0.5,
+          "entry_price_source": "ask",
+          "entry_slippage_buffer_pct": 1.5,
+          "exit_price_source": "bid",
+          "exit_slippage_buffer_pct": 1,
           "disable_slippage_when_no_orderbook": false,
           "entry_validity": "IOC",
-          "exit_validity": "DAY"
+          "exit_validity": "DAY",
+          "product": "D",
+          "order_type": "LIMIT",
+          "entry_retry_attempts": 2,
+          "exit_retry_attempts": 3,
+          "confirmation_timeout_seconds": 3
         },
         "strike_reference": "ITM"
       },
       "exit_conditions": {
         "stop_loss": {
-          "enabled": false,
-          "percentage": -20
+          "enabled": true,
+          "percentage": 10
         },
         "target": {
-          "enabled": false,
+          "enabled": true,
           "percentage": 30
         },
         "trailing_stop": {
           "enabled": true,
-          "activation_pct": 10,
+          "activation_pct": 8,
           "trail_distance_pct": 3
         },
         "time_exit": {
@@ -347,6 +367,9 @@
       "entry": {
         "uses_global_entry_filters": true
       },
+      "trading_mode": {
+        "mode": "paper"
+      },
       "entry_filters": {
         "flow_agreement": {
           "enabled": false,
@@ -355,10 +378,11 @@
         "velocity_agreement": {
           "enabled": false,
           "min_abs_dv": 0
+        },
+        "acceleration_agreement": {
+          "enabled": false,
+          "min_abs_da": 0
         }
-      },
-      "trading_mode": {
-        "mode": "live"
       }
     },
     "volume_overtake": {
@@ -380,44 +404,172 @@
           "min_abs_nd": 0
         },
         "gap_direction": {
-          "threshold_pct": 0.0
+          "threshold_pct": 0
         },
         "flow_confirm": {
           "min_abs_nd": 0
         },
         "velocity_confirm": {
-          "min_abs_dv": 0.0
+          "min_abs_dv": 0
         },
         "fr_side": {
-          "min_fr_gap": 0.0
+          "min_fr_gap": 0
         },
         "momentum_confirmed": {
-          "min_fr_gap": 0.0
+          "min_fr_gap": 0
         },
         "composite": {
           "min_votes": 2
         },
         "nd_direction": {
-          "min_abs_nd": 0
+          "min_abs_nd": 200000
         }
       },
       "instrument_selection": {
         "strike_offset": 2,
         "order_placement": {
-          "entry_price_source": "bid",
-          "entry_slippage_buffer_pct": 0.3,
-          "exit_price_source": "ask",
-          "exit_slippage_buffer_pct": 0.5,
+          "entry_price_source": "ask",
+          "entry_slippage_buffer_pct": 1.5,
+          "exit_price_source": "bid",
+          "exit_slippage_buffer_pct": 1,
           "disable_slippage_when_no_orderbook": false,
           "entry_validity": "IOC",
-          "exit_validity": "DAY"
+          "exit_validity": "DAY",
+          "product": "D",
+          "order_type": "LIMIT",
+          "entry_retry_attempts": 2,
+          "exit_retry_attempts": 3,
+          "confirmation_timeout_seconds": 3
         },
         "strike_reference": "ITM"
       },
       "exit_conditions": {
         "stop_loss": {
-          "enabled": false,
+          "enabled": true,
           "percentage": -20
+        },
+        "target": {
+          "enabled": true,
+          "percentage": 30
+        },
+        "trailing_stop": {
+          "enabled": true,
+          "activation_pct": 15,
+          "trail_distance_pct": 5
+        },
+        "time_exit": {
+          "enabled": true,
+          "holding_seconds": 9600
+        },
+        "eod_exit": {
+          "enabled": true,
+          "square_off_time": "15:28:00"
+        },
+        "dynamic_exit": {
+          "enabled": false
+        },
+        "trailing_target": {
+          "enabled": true,
+          "activation_pct": 24,
+          "extend_distance_pct": 5,
+          "max_extension_pct": 30
+        }
+      },
+      "positions": {
+        "position_size_lots": 1,
+        "max_positions_per_symbol": 1
+      },
+      "enabled": false,
+      "entry": {
+        "min_total_volume": 5000,
+        "cooldown_seconds": 0,
+        "symbol_cooldown_seconds": 300,
+        "min_fr_gap": 0
+      },
+      "trading_mode": {
+        "mode": "paper"
+      },
+      "entry_filters": {
+        "flow_agreement": {
+          "enabled": true,
+          "min_abs_nd": 2000000
+        },
+        "velocity_agreement": {
+          "enabled": false,
+          "min_abs_dv": 0
+        },
+        "acceleration_agreement": {
+          "enabled": false,
+          "min_abs_da": 0
+        }
+      }
+    },
+    "nd_threshold": {
+      "name": "Net Delta Threshold",
+      "description": "Crossing-based flow strategy: enters CE the moment a stock's Net Delta crosses ABOVE +threshold, PE when it crosses BELOW -threshold \u2014 independent of leaderboard rank \u2014 and exits the instant Net Delta falls back inside the band.",
+      "trading_mode": {
+        "mode": "paper"
+      },
+      "direction": {
+        "mode": "nd_direction",
+        "post_settlement_bias": {
+          "bucket": "ITM",
+          "strike_offset": 0,
+          "threshold_pct": 0.5,
+          "strike_count": 3
+        },
+        "strike_imbalance": {
+          "threshold": 0.15
+        },
+        "opening_flow": {
+          "min_abs_nd": 0
+        },
+        "gap_direction": {
+          "threshold_pct": 0
+        },
+        "nd_direction": {
+          "min_abs_nd": 0
+        },
+        "fr_side": {
+          "min_fr_gap": 0
+        }
+      },
+      "entry_filters": {
+        "flow_agreement": {
+          "enabled": false,
+          "min_abs_nd": 0
+        },
+        "velocity_agreement": {
+          "enabled": false,
+          "min_abs_dv": 0
+        },
+        "acceleration_agreement": {
+          "enabled": false,
+          "min_abs_da": 0
+        }
+      },
+      "instrument_selection": {
+        "strike_offset": 2,
+        "order_placement": {
+          "entry_price_source": "ask",
+          "entry_slippage_buffer_pct": 1.5,
+          "exit_price_source": "bid",
+          "exit_slippage_buffer_pct": 1,
+          "disable_slippage_when_no_orderbook": false,
+          "entry_validity": "IOC",
+          "exit_validity": "DAY",
+          "product": "D",
+          "order_type": "LIMIT",
+          "entry_retry_attempts": 2,
+          "exit_retry_attempts": 3,
+          "confirmation_timeout_seconds": 3
+        },
+        "strike_reference": "ITM"
+      },
+      "exit_conditions": {
+        "stop_loss": {
+          "enabled": true,
+          "percentage": -5
         },
         "target": {
           "enabled": false,
@@ -426,7 +578,239 @@
         "trailing_stop": {
           "enabled": true,
           "activation_pct": 10,
-          "trail_distance_pct": 3
+          "trail_distance_pct": 4
+        },
+        "time_exit": {
+          "enabled": false,
+          "holding_seconds": 4800
+        },
+        "eod_exit": {
+          "enabled": true,
+          "square_off_time": "15:28:00"
+        },
+        "dynamic_exit": {
+          "enabled": false
+        },
+        "trailing_target": {
+          "enabled": true,
+          "activation_pct": 40,
+          "extend_distance_pct": 5,
+          "max_extension_pct": 80
+        }
+      },
+      "positions": {
+        "position_size_lots": 1,
+        "max_positions_per_symbol": 1
+      },
+      "enabled": true,
+      "entry": {
+        "nd_threshold": 2000000,
+        "exit_on_threshold": false,
+        "reentry_cooldown_seconds": 60,
+        "bullish_nd_threshold": 2000000,
+        "bearish_nd_threshold": -2000000,
+        "max_bullish_stocks": 10,
+        "max_bearish_stocks": 10,
+        "allow_reentry": true
+      }
+    },
+    "triad": {
+      "name": "TRIAD Flow-Structure",
+      "description": "Price decides direction, flow confirms, structure vetoes. Six sign-based signals (VWAP side, rank velocity, DV, DA, put-write floor, no call-write ceiling) \u2014 enters on CONFIRM unanimity or a TRAP capitulation; exits when the alignment breaks. No tunable signal constants.",
+      "trading_mode": {
+        "mode": "paper"
+      },
+      "direction": {
+        "mode": "price",
+        "post_settlement_bias": {
+          "bucket": "ITM",
+          "strike_offset": 0,
+          "threshold_pct": 0.5,
+          "strike_count": 3
+        },
+        "strike_imbalance": {
+          "threshold": 0.15
+        },
+        "opening_flow": {
+          "min_abs_nd": 0
+        },
+        "gap_direction": {
+          "threshold_pct": 0
+        },
+        "nd_direction": {
+          "min_abs_nd": 0
+        },
+        "fr_side": {
+          "min_fr_gap": 0
+        }
+      },
+      "entry_filters": {
+        "flow_agreement": {
+          "enabled": false,
+          "min_abs_nd": 0
+        },
+        "velocity_agreement": {
+          "enabled": false,
+          "min_abs_dv": 0
+        },
+        "acceleration_agreement": {
+          "enabled": false,
+          "min_abs_da": 0
+        }
+      },
+      "instrument_selection": {
+        "strike_offset": 2,
+        "order_placement": {
+          "entry_price_source": "ask",
+          "entry_slippage_buffer_pct": 1.5,
+          "exit_price_source": "bid",
+          "exit_slippage_buffer_pct": 1,
+          "disable_slippage_when_no_orderbook": false,
+          "entry_validity": "IOC",
+          "exit_validity": "DAY",
+          "product": "D",
+          "order_type": "LIMIT",
+          "entry_retry_attempts": 2,
+          "exit_retry_attempts": 3,
+          "confirmation_timeout_seconds": 3
+        },
+        "strike_reference": "ITM"
+      },
+      "exit_conditions": {
+        "stop_loss": {
+          "enabled": true,
+          "percentage": -22
+        },
+        "target": {
+          "enabled": false,
+          "percentage": 100
+        },
+        "trailing_stop": {
+          "enabled": true,
+          "activation_pct": 8,
+          "trail_distance_pct": 4
+        },
+        "time_exit": {
+          "enabled": true,
+          "holding_seconds": 9200
+        },
+        "eod_exit": {
+          "enabled": true,
+          "square_off_time": "15:28:00"
+        },
+        "dynamic_exit": {
+          "enabled": false
+        },
+        "trailing_target": {
+          "enabled": true,
+          "activation_pct": 40,
+          "extend_distance_pct": 5,
+          "max_extension_pct": 80
+        }
+      },
+      "positions": {
+        "position_size_lots": 1,
+        "max_positions_per_symbol": 1
+      },
+      "enabled": true,
+      "entry": {
+        "confirm_enabled": true,
+        "trap_enabled": true,
+        "max_bullish_stocks": 3,
+        "max_bearish_stocks": 3,
+        "allow_reentry": true,
+        "sign_persistence_seconds": 120,
+        "max_entries_per_symbol": 3
+      },
+      "exit": {
+        "exit_on_flow_flip": true,
+        "exit_on_vwap_flip": true,
+        "min_hold_seconds": 120,
+        "exit_on_absorption": true,
+        "exit_on_thesis_break": true,
+        "exit_on_premium_divergence": true,
+        "thesis_break_buffer_pct": 0.25,
+        "premium_div_drawdown_pct": 3,
+        "premium_div_min_scans": 3,
+        "momentum_grace_scans": 45,
+        "momentum_min_mfe_pct": 2.0
+      }
+    },
+    "odc": {
+      "name": "Opening Drive Capture",
+      "description": "The new bootstrap: observes all 50 stocks live in the first minute, enters only names that lock BOTH cross-sectional momentum quality (efficiency, displacement, flow intensity all above the field) AND three-vote direction unanimity (spot drive, CE/PE premium divergence, aggressor flow) with an uncertainty veto. Event-driven: strong opens confirm in seconds; if nothing qualifies, nothing trades.",
+      "trading_mode": {
+        "mode": "paper"
+      },
+      "direction": {
+        "mode": "votes",
+        "post_settlement_bias": {
+          "bucket": "ITM",
+          "strike_offset": 0,
+          "threshold_pct": 0.5,
+          "strike_count": 3
+        },
+        "strike_imbalance": {
+          "threshold": 0.15
+        },
+        "opening_flow": {
+          "min_abs_nd": 0
+        },
+        "gap_direction": {
+          "threshold_pct": 0
+        },
+        "nd_direction": {
+          "min_abs_nd": 0
+        },
+        "fr_side": {
+          "min_fr_gap": 0
+        }
+      },
+      "entry_filters": {
+        "flow_agreement": {
+          "enabled": false,
+          "min_abs_nd": 0
+        },
+        "velocity_agreement": {
+          "enabled": false,
+          "min_abs_dv": 0
+        },
+        "acceleration_agreement": {
+          "enabled": false,
+          "min_abs_da": 0
+        }
+      },
+      "instrument_selection": {
+        "strike_offset": 2,
+        "order_placement": {
+          "entry_price_source": "ask",
+          "entry_slippage_buffer_pct": 1.5,
+          "exit_price_source": "bid",
+          "exit_slippage_buffer_pct": 1,
+          "disable_slippage_when_no_orderbook": false,
+          "entry_validity": "IOC",
+          "exit_validity": "DAY",
+          "product": "D",
+          "order_type": "LIMIT",
+          "entry_retry_attempts": 2,
+          "exit_retry_attempts": 3,
+          "confirmation_timeout_seconds": 3
+        },
+        "strike_reference": "ITM"
+      },
+      "exit_conditions": {
+        "stop_loss": {
+          "enabled": true,
+          "percentage": -22
+        },
+        "target": {
+          "enabled": false,
+          "percentage": 100
+        },
+        "trailing_stop": {
+          "enabled": true,
+          "activation_pct": 25,
+          "trail_distance_pct": 12
         },
         "time_exit": {
           "enabled": true,
@@ -450,25 +834,22 @@
         "position_size_lots": 1,
         "max_positions_per_symbol": 1
       },
-      "enabled": false,
+      "enabled": true,
       "entry": {
-        "min_total_volume": 5000,
-        "cooldown_seconds": 120,
-        "symbol_cooldown_seconds": 300,
-        "min_fr_gap": 0.0
+        "entry_window_seconds": 300,
+        "min_confirm_scans": 3,
+        "max_stocks": 2,
+        "min_efficiency": 0.65
       },
-      "entry_filters": {
-        "flow_agreement": {
-          "enabled": false,
-          "min_abs_nd": 0
-        },
-        "velocity_agreement": {
-          "enabled": false,
-          "min_abs_dv": 0
-        }
-      },
-      "trading_mode": {
-        "mode": "live"
+      "exit": {
+        "exit_on_flow_reversal": false,
+        "exit_on_thesis_break": true,
+        "exit_on_drive_break": true,
+        "exit_on_premium_divergence": true,
+        "drive_break_buffer_pct": 0.5,
+        "drive_break_vol_mult": 0.5,
+        "premium_div_drawdown_pct": 5,
+        "premium_div_min_scans": 4
       }
     }
   }

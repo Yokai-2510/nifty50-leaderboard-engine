@@ -55,7 +55,8 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
                  flow: Dict[str, Dict[str, Any]],
                  prem_delta: Dict[str, Tuple[float, float]],
                  tracker: dict,
-                 min_confirm_scans: int) -> Dict[str, Dict[str, Any]]:
+                 min_confirm_scans: int,
+                 min_eff: float = 0.0) -> Dict[str, Dict[str, Any]]:
     """One observation scan over the universe.
 
     stocks     : {sym: {ltp, open}}            (live stock feed)
@@ -131,7 +132,17 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
         # ODC exists for. Efficiency's job is to REJECT names moving less
         # cleanly than the field once paths diverge; displacement and flow
         # (always variant across 50 names) do the actual selecting.
-        momentum_ok = ez >= 0 and rz > 0 and dz > 0
+        # UNIDIRECTIONALITY FLOOR (the continuation logic): efficiency is
+        # |net move| / path travelled. At 1.0 every tick went the SAME way -
+        # not one pullback - which means no seller stepped in to supply the
+        # move. Thin opposing supply ahead is the mechanical reason a drive
+        # continues; a scribble at the same displacement means two-sided
+        # trading and no such implication. v1 only asked ez >= 0 ("at least
+        # average vs the field"), so on a choppy morning the LEAST choppy of
+        # a choppy field qualified. An ABSOLUTE floor demands the drive be
+        # genuinely one-directional, not merely relatively so.
+        eff_ok = r["eff"] >= min_eff
+        momentum_ok = ez >= 0 and rz > 0 and dz > 0 and eff_ok
 
         qualified = direction != 0 and momentum_ok and not uncertainty
         prev_streak = streak.get(sym, 0)
@@ -154,6 +165,7 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
             "eff_z": round(ez, 3), "ret_z": round(rz, 3), "dv_z": round(dz, 3),
             "dv": r["dv"], "prem_div": round(r["d_ce"] - r["d_pe"], 3),
             "votes": (v1, v2, v3), "direction": direction,
+            "eff_ok": eff_ok,
             "uncertainty": uncertainty, "streak": streak[sym],
             "prem_ok": prem_ok, "locked": locked,
             "q_score": round(ez + rz + dz, 3),
