@@ -1,246 +1,240 @@
-# ODC — Opening Drive Capture (S6)
+# ODC — Opening Drive Capture
 
-Intraday options strategy on the Nifty-50 constituent universe.
-
-**Premise:** an unbalanced opening auction leaves residual unfilled pressure
-that must transact in the first seconds of continuous trading, producing a
-short directional burst. ODC ranks all 50 stocks in real time during
-09:15:00–09:15:45, enters the top 2 candidates in the direction confirmed by
-spot velocity and option-side divergence, and exits within minutes.
-
-Selection is a **ranking, not a filter**: two candidates are produced every
-session. Conviction determines entry time and size, not whether to trade.
-All signal measures are signs, ratios, or cross-sectional z-scores — no fixed
-thresholds on market quantities.
+Opening-window options strategy for NSE single-stock options, traded across the
+Nifty 50 universe.
 
 ---
 
-## 1. Data Required
+## 1. Objective
 
-| Data | Fields | Source | Used for |
-|---|---|---|---|
-| Previous close | close | prev EOD snapshot | gap, gap trajectory |
-| Pre-open settlement (09:09) | ltp per stock | settlement snapshot | gap trajectory |
-| Opening print (09:15) | open per stock | stock feed (auction price) | gap trajectory, baseline |
-| Stock ticks | ltp, volume (vtt), ltt | websocket, all 50 stocks | velocity, acceleration, efficiency, VWAP, participation |
-| ATM option ticks | CE/PE ltp, bid/ask, depth | option chain feed | premium divergence, instrument selection |
-| Aggressor flow | per-side buy/sell volume, DV | option-flow accumulators | flow divergence vote |
-| Cross-section | all of the above across 50 | computed | z-scores, ranking |
+Find the one or two stocks whose opening move is a genuine one-directional
+drive, and buy the option on that side within the first minutes of trading.
 
-No new data sources; all fields already stream in the platform.
+The opening auction leaves unfinished business. An unbalanced open means
+residual demand that has not yet transacted, and it must transact in the first
+minutes of continuous trading. ODC's job is to distinguish that from ordinary
+opening noise, then take the two best candidates and nothing else.
 
 ---
 
-## 2. Computed Metrics
+## 2. What the strategy is actually looking for
 
-All metrics are computed per stock, per tick, from 09:15:00. `t` = seconds
-since open.
+A stock that is rising **rapidly, in one direction, with no pullback**, and is
+still rising at the moment of entry.
 
-**Pre-open (fixed at 09:15:00):**
-
-```
-gap        = (open − prev_close) / prev_close
-Δ1         = settlement_0909 − prev_close
-Δ2         = open − settlement_0909
-trajectory = BUILDING  if sign(Δ1) == sign(Δ2) and |Δ2| ≥ 0
-             FADING    if sign(Δ2) opposes sign(Δ1)
-prior      = z(|gap|) × (+1 BUILDING / −1 FADING), signed by gap direction
-```
-
-**Live (per tick):**
+The core measurement is **path efficiency**:
 
 ```
-ret(t)        = ltp(t)/open − 1
-velocity      = d(ltp)/dt          (regression slope over the ticks so far)
-acceleration  = d(velocity)/dt
-path_length   = Σ |ltp_i − ltp_i−1|
-efficiency    = |ltp(t) − open| / path_length          ∈ [0,1]
-z(t)          = cross-sectional z-score of ret(t) across the 50
-z_slope       = d(z)/dt            (is it pulling away from the field)
-vol_accel     = d(volume rate)/dt
-vwap_side     = fraction of ticks with ltp on the dominant side of running VWAP
-prem_div      = d(CE_ltp)/dt − d(PE_ltp)/dt            (ATM strikes)
-flow_div      = DV_CE − DV_PE                          (aggressor net-buy velocity)
+efficiency = |spot − open| ÷ total distance travelled
 ```
 
-Efficiency separates trend from chop (straight move → 1, oscillation → 0).
-z_slope separates "ahead of the field" from "pulling further ahead".
+At 1.0 every tick since the open moved the same way — not one pullback. That
+matters because it says something specific about supply: **no seller stepped in**.
+A stock that has travelled 1% without a single retracement has thin opposition
+ahead of it, and that is the mechanical reason a drive continues. A stock that
+scribbled its way to the same 1% has been trading two-sided the whole time and
+implies nothing.
+
+This is the difference between a drive and a wiggle, and it is why ODC does not
+simply buy the biggest gainer.
 
 ---
 
-## 3. Selection
+## 3. Observation window
 
-Composite momentum score per stock, updated every tick:
-
-```
-score = w1·z(efficiency) + w2·z(z_slope) + w3·z(acceleration)
-      + w4·z(vol_accel) + w5·vwap_side + w6·prior
-```
-
-Weights are rank weights (efficiency highest), not tuned constants; all inputs
-are cross-sectional z-scores so the day's own distribution defines scale.
-
-- Rank all 50 by score every tick.
-- **2 slots.** Each slot binds to the current top-ranked unbound candidate
-  when that candidate passes the entry trigger (§5).
-- Slots are independent; one does not wait for the other.
-
----
-
-## 4. Direction
-
-Per candidate, three live votes plus the prior:
-
-| # | Vote | Bullish when | Weight |
-|---|---|---|---|
-| V1 | Spot velocity | velocity > 0 | high |
-| V2 | Premium divergence | prem_div > 0 (CE rising, PE decaying) | high |
-| V3 | Flow divergence | flow_div > 0 (CE side aggressively bought) | high |
-| V4 | Prior | gap trajectory sign | low |
-
-```
-direction  = sign of weighted vote sum
-conviction = agreement level × |prem_div| z-score
-```
-
-Rules:
-- V1–V3 unanimous → full conviction.
-- 2-of-3 with the dissenting vote weak → majority stands; flow (V3) breaks
-  ties against spot (flow leads price at the open).
-- **Veto:** CE and PE premiums both rising (uncertainty repricing) → candidate
-  skipped, next-ranked stock considered.
-
-Direction is never taken from the gap sign alone. (Failure case this
-prevents: 2026-07-16 bootstrap bought HDFCLIFE CE on a gap-up; spot velocity
-was negative and PE was outrunning CE from the first ticks; position never
-went positive, −9%.)
-
----
-
-## 5. Entry
-
-**Trigger (conviction lock)** — all three, evaluated per tick:
-
-1. **Separation:** candidate's score is clearly top-of-field
-   (score z ≥ upper outlier boundary of the live cross-section, MAD-based).
-2. **Direction:** V1–V3 agreement per §4, veto not active.
-3. **Persistence:** conditions 1–2 have held for N consecutive ticks
-   (N = small fixed tick count; guards single-tick flicker).
-
-**Timing:**
-
-```
-09:15:00                                    09:15:45
-   |----------- evaluate every tick ------------|
-   |                                            |
-   | slot fires the tick its candidate          | ceiling: any unbound slot
-   | locks conviction (can be 09:15:06)         | takes the top-ranked
-   |                                            | candidate at REDUCED size
-```
-
-Entry time is event-driven; 45s is a deadline, not a wait. Strong opens
-confirm in seconds; weak opens fall through to the ceiling entry.
-
----
-
-## 6. Entry Filters
-
-Applied after the trigger, before the order:
-
-| Filter | Rejects when |
+| Item | Specification |
 |---|---|
-| Uncertainty veto | both ATM premiums rising (§4) |
-| Stale-tick guard | no live two-sided book / crossed / spread > guard limit (global platform gate) |
-| Spread economics | option relative spread is an outlier vs the candidate set — the drive must exceed round-trip cost |
-| One position per symbol | symbol already bound to a slot |
-| Capacity | both slots bound |
+| Window | Market open to +5 minutes (09:15 → 09:20), a deadline not a delay |
+| Scan cadence | Approximately once per second |
+| Universe | All 50 stocks, observed simultaneously |
+| Capacity | Maximum 2 positions |
 
-Every rejection is written to the signals log with the failing condition.
+Entries are event-driven inside the window. A candidate that qualifies at +7
+seconds fires at +7 seconds; one that qualifies at +2:17 fires then. The window
+is only the point after which no new entry is taken.
+
+The window is deliberately longer than the first few seconds because the
+strongest opening drives frequently **dip first and then rip** — the real move
+starts a minute or two in, often against the initial direction. A short window
+misses exactly those.
 
 ---
 
-## 7. Order & Instrument Criteria
+## 4. Direction — three votes, all must agree
 
-| Item | Rule |
+| Vote | Reading |
 |---|---|
-| Instrument | nearest-expiry stock option, side per §4 |
-| Strike | ATM or 1 strike ITM — highest \|delta\| among the strikes with tightest relative spread and deepest book (option must track the stock; no OTM lottery) |
-| Entry order | LIMIT at ask + slippage buffer, IOC |
-| Exit order | LIMIT at bid − slippage buffer, DAY |
-| Product | Intraday (I) |
-| Size | `lot_size × lots`; ceiling entries at reduced lots |
+| **V1 Spot drive** | Sign of (spot − open). The stock is actually moving. |
+| **V2 Premium divergence** | Sign of (change in CE premium − change in PE premium) since open. This is the **difference in pressure between the two option sides** — are calls being bid up faster than puts, or the reverse. |
+| **V3 Aggressor flow** | Sign of net aggressive option flow. |
+
+All three must point the same way. A zero vote is not agreement — unanimity
+requires a real sign on each.
+
+**Uncertainty veto.** If **both** call and put premiums are rising together, the
+chain is repricing volatility rather than direction: someone is buying protection
+both ways. No entry, in either direction.
+
+Premium changes are measured per leg, each from that leg's own first live print
+after the open, so a stale pre-open quote or a strike appearing mid-window cannot
+masquerade as a premium move.
 
 ---
 
-## 8. Exit Conditions
+## 5. Qualification — all required
 
-First trigger wins. SL active from fill; alignment exits active immediately
-(the trade thesis is seconds-scale, no maturation delay).
-
-| Priority | Exit | Trigger |
+| Gate | Condition | Why |
 |---|---|---|
-| 1 | Momentum death | spot acceleration flips against position, OR prem_div stops widening and contracts for N consecutive ticks |
-| 2 | VWAP loss | spot recrosses running VWAP against the position |
-| 3 | Trailing stop | arm at +8%, trail 4% (validated on platform ND trades: winners trough ~−2% then run ~+17%) |
-| 4 | Stop loss | −22% (loose: must survive the initial trough) |
-| 5 | Time-out | no resolution within the burst horizon (minutes, not hours) → exit flat |
-| 6 | EOD | never carried; square-off per platform |
+| **Unidirectional** | Path efficiency at or above an absolute floor | The drive must be genuinely one-way, not merely cleaner than a choppy field |
+| **Still advancing** | Net progress in the trade direction over the last few scans | Continuation means *currently moving*, not *moved earlier* |
+| **Clean vs field** | Path efficiency at or above the universe average | Not moving less cleanly than its peers |
+| **Displacement** | Absolute return since open above the field average | An actual leader, not a straggler |
+| **Flow intensity** | Absolute aggressive flow above the field average | Real option money behind it |
+| **Persistence** | The full qualified state held for several consecutive scans | Removes one-tick flickers |
+| **Premium not fading** | The premium divergence is no weaker than when the streak began | The option side has not started rolling over |
 
-No profit target. No re-entry on a symbol after its drive exits.
+The **still advancing** gate exists because path efficiency measures how cleanly
+a move *arrived* but does not fall when the move simply stops. If price freezes,
+both the net displacement and the distance travelled freeze with it, and
+efficiency stays pinned at its old high value. Without this gate a stock that
+ripped in the first seconds and then went completely flat scores identically to
+one still climbing.
 
----
-
-## 9. Flow
-
-```
-        09:09 settlement        09:15:00 open
-              │                       │
-   ┌──────────▼───────────┐   ┌───────▼────────────────────────────┐
-   │ PRIORS per stock:    │   │ LIVE LOOP (every tick, all 50):    │
-   │ gap, Δ1, Δ2,         │──▶│  update metrics (§2)               │
-   │ trajectory, prior    │   │  update score + rank (§3)          │
-   └──────────────────────┘   │  update votes (§4)                 │
-                              └───────┬────────────────────────────┘
-                                      │ top-ranked candidate
-                                      ▼
-                        ┌─────────────────────────────┐
-                        │ TRIGGER: separation +       │
-                        │ direction + persistence     │──fail──▶ keep scanning
-                        └───────┬─────────────────────┘          (45s ceiling:
-                                │ pass                            enter top-ranked,
-                                ▼                                 reduced size)
-                        ┌─────────────────────────────┐
-                        │ FILTERS (§6) → ORDER (§7)   │──reject─▶ next-ranked
-                        └───────┬─────────────────────┘
-                                ▼
-                        ┌─────────────────────────────┐
-                        │ MANAGE (§8): momentum death │
-                        │ / VWAP / TSL / SL / timeout │
-                        └─────────────────────────────┘
-```
+Thresholds are cross-sectional — each stock is ranked against the other 49 —
+except the efficiency floor, which is absolute because "one-directional" is an
+absolute property, not a relative one.
 
 ---
 
-## 10. Known limits
+## 6. Selection
 
-- Open has the day's widest spreads and worst fills; IOC entries can miss.
-  Expect live results below paper until fill quality is measured.
-- Early triggers stand on few ticks; the persistence count is the only noise
-  guard. Thin option books degrade V2/V3 — such names lose the vote and drop
-  in ranking (self-excluding).
-- Ceiling entries (no conviction by 45s) are the weakest class; size is
-  reduced for exactly that reason. Track their P&L separately.
-- 2 slots/day caps exposure and cost; the strategy does not scale by adding
-  slots (slot 3+ is a materially weaker candidate by construction).
+When more stocks qualify than there are slots, they are ranked by combined
+quality (efficiency, displacement and flow, each measured against the field) and
+the best are taken. If nothing qualifies before the window closes, ODC trades
+nothing that day. That is the intended behaviour.
 
-## 11. Validation gate (before live capital)
+---
 
-Replay recorded opens. Required results:
+## 7. Instrument
 
-1. Top-2 by §3 score must outperform top-2 by |gap| on forward 2–10 min
-   option P&L (selection edge exists).
-2. §4 three-vote direction must outperform gap-sign direction on the same
-   trades (direction edge exists).
+| Item | Specification |
+|---|---|
+| Instrument | Stock options, current expiry, ITM-biased strike |
+| Side | CE when the three votes are bullish, PE when bearish |
+| Order | Marketable limit, priced to cross the spread — at the open, fill certainty matters more than a marginally better price |
 
-Fail (1) → the live read adds nothing; revert to priors-only selection and
-re-test. Fail (2) → direction reverts to prem_div alone and re-test.
+---
+
+## 8. Exit
+
+ODC exits are deliberately **loose**. It is riding the most violent part of the
+session, and a tight exit clips exactly the burst it exists to capture.
+
+| # | Exit | Condition |
+|---|---|---|
+| X1 | **Drive break** | Spot returns through its session open, minus a buffer that scales with the stock's own opening range. A full reversal of the drive is the thesis dying. |
+| X2 | **Premium divergence** | Spot keeps making new favourable extremes while the option premium gives back a meaningful amount from its high, held several scans. Exit into strength. |
+| X3 | Stop loss | Hard percentage floor, active from fill |
+| X4 | Trailing stop | Arms once well in profit, then trails the peak |
+| X5 | EOD square-off | No overnight position |
+
+The drive-break buffer scales with the opening range rather than being a fixed
+percentage, because the open is the most volatile period of the day and the
+dip-then-rip pattern ODC targets would otherwise be stopped out on the dip — the
+exact trades it is designed to hold.
+
+Exits are never keyed to the per-tick derivative of option flow. That series
+updates sparsely and flips sign constantly; an exit tied to it closes the trade
+within seconds of entry regardless of whether the drive is intact.
+
+---
+
+## 9. Decision flow
+
+```
+              09:15 → 09:20, every ~1s, all 50 stocks
+                              |
+                              v
+              +-------------------------------+
+              | three votes unanimous?        |-- no --> no direction
+              | (spot / premium diff / flow)  |
+              +-------------------------------+
+                              | yes
+                              v
+              +-------------------------------+
+              | both premiums rising?         |-- yes -> VETO (volatility)
+              +-------------------------------+
+                              | no
+                              v
+              +-------------------------------+
+              | efficiency >= floor?          |
+              | still advancing?              |-- no --> not a drive
+              | displacement & flow > field?  |
+              +-------------------------------+
+                              | yes
+                              v
+              +-------------------------------+
+              | held N consecutive scans, and |-- no --> keep observing
+              | premium divergence not fading |
+              +-------------------------------+
+                              | yes
+                              v
+                     LOCK -> enter (best 2 by quality)
+                              |
+                              v
+              +-------------------------------+
+              | X1 drive break                |
+              | X2 premium divergence         |-- any --> EXIT
+              | X3 SL   X4 trail   X5 EOD     |
+              +-------------------------------+
+```
+
+---
+
+## 10. Expected behaviour
+
+| Property | Expectation |
+|---|---|
+| Entries per session | 0–2 |
+| Time to entry | Typically within the first 30–150 seconds |
+| Zero-trade sessions | Normal. A flat or choppy open produces no genuine drive. |
+| Character | Few trades, each on a stock moving hard in one direction |
+
+---
+
+## 11. Known limitations
+
+**Opening spreads.** In the first minutes, single-stock option books can be
+extremely wide — a bid of 12 against an ask of 30 is not unusual. Buying the ask
+on such a book loses a large fraction of the premium instantly, independent of
+signal quality. This is the dominant execution risk for this strategy, and it is
+worst on precisely the fast-moving names ODC selects.
+
+**Flow data is sparse at the open.** Aggressive flow may be zero or absent for
+many stocks in the first seconds. A stock with no flow reading cannot satisfy the
+third vote and is skipped — correct, but it does narrow the field early.
+
+**One chance per day.** The window does not reopen. A configuration or data
+fault at the open costs the entire session, with no opportunity to recover it
+later.
+
+**No absorption check.** Unlike the continuation logic used elsewhere on this
+platform, ODC does not test whether heavy flow is failing to move price. Path
+efficiency covers most of this — absorption normally produces chop, which the
+efficiency floor rejects — but a slow, steady grind against a large seller could
+still pass.
+
+---
+
+## 12. Validation gate
+
+Before capital is committed, confirm on logged sessions that:
+
+1. Locked stocks show larger subsequent moves in the locked direction than the
+   universe average over the same interval.
+2. The efficiency floor discriminates — stocks passing it continue further than
+   those that fail it at comparable displacement.
+3. The still-advancing gate rejects stalled drives without rejecting live ones.
+4. Realised entry prices are close to the quoted mid. A large gap indicates the
+   spread cost is consuming the edge, in which case the widest books must be
+   excluded regardless of signal quality.

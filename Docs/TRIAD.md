@@ -1,162 +1,237 @@
-# TRIAD — Flow–Structure Alignment Strategy (S5)
+# TRIAD — Flow–Structure Alignment
 
-> **v3 (2026-07-18) — Qualified Ignition.** v2's persistence windows removed:
-> observation-lag is not assurance (alpha decays while you watch). Signs are
-> instantaneous again (v1 speed); continuation is demanded from MECHANISMS
-> readable on the current tick:
-> * **Impact efficiency**: |move since open| per unit of net flow, z-scored
->   across the 50 — high = thin opposition ahead. Its inverse is the
->   **absorption veto/exit**: top-decile flow with bottom-decile progress.
-> * **Wall breach**: walls are state-aware — heavy call writing ABOVE spot
->   vetoes; the same wall BREACHED makes its writers forced buyers (the
->   strongest entry event). Levels are the max-OI strikes themselves.
-> * **Fresh commitment**: OI building on the winning side since open.
-> * **Frontier**: entries only at new session extremes — price discovery,
->   not mid-range bounces.
-> CONFIRM = core six unanimous + eff_z>0 + no absorption + (breach OR
-> frontier+commitment+rising RS z). Exits are reversal EVIDENCE: absorption,
-> DV+DA both adverse, or spot back through the ignition level (structural
-> stop). No timers anywhere; SL −22% / trail +8%/4% as the risk envelope.
-> Per-symbol daily budget 2; pending-entry race fixed. v2's 120s/300s
-> windows are retired.
+Intraday options strategy for NSE single-stock options, traded across the
+Nifty 50 universe.
 
-Intraday options strategy for the Nifty-50 constituent universe.
-**Price decides direction; option flow confirms; option structure vetoes.**
-No tunable signal constants — every input is a **sign** (comparison of two
-market-generated numbers) or a **cross-sectional rank** against the other 49
-stocks. Timing is event-driven; there is no privileged time window.
+---
 
-The three layers and whose behaviour each one reads:
+## 1. Objective
 
-| Layer | Reads | Actor it represents |
+Take a directional option position when three independent readings of the same
+stock agree: price says which way, option flow confirms that money is behind
+it, and the option chain's structure shows nothing blocking the move.
+
+Direction is never inferred from flow alone, and never from price alone. When
+the three disagree, the strategy does not trade that stock.
+
+---
+
+## 2. The three layers
+
+Long form shown throughout; short is the exact mirror.
+
+**PRICE decides direction.** Spot trading above session VWAP, and the stock
+climbing the day's leaderboard rather than sliding down it. No flow reading may
+override this.
+
+**FLOW confirms.** Aggressive option flow signed with the trade (net delta
+building on the call side), and that flow accelerating rather than fading.
+
+**STRUCTURE vetoes.** Puts being written below (a floor forming) is permission;
+calls being written above with spot still beneath them is a ceiling, and a
+ceiling ahead is a veto regardless of how strong price and flow look.
+
+All six readings must agree. Six-of-six is the entry condition, not a score.
+
+---
+
+## 3. Metrics
+
+| Metric | Definition | Reads |
 |---|---|---|
-| **PRICE** — the referee | spot vs VWAP, rank velocity | everyone |
-| **FLOW** — the fuel | DV, DA (derivatives of aggressor flow; never cumulative ND) | option buyers — the impatient crowd |
-| **STRUCTURE** — the walls | OI change × premium change, per side | option writers — the informed, hedged side |
+| **VWAP side** | spot vs session VWAP | Who controls the session |
+| **Rank velocity** | change in leaderboard position since the previous scan | Whether the stock is gaining or losing relative strength |
+| **ND** | net aggressive option delta, CE minus PE, summed across strikes | Net pressure, in contracts |
+| **DV / DA** | first and second derivative of ND | Flow arriving, and whether it is speeding up |
+| **Impact efficiency** | \|return since open\| ÷ \|ND\|, z-scored across the universe | Price progress per unit of flow. High = thin opposition ahead |
+| **Walls** | the maximum-OI strike on each side | Where writers are concentrated |
+| **OI change since open** | per side, from the session's first complete chain | Fresh commitment vs unwinding |
+| **Session extremes** | running high and low since open | Whether the stock is in price discovery |
+
+Every comparison is either a **sign** (two market-generated numbers compared) or
+a **cross-sectional rank** against the other 49 stocks. The strategy contains no
+fixed numeric thresholds, so it self-scales to the day's volatility.
 
 ---
 
-## 1. Data Required
+## 4. Entry — CONFIRM
 
-| Data | Used for | Already available via |
-|---|---|---|
-| Tick spot price, prev close, per-stock VWAP | S1 session control, TRAP regime | websocket stock feed |
-| Live leaderboard + rank history | S2 rank velocity, TRAP regime | leaderboard module |
-| Aggressor-classified option flow: ND, DV, DA per stock | S3/S4 flow, TRAP mass + trigger | option-flow accumulators |
-| Option chain per stock: OI, premium (LTP), bid/ask per strike per side | S5/S6 structure, strike selection, uncertainty skip | chain subscriptions |
-| Cross-sectional snapshots of \|DV\| and \|ND\| across all 50 | "strong" definitions, selection | computed from the above |
+The primary setup. All six must hold on the same scan:
 
-No new data sources. DV/DA sampling cadence and OI poll interval are shared
-measurement infrastructure, not strategy parameters.
-
----
-
-## 2. Entry Logic
-
-Six signs per stock per tick; bearish is the exact mirror:
-
-| # | Signal | Bullish when |
-|---|---|---|
-| S1 | Session control | spot > VWAP |
-| S2 | Relative strength | rank velocity positive |
-| S3 | Flow now | DV > 0 |
-| S4 | Flow building | DA > 0 |
-| S5 | Floor forming | PE OI ↑ while PE premium ↓ (puts being **written** below) |
-| S6 | No ceiling | NOT (CE OI ↑ while CE premium ↓) (no calls being **written** above) |
-
-A sign is *established* from its last zero-cross/flip — no time windows.
-
-Each stock is always in exactly one regime:
-
-**CONFIRM — trade with the move.**
-All six agree → enter on the tick the last one flips true.
-All bullish → **CE** · all bearish → **PE**.
-
-**TRAP — trade the forced exit.**
-Cumulative ND strongly one side (top of the \|ND\| cross-section) while price
-sits on the **other** side of VWAP with rank deteriorating → that crowd of
-option buyers is losing, and premium decay forces them out; their exit fuels
-the move against them.
-- Trapped call buyers → enter **PE** on the tick DV crosses **negative**.
-- Trapped put buyers → enter **CE** on the tick DV crosses **positive**.
-- Never enter while the trapped crowd is still pressing (DV still on their side).
-
-**NOISE — do nothing.** Mixed signs. Most stocks, most of the time.
-Zero trades on a flat day is correct behaviour.
-
----
-
-## 3. Entry Filters
-
-Applied after a regime fires, before the order:
-
-| Filter | Rejects when | Why |
-|---|---|---|
-| Uncertainty skip | CE **and** PE ATM premiums both rising | IV repricing, not direction — untradeable |
-| Structure veto | wall being written against the side (S6 mirror) | informed writers on the other side |
-| Cross-sectional strength | qualifier is not near the top of the \|DV\| ranking among today's qualifiers | universe sets the bar daily — no fixed 20L |
-| Capacity | side/total position caps full | capital policy |
-| Quote sanity | existing stale-tick guard (live two-sided book, sane spread) | never enter off a dead book |
-| One position per stock | symbol already open under S5 | no pyramiding |
-
-Every rejection is logged with the failing signal(s) so the truth table is
-auditable per stock per day — a TRIAD non-entry must never be silent.
-
----
-
-## 4. Order & Instrument Criteria
-
-**Instrument:** nearest-expiry stock option, CE/PE per the regime.
-
-**Strike selection — tradeability rank, not a fixed offset.**
-Candidates are the strikes the platform already subscribes around ATM. Rank
-candidates cross-sectionally and pick the best **executable** strike:
-
-1. **Spread rank** — tightest relative spread `(ask − bid) / mid`. This is the
-   real cost of being wrong; momentum trades pay the spread twice.
-2. **Depth/activity rank** — highest traded volume + book depth at the tick.
-   Liquidity clusters at the strikes the market is actually using today.
-3. Tie-break toward **higher |delta|** (ITM side): for a momentum trade the
-   option must track the stock — premium response per rupee of underlying move
-   beats lottery leverage.
-
-No hardcoded "ITM-2": on a liquid name the winner is usually ATM/ITM-1; on a
-thin name the ranking automatically avoids the strikes that would stale-tick.
-
-**Orders** (execution policy, shared with other strategies):
-- Entry: LIMIT priced at **ask** + slippage buffer, IOC — marketable, fills or dies.
-- Exit: LIMIT priced at **bid** − buffer, DAY.
-- Product intraday (I); quantity = `lot_size × lots`.
-
----
-
-## 5. Exit Conditions
-
-The layer that confirmed the entry is the layer that exits it — first flip wins:
-
-| Exit | Trigger |
+| # | Condition (bullish) |
 |---|---|
-| Flow flip | DV crosses zero against the position |
-| Session flip | spot recrosses VWAP against the position |
-| Structure flip | supporting wall stops building (S5 sign flips) |
-| Risk backstop | stop-loss / trailing / EOD square-off (capital policy) |
+| 1 | Spot above session VWAP |
+| 2 | Rank velocity positive, or already ranked first |
+| 3 | Net aggressive flow on the call side |
+| 4 | That flow accelerating |
+| 5 | Puts being written since open — a floor forming |
+| 6 | No active call-writing ceiling ahead of spot |
 
-No profit target: the trade is over when the alignment is over, not at an
-arbitrary percentage.
+Plus the qualifiers:
+
+- **Impact efficiency above the field.** The stock is getting more price
+  movement per unit of flow than its peers — the sign of thin opposition.
+- **Flow carries size.** Absolute flow at or above the universe median. A
+  correctly-signed whisper is not a signal; this removes the bottom half of the
+  field by flow magnitude.
+- **A continuation mechanism is present** — either a **wall breach** (spot has
+  just crossed the heaviest call strike, forcing those writers to cover) or the
+  combination of a **new session extreme**, **fresh OI commitment** on the
+  winning side, and **relative strength still improving**.
+
+**Absorption veto.** Top-decile flow together with bottom-decile price progress
+means a large seller is absorbing the move. No entry, either direction.
+
+**Uncertainty veto.** Both call and put premiums rising together is the chain
+repricing volatility, not direction. No entry.
+
+The entry fires on the scan the six-of-six agreement **forms**, not while it
+persists — a condition that is merely still true is not a fresh event.
 
 ---
 
-## 6. Why each rule exists (failure it makes impossible)
+## 5. Entry — TRAP
 
-| Rule | Prevented failure |
+The secondary setup: trade the crowd that is offside and must get out.
+
+When cumulative net delta is heavily one-sided (top of the universe by absolute
+ND) while spot sits on the **opposite** side of VWAP and relative strength is
+deteriorating, that crowd is losing and its positions must eventually be closed.
+Closing them pushes price further the way it is already going.
+
+- **Armed** when that condition is observed.
+- **Fires** on the scan aggressive flow cracks and crosses to the price side —
+  the capitulation itself.
+- One fire per episode; it re-arms only after the episode ends.
+- The same size and absorption filters apply.
+
+---
+
+## 6. Instrument and sizing
+
+| Item | Specification |
 |---|---|
-| Direction from price only | CE on a falling stock (2026-07-14: every ND-threshold CE red) |
-| Flow as derivative (DV/DA), never cumulative ND | entering after the move (COALINDIA 09:43 — ND decaying, DV −1332, DA −6551, rank 1 → 6) |
-| DA required | buying decelerating flow — exhaustion tops |
-| Structure veto | buying into a ceiling informed writers are selling |
-| Both-premiums-rising skip | trading direction during uncertainty repricing |
-| Cross-sectional thresholds | one fixed number meaning opposite things on quiet vs wild days |
-| TRAP waits for the DV crack | fading a crowd that is still pressing |
-| Tradeability-ranked strikes | stale-tick rejects and uncrossable spreads on thin names |
+| Instrument | Stock options, current expiry, ITM-biased strike |
+| Side | CE on bullish signals, PE on bearish. Buying only. |
+| Concurrency | Capped per side; when more stocks qualify than slots remain, the highest continuation-quality score wins |
+| Per-symbol budget | A daily cap on entries per stock — a round trip has a fixed real cost, so trade count is bounded |
+| Re-entry | Permitted after a position closes, on fresh alignment only |
 
-**Parameters: signal = none. Risk = position caps, SL/trailing, EOD time.**
+---
+
+## 7. Exit
+
+Two signal exits, both keyed to price **levels**, plus the standing risk frame.
+
+| # | Exit | Condition |
+|---|---|---|
+| X1 | **Ignition failed** | The trade has not reached a minimum favourable move within a set number of scans. A real ignition shows progress quickly; one that does not has failed and is closed immediately rather than held to the grace period. |
+| X2 | **Thesis break** | Spot falls back through the level that ignited the entry — the breached wall strike, or the price at which the setup formed — by more than a noise buffer. |
+| X3 | **Premium divergence** | Spot keeps making new favourable extremes while the option's own premium fails to follow, held for several scans. The options market is fading the move; exit into strength. |
+| X4 | Stop loss | Hard percentage floor, active from the moment of fill |
+| X5 | Trailing stop | Arms once in profit, then trails the peak |
+| X6 | EOD square-off | No position is carried overnight |
+
+**Signal exits are never keyed to the per-tick derivative of flow.** Option flow
+updates sparsely; its derivative changes sign constantly, and an exit tied to it
+closes trades within seconds regardless of whether the move is intact. The
+accumulated *level* is the signal; a pause is not a reversal.
+
+Signal exits respect a minimum hold so a position is not flushed by the first
+wobble. The hard stop is never delayed by it.
+
+---
+
+## 8. Decision flow
+
+```
+                every scan, per stock
+                          |
+                          v
+        +-----------------------------------+
+        | six signs agree? (price/flow/     |-- no --> NOISE
+        |  structure, bullish or bearish)   |
+        +-----------------------------------+
+                          | yes
+                          v
+        +-----------------------------------+
+        | efficiency above field?           |
+        | flow at/above median size?        |-- no --> no entry
+        | absorption? uncertainty?          |
+        +-----------------------------------+
+                          | pass
+                          v
+        +-----------------------------------+
+        | continuation mechanism present?   |
+        |  wall breach, OR                  |-- no --> no entry
+        |  extreme + commitment + RS rising |
+        +-----------------------------------+
+                          | yes
+                          v
+        +-----------------------------------+
+        | did the agreement just FORM?      |-- no --> hold, re-check
+        +-----------------------------------+
+                          | yes
+                          v
+                  ENTER (side = price direction)
+                          |
+                          v
+        +-----------------------------------+
+        | X1 ignition failed                |
+        | X2 thesis break                   |-- any --> EXIT
+        | X3 premium divergence             |
+        | X4 SL   X5 trail   X6 EOD         |
+        +-----------------------------------+
+```
+
+Run in parallel, the TRAP path arms on an offside crowd and fires on its
+capitulation, using the same filters and the same exit ladder.
+
+---
+
+## 9. Expected behaviour
+
+| Property | Expectation |
+|---|---|
+| Entries per session | Roughly 10–25, varying with how much the field is moving |
+| Median hold | Minutes; winners run longer |
+| Quiet sessions | Fewer entries. A rangebound field with no leadership produces few qualifying setups. |
+| Win rate | Not optimised for. The exit ladder is built so the average win exceeds the average loss. |
+
+---
+
+## 10. Known limitations
+
+**Open interest cadence.** The exchange publishes OI roughly once a minute, so
+the floor/ceiling and commitment readings update on that cadence rather than per
+scan. Until the first refresh after the open they must be treated as
+*unavailable* rather than false — otherwise the strategy is silently disabled
+for the first minute of the session.
+
+**Flow is zero-inflated.** On thinly traded names the flow derivative reads
+exactly zero for long stretches while substantial net delta is accumulated. Any
+logic depending on its sign is unreliable on those names; magnitude and level
+are the dependable readings.
+
+**Spread cost on single-stock options.** Books can be extremely wide, especially
+near the open. A round trip pays the spread twice, and on a wide book that cost
+can exceed any realistic scalp before the market moves at all. Trade count must
+therefore be bounded, and the smallest-premium options are structurally unable to
+pay their own costs no matter how good the signal.
+
+**Single-name risk.** Stock-specific news gaps the position with no warning from
+any of the three layers.
+
+---
+
+## 11. Validation gate
+
+Before capital is committed, confirm on logged sessions that:
+
+1. Entries that pass the continuation mechanism reach a larger favourable
+   excursion than those that pass only the six signs.
+2. The absorption veto is informative — vetoed setups show weaker forward
+   continuation than permitted ones at comparable flow.
+3. Realised holds are measured in minutes, not seconds. Holds of a few seconds
+   indicate an exit keyed to noise rather than to a level.
+4. Average win exceeds average loss after full charges and spread, not before.
