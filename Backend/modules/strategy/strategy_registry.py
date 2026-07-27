@@ -264,6 +264,10 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             # move => thin opposition ahead). Below this the drive is a
             # scribble, not a rapid one-way rise. 0 disables.
             "min_efficiency":        0.65,
+            # Stall gate: the drive must still be ADVANCING over the last N
+            # scans. Path efficiency does not decay when a move simply stops,
+            # so a ripped-then-flat stock would otherwise lock as if live.
+            "progress_scans":        3,
             # Max ODC positions taken inside the window; when more lock than
             # slots remain, highest q_score (eff+ret+flow z) wins.
             "max_stocks":            2,

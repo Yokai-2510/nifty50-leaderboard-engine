@@ -701,17 +701,14 @@ def _process_triad(state: dict) -> None:
             del pending[s]
     open_syms |= set(pending)
 
-    # Regimes are consumed as EVENTS, not states. This is v3 entry (the six-
-    # sign core + Qualified-Ignition qualifiers in triad.compute_snapshot),
-    # with ONE light assurance touch: a CONFIRM must hold for TWO consecutive
-    # scans before it fires (the "confirmed" part), which removes one-tick
-    # flickers without filtering hard. There is deliberately NO extra
-    # net-flow-rising / conviction gate — those over-filtered v4 and dropped
-    # good scalps; the six signs already ARE the conviction, and the exit
-    # rework is what makes each capture worth taking.
+    # Regimes are consumed as EVENTS, not states — v3 entry unchanged (the
+    # six-sign core + Qualified-Ignition qualifiers in compute_snapshot).
+    # Conviction lives in the six signs plus the sized-flow floor; there is
+    # deliberately NO extra persistence or net-flow-rising gate, because both
+    # over-filtered (v4) or outright killed (the 2-scan rule) this path.
+    #  - CONFIRM enters on the scan unanimity FORMS (prev regime differed).
     #  - A TRAP episode fires once; it re-arms only after the episode ends.
     prev_regime  = tracker.get("prev_regime", {})
-    prev_regime2 = tracker.get("prev_regime2", {})
     trap_used    = tracker.setdefault("trap_used", {})
     counts       = tracker.setdefault("entry_counts", {})
 
@@ -737,8 +734,7 @@ def _process_triad(state: dict) -> None:
             bull_c.append((sym, r, "TRAP"))
         elif trap_on and reg == "TRAP_PE_FIRE" and not trap_used.get(sym):
             bear_c.append((sym, r, "TRAP"))
-    tracker["prev_regime2"] = dict(prev_regime)
-    tracker["prev_regime"]  = {sym: r["regime"] for sym, r in snap.items()}
+    tracker["prev_regime"] = {sym: r["regime"] for sym, r in snap.items()}
 
     # Cross-sectional selection: highest continuation-quality score first
     # (efficiency z + breach/frontier bonuses), fill remaining slots.
@@ -1025,7 +1021,9 @@ def _process_odc(state: dict) -> None:
     prem_delta = _odc_prem_delta(state, tracker, mo_epoch)
 
     min_eff = float(entry_cfg.get("min_efficiency", 0.65) or 0)
-    scan = odc_mod.compute_scan(stocks, flow, prem_delta, tracker, min_scans, min_eff)
+    prog = int(entry_cfg.get(progress_scans, 3) or 0)
+    scan = odc_mod.compute_scan(stocks, flow, prem_delta, tracker, min_scans,
+                                min_eff, prog)
     state["strategy"]["odc_snapshot"] = {"ts": now, "ssos": round(ssos, 1),
                                          "rows": scan}
     if not scan or tracker.get("done"):

@@ -56,7 +56,8 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
                  prem_delta: Dict[str, Tuple[float, float]],
                  tracker: dict,
                  min_confirm_scans: int,
-                 min_eff: float = 0.0) -> Dict[str, Dict[str, Any]]:
+                 min_eff: float = 0.0,
+                 progress_scans: int = 0) -> Dict[str, Dict[str, Any]]:
     """One observation scan over the universe.
 
     stocks     : {sym: {ltp, open}}            (live stock feed)
@@ -73,7 +74,8 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
     path   = tracker.setdefault("path", {})       # path length accumulator
     prev_p = tracker.setdefault("prev_ltp", {})
     streak = tracker.setdefault("streak", {})     # consecutive qualified scans
-    prem0  = tracker.setdefault("prem0", {})      # prem divergence at streak start
+    prem0  = tracker.setdefault("prem0", {})
+    hist   = tracker.setdefault("spot_hist", {})   # recent spots (stall check)      # prem divergence at streak start
 
     eff_in: Dict[str, float] = {}
     ret_in: Dict[str, float] = {}
@@ -95,6 +97,10 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
             p = opn
         path[sym] = path.get(sym, 0.0) + abs(spot - p)
         prev_p[sym] = spot
+        _h = hist.setdefault(sym, [])
+        _h.append(spot)
+        if len(_h) > 32:
+            del _h[0]
 
         net = spot - opn
         pl  = path.get(sym, 0.0)
@@ -142,7 +148,21 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
         # a choppy field qualified. An ABSOLUTE floor demands the drive be
         # genuinely one-directional, not merely relatively so.
         eff_ok = r["eff"] >= min_eff
-        momentum_ok = ez >= 0 and rz > 0 and dz > 0 and eff_ok
+        # STALL GATE (continuation, not history): path efficiency measures how
+        # cleanly the move got here, but it does NOT decay when the move stops.
+        # If price freezes, net and path both freeze and eff stays pinned at
+        # its old value, so a stock that ripped in the first seconds and then
+        # went flat looked identical to one still rising - and locked.
+        # Continuation means STILL ADVANCING: require net progress in the trade
+        # direction over the last progress_scans scans, not merely since open.
+        # 0 disables. (A DECAYING drive is already caught by eff itself, which
+        # falls as path grows while net shrinks; only the flat case needs this.)
+        h = hist.get(sym, [])
+        if progress_scans > 0 and len(h) > progress_scans:
+            progress_ok = (h[-1] - h[-1 - progress_scans]) * v1 > 0
+        else:
+            progress_ok = True     # not enough history yet - unknown, not false
+        momentum_ok = ez >= 0 and rz > 0 and dz > 0 and eff_ok and progress_ok
 
         qualified = direction != 0 and momentum_ok and not uncertainty
         prev_streak = streak.get(sym, 0)
@@ -165,7 +185,7 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
             "eff_z": round(ez, 3), "ret_z": round(rz, 3), "dv_z": round(dz, 3),
             "dv": r["dv"], "prem_div": round(r["d_ce"] - r["d_pe"], 3),
             "votes": (v1, v2, v3), "direction": direction,
-            "eff_ok": eff_ok,
+            "eff_ok": eff_ok, "progress_ok": progress_ok,
             "uncertainty": uncertainty, "streak": streak[sym],
             "prem_ok": prem_ok, "locked": locked,
             "q_score": round(ez + rz + dz, 3),

@@ -839,7 +839,8 @@
         "entry_window_seconds": 300,
         "min_confirm_scans": 3,
         "max_stocks": 2,
-        "min_efficiency": 0.65
+        "min_efficiency": 0.65,
+        "progress_scans": 3
       },
       "exit": {
         "exit_on_flow_reversal": false,
