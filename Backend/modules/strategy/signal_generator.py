@@ -1021,7 +1021,7 @@ def _process_odc(state: dict) -> None:
     prem_delta = _odc_prem_delta(state, tracker, mo_epoch)
 
     min_eff = float(entry_cfg.get("min_efficiency", 0.65) or 0)
-    prog = int(entry_cfg.get(progress_scans, 3) or 0)
+    prog = int(entry_cfg.get("progress_scans", 3) or 0)
     scan = odc_mod.compute_scan(stocks, flow, prem_delta, tracker, min_scans,
                                 min_eff, prog)
     state["strategy"]["odc_snapshot"] = {"ts": now, "ssos": round(ssos, 1),

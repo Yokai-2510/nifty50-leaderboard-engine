@@ -222,9 +222,15 @@ def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
         core_bear = [s1 < 0, s2_bear, dv_s < 0, da_s < 0, ceiling_w, not floor_active]
 
         e_z = eff_z.get(sym, 0.0)
-        qual_bull = e_z > 0 and not absorption and flow_big and (
+        # flow_big is deliberately NOT applied here. CONFIRM is already a
+        # long conjunction (6/6 core signs + efficiency + no absorption + a
+        # continuation mechanism); adding a median-flow gate on top took it
+        # from 12 entries on 07-20 to 0. It stays on TRAP below, which is the
+        # short condition chain it was aimed at - the tiny-DV counter-trend
+        # fires of 07-27 (RELIANCE dv=497 firing like ITC dv=55750).
+        qual_bull = e_z > 0 and not absorption and (
             breach_bull or (frontier_bull and commit_bull and z_slope > 0))
-        qual_bear = e_z > 0 and not absorption and flow_big and (
+        qual_bear = e_z > 0 and not absorption and (
             breach_bear or (frontier_bear and commit_bear and z_slope < 0))
 
         regime = "NOISE"
