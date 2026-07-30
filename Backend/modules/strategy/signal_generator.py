@@ -715,6 +715,10 @@ def _emit_ranked_entry(state: dict, strategy_id: str, sym: str, side: str,
         "round_trip_cost_pct": pick.get("rt_cost_pct"),
         "strike_spread_pct": pick.get("spread_pct"),
         "chosen_strike": pick.get("strike"),
+        "delta": pick.get("delta"),
+        # True when the feed supplied no delta and a moneyness estimate was
+        # used. The expected return above is only as good as this.
+        "delta_estimated": bool(pick.get("delta_estimated")),
     }
     bias_calc.update(extra_bias or {})
     bias_data = {

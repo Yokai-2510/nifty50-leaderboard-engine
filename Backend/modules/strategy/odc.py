@@ -481,6 +481,8 @@ def cost_ok(row: dict, cfg: dict) -> tuple:
         return False, "NO_TARGET_MOVE", None
     d = row.get("dir") or 0
     legs = row.get("ce") if d > 0 else row.get("pe")
+    spot = float(row.get("spot") or 0)
+    side = "CE" if (row.get("dir") or 0) > 0 else "PE"
     cands = []
     for l in (legs or []):
         prem = float(l.get("ltp") or 0)
@@ -488,6 +490,14 @@ def cost_ok(row: dict, cfg: dict) -> tuple:
             continue
         c = dict(l)
         c["premium"] = prem
+        # The feed's delta when present; a moneyness estimate otherwise. Without
+        # the fallback, a feed that omits greeks makes every strike unselectable
+        # and the strategy trades nothing all session with no error anywhere.
+        if not c.get("delta"):
+            c["delta"] = sc.estimate_delta(spot, c.get("strike"), side)
+            c["delta_estimated"] = True
+        if c.get("gamma") is None:
+            c["gamma"] = 0.0
         cands.append(c)
     if not cands:
         return False, "NO_STRIKES", None
@@ -552,6 +562,7 @@ def nearest_strikes(sides: dict, spot, n: int) -> Dict[str, List[Dict[str, Any]]
             ltpc = leg.get("ltpc", {}) or {}
             bb = leg.get("best_bid", {}) or {}
             ba = leg.get("best_ask", {}) or {}
+            gk = leg.get("greeks", {}) or {}
             out[side].append({
                 "strike": k,
                 # The ORIGINAL chain key, preserved verbatim. The processor
@@ -562,7 +573,11 @@ def nearest_strikes(sides: dict, spot, n: int) -> Dict[str, List[Dict[str, Any]]
                 "ltp": ltpc.get("ltp"),
                 "bid_price": bb.get("price"), "bid_qty": bb.get("quantity"),
                 "ask_price": ba.get("price"), "ask_qty": ba.get("quantity"),
-                "delta": leg.get("delta"), "gamma": leg.get("gamma"),
-                "iv": leg.get("iv"), "oi": leg.get("oi"),
+                # The feed nests greeks under "greeks"; iv is top-level.
+                # Reading leg["delta"] returned None for every strike, which made
+                # every strike unselectable and halted the strategy silently.
+                "delta": gk.get("delta", leg.get("delta")),
+                "gamma": gk.get("gamma", leg.get("gamma")),
+                "iv": leg.get("iv", gk.get("iv")), "oi": leg.get("oi"),
             })
     return out

@@ -235,6 +235,29 @@ def round_trip_cost_pct(spread_pct: float, charges_pct: float,
     return abs(spread_pct) + abs(charges_pct) + 2.0 * abs(slippage_pct)
 
 
+def estimate_delta(spot: float, strike: float, side: str,
+                   width_pct: float = 4.0) -> Optional[float]:
+    """Rough |delta| from moneyness, for when the feed supplies none.
+
+    A linear ramp through ATM: 0.5 at the money, saturating towards 0.05/0.95
+    about `width_pct` away. It is not a pricing model and is not meant to be —
+    its only job is to keep strike selection and the cost gate WORKING when
+    greeks are missing, instead of rejecting every strike in the universe and
+    silently halting the strategy for the session.
+
+    Rows record whether the feed's delta or this estimate was used, so the
+    difference is never invisible.
+    """
+    if not spot or spot <= 0 or not strike or strike <= 0 or not width_pct:
+        return None
+    # moneyness, positive = in the money for this side
+    m = (spot - strike) / spot * 100.0
+    if str(side).upper() == "PE":
+        m = -m
+    d = 0.5 + 0.5 * (m / float(width_pct))
+    return max(0.05, min(0.95, d))
+
+
 def expected_option_return_pct(delta: float, gamma: float, premium: float,
                                move_abs: float) -> Optional[float]:
     """Expected % premium change for an absolute underlying move `move_abs`.
