@@ -680,10 +680,10 @@
       "exit_conditions": {
         "stop_loss": {
           "enabled": true,
-          "percentage": -10
+          "percentage": -22
         },
         "target": {
-          "enabled": true,
+          "enabled": false,
           "percentage": 100
         },
         "trailing_stop": {
@@ -847,7 +847,7 @@
           "enabled": false
         },
         "trailing_target": {
-          "enabled": true,
+          "enabled": false,
           "activation_pct": 10,
           "extend_distance_pct": 5,
           "max_extension_pct": 30

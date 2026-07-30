@@ -160,13 +160,23 @@ def calculate_paper_charges(entry_price: float, exit_price: float, quantity: int
     """
     Simulate realistic trading charges for an NFO options buy+sell round-trip.
 
-    Upstox fee structure for NFO options (2024):
+    Upstox fee structure for NFO options, rates current as of 2026-07:
       Brokerage:       flat ₹20 per executed order (2 orders = ₹40)
-      STT:             0.0125% on sell-side turnover only (Section 88E)
-      Exchange (NFO):  0.053% on buy + sell turnover (NSE transaction charge)
-      SEBI:            0.0001% on buy + sell turnover
+      STT:             0.15%    on SELL-side premium only   (from 01-Apr-2026)
+      Exchange (NFO):  0.03553% on buy + sell premium       (from 01-Mar-2026)
+      SEBI:            0.0001%  on buy + sell premium        (₹10 per crore)
       GST:             18% on (brokerage + exchange charges)
-      Stamp duty:      0.003% on buy-side turnover only
+      Stamp duty:      0.003%   on BUY-side premium only
+
+    Measured against a real session: at the median ticket of ~₹30,000 this comes
+    to ~0.40% of premium for the round trip, which is what the strategies' cost
+    gate assumes (charges_pct). Small tickets cost proportionally more, because
+    the ₹40 brokerage is fixed: ~0.46% at a ₹21,000 ticket, ~0.33% at ₹49,000.
+
+    NOTE ON BROKERAGE: orders placed through the Upstox **Developer API** are
+    charged ₹10 per executed order, not ₹20, which would put the round trip at
+    ~0.32% instead. ₹20 is kept deliberately — overstating cost makes the gate
+    conservative, and a gate that is too generous is the more expensive error.
 
     Returns total estimated charges in INR.
     """

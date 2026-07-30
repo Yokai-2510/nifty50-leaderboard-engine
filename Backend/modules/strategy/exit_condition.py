@@ -37,8 +37,11 @@ Notes:
   - Config path: state["config"]["strategy"]["exit_conditions"].
   - trailing_sl_level only moves up — once armed it never resets down.
   - trailing_target_level only moves up — once armed it never resets down.
-  - trailing_target requires target.enabled=true; it replaces the normal exit at
-    target.percentage and exits instead at the ceiling (max_extension_pct) or on pullback.
+  - trailing_target is INDEPENDENT of target.enabled: _check_trailing_target only
+    tests trailing_target.enabled and whether it has armed. Enabling both it and
+    trailing_stop gives a position two peak-trails, and whichever has the nearer
+    level ends the trade — trailing_target is checked first, so it wins ties.
+    Enable one of them, not both.
   - To add a new condition: write the function, append to checks list in evaluate_exit_criteria.
 """
 

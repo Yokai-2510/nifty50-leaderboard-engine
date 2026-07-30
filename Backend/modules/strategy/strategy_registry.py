@@ -295,6 +295,15 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             ec["target"]        = {"enabled": False, "percentage": 100}
             ec["trailing_stop"] = {"enabled": True, "activation_pct": 8,
                                    "trail_distance_pct": 4}
+            # ONE peak-trail only. trailing_target is independent of
+            # target.enabled and is checked BEFORE trailing_stop, so leaving it
+            # on gives the position two trails and the nearer level governs.
+            ec["trailing_target"] = {"enabled": False, "activation_pct": 40,
+                                     "extend_distance_pct": 5,
+                                     "max_extension_pct": 80}
+            # Backstop only — hold time is emergent. TRIAD rides a leg for
+            # minutes to hours, so its backstop is much longer than ODC's.
+            ec["time_exit"] = {"enabled": True, "holding_seconds": 9200}
     elif sid == "odc":  # the new bootstrap; ships disabled, enable to run
         block["enabled"] = False
         block["entry"] = {
@@ -359,8 +368,19 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             # Same validated envelope as TRIAD: loose SL, tight trail.
             ec["stop_loss"]     = {"enabled": True, "percentage": -22}
             ec["target"]        = {"enabled": False, "percentage": 100}
+            # Deliberately looser than TRIAD's: ODC rides violent opening
+            # momentum and a tight trail clips exactly the burst it exists for.
             ec["trailing_stop"] = {"enabled": True, "activation_pct": 8,
-                                   "trail_distance_pct": 4}
+                                   "trail_distance_pct": 5}
+            # ONE peak-trail only. trailing_target is independent of
+            # target.enabled and is checked before trailing_stop, so leaving it
+            # on gives the position two trails and the nearer level wins.
+            ec["trailing_target"] = {"enabled": False, "activation_pct": 10,
+                                     "extend_distance_pct": 5,
+                                     "max_extension_pct": 30}
+            # ODC rides the opening burst; if it has not resolved in ~80
+            # minutes the premise is stale.
+            ec["time_exit"] = {"enabled": True, "holding_seconds": 4800}
     else:  # nd_threshold — crossing strategy, ships disabled
         block["enabled"] = False
         # The side is decided purely by which threshold was crossed, so this
