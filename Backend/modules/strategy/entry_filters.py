@@ -135,7 +135,8 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict,
 
 def evaluate_bootstrap_entry(state: dict, symbol: str, category: str,
                              strategy_id: Optional[str] = "bootstrap",
-                             forced_side: Optional[str] = None) -> EntryDecision:
+                             forced_side: Optional[str] = None,
+                             forced_strike=None) -> EntryDecision:
     # Bootstrap pipeline: skips signal validity and signal filters (no overtake event).
     # forced_side ("CE"/"PE") bypasses the direction method entirely — used by the
     # ND-threshold strategy, where the crossed threshold IS the direction.
@@ -163,8 +164,17 @@ def evaluate_bootstrap_entry(state: dict, symbol: str, category: str,
     if not passed:
         return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
-    option, strike, reason = select_instrument(state, symbol, option_type, ltp,
-                                               cfg=_instrument_cfg_for(state, strategy_id))
+    # forced_strike pins the exact strike the caller already priced. The ranked
+    # strategies gate a trade on the expected return of a SPECIFIC strike, so
+    # re-deriving one here from strike_reference/strike_offset would mean the
+    # gate approves one contract and the platform buys another - and the
+    # expected return the trade was justified by would not be the trade's.
+    if forced_strike is not None:
+        option, strike, reason = _resolve_forced_strike(state, symbol,
+                                                        option_type, forced_strike)
+    else:
+        option, strike, reason = select_instrument(state, symbol, option_type, ltp,
+                                                   cfg=_instrument_cfg_for(state, strategy_id))
     if option is None:
         return EntryDecision(False, option_type, 0, {}, reason, direction, bias_details)
 
@@ -173,6 +183,45 @@ def evaluate_bootstrap_entry(state: dict, symbol: str, category: str,
         return EntryDecision(False, option_type, strike, {}, reason, direction, bias_details)
 
     return EntryDecision(True, option_type, strike, option, "", direction, bias_details)
+
+
+def _resolve_forced_strike(state: dict, symbol: str, option_type: str,
+                           wanted) -> tuple:
+    # Resolves an explicitly requested strike out of the live chain.
+    # Returns (option_dict, strike_key, reject_reason), matching select_instrument.
+    #
+    # Matched by KEY first, then by numeric value: the chain is keyed by whatever
+    # type the feed produced, so a float rebuilt from a string key would miss and
+    # the entry would be silently rejected as absent.
+    from strategy.instrument_selection import _validate_option_data
+
+    with state["locks"]["market_data"]:
+        chain = dict(state["market_data"]["options"].get(symbol, {})
+                     .get(option_type, {}) or {})
+    if not chain:
+        return None, 0, "NO_OPTION_CHAIN"
+
+    key = wanted
+    option = chain.get(wanted)
+    if option is None:
+        try:
+            want_f = float(wanted)
+        except (TypeError, ValueError):
+            return None, 0, "FORCED_STRIKE_INVALID"
+        for k in chain:
+            try:
+                if abs(float(k) - want_f) < 1e-6:
+                    option, key = chain[k], k
+                    break
+            except (TypeError, ValueError):
+                continue
+    if option is None:
+        return None, wanted, "FORCED_STRIKE_ABSENT"
+
+    valid, reason = _validate_option_data(option)
+    if not valid:
+        return None, key, reason
+    return option, key, ""
 
 
 # ---------------------------------------------------------------------------

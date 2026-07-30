@@ -90,7 +90,7 @@ separate information sources are scored.
 ### F1 — Tape structure
 | Metric | Definition |
 |---|---|
-| Leg size | `(spot − leg origin) / ATR_leg` |
+| Leg size | `(leg extreme − leg origin) / σ_stock` — the **extreme**, not spot |
 | Rolling efficiency | `|Δspot over W| / Σ|tick moves in W|`, ∈ [0,1] |
 | Relative strength | `return_W / ATR_fast` minus the field median of the same |
 
@@ -99,6 +99,20 @@ since-open denominator grows monotonically and the ratio decays mechanically
 through the session regardless of what price does.
 
 Relative strength removes index beta, isolating stock-specific movement.
+
+**Leg size must be measured to the leg's extreme, not to spot.** Measured to
+spot it falls as the stock retraces, so the leader's rank collapses during the
+pullback — at exactly the moment it becomes a candidate — and the resumption can
+never clear the rank cap. Measured end-to-end, using spot here cut resumption
+entries from 3 to 1 with the breakout path disabled, and to 0 with it enabled.
+The leg is stable across the pause, which is the entire point of tracking it.
+
+`σ_stock` is the stock's own volatility: the longer-horizon ATR once at least
+five independent samples exist, and the window's realised volatility
+(median |tick return| × √n) before that. A "median" over one or two observations
+is not a volatility estimate — it *is* the recent return, so dividing a move by
+it yields ≈1 for every stock and destroys the ranking it was meant to make
+fair.
 
 ### F2 — Participation and impact
 | Metric | Definition |
@@ -122,12 +136,17 @@ feed carries no bid or ask.
 
 ### F4 — Option repricing
 ```
-premium leadership = %Δ(mean CE premium, ATM±1) − %Δ(mean PE premium, ATM±1)
-IV leadership      = %Δ(mean CE IV, ATM±1)      − %Δ(mean PE IV, ATM±1)
+premium leadership = %Δ(mean CE premium) − %Δ(mean PE premium)   over W
+IV leadership      = %Δ(mean CE IV)      − %Δ(mean PE IV)        over W
 ```
 Aggressive call buying appears as rising call premium and rising call implied
 volatility. These are present for every stock on every tick, unlike
 trade-derived flow which is frequently absent.
+
+Both changes are measured against the value **exactly W scans back**. Anchoring
+them at the first sample of the session instead lets the reference drift further
+away all day, so a single early repricing keeps reading as live call leadership
+for hours.
 
 ### Composite
 ```
@@ -162,9 +181,9 @@ Each stock occupies one state.
         │ NEUTRAL  │ ────────────────────────────────────────────────►┐
         └──────────┘                                                  │
              ▲                                                        ▼
-             │  trend invalidated:                            ┌──────────────┐
+             │  trend invalidated (GEOMETRY ONLY):            ┌──────────────┐
              │  retrace > 0.6 × leg, OR                       │   TRENDING   │
-             │  score < 50th pct for 3W                       └──────────────┘
+             │  no new extreme for `trend_stall_scans`        └──────────────┘
              │                                                        │
              │                    retrace between 0.2 and 0.6 × leg   │
              │                    ON DECLINING VOLUME                 ▼
@@ -187,6 +206,27 @@ This single condition separates a healthy pause from a failing trend.
 **Retracement bounds are fractions of the leg itself**, not fixed percentages:
 shallower than 0.2 is noise, deeper than 0.6 means the leg is broken.
 
+**A leg is never invalidated on its score.** This looks like a reasonable
+safeguard and is in fact fatal: a pullback *is* a temporary score drop by
+construction — the trailing-window return turns negative on the very first scan
+of the retrace, long before the retrace approaches 0.2 of the leg. A score floor
+in TRENDING therefore fires on scan one of every pullback, returns the leader to
+NEUTRAL, and makes the PULLBACK state — and with it the entire resumption entry
+— unreachable. Measured: **zero** resumption entries across a 200-scan run.
+
+Invalidation is geometric instead:
+
+| Condition | Meaning |
+|---|---|
+| retrace > `retrace_max` | the leg is broken, not pausing |
+| no new extreme for `trend_stall_scans` and no qualifying retrace | the leg fizzled |
+| `pullback_max_scans` elapsed in PULLBACK | a pause that never resumes is not a pause |
+
+RESUMPTION returns to TRENDING, not NEUTRAL: the leg is still live and may pause
+and resume again. Dropping to NEUTRAL would discard the leg one scan after
+confirming it — and the score is still recovering from the pullback at that
+moment, so any score test there fails for the same reason as above.
+
 ### Entry conditions
 
 An entry fires when a stock reaches RESUMPTION and all of the following hold:
@@ -199,9 +239,22 @@ An entry fires when a stock reaches RESUMPTION and all of the following hold:
 
 ### Breakout concession
 
-A stock that holds a **top-2** score for five consecutive windows without ever
-pulling back, with rolling efficiency ≥ 0.7, may be entered once at **half
-size**. This captures sustained moves that never offer a pullback.
+A stock that holds a **top-2** score for `breakout_scans` consecutive scans
+without ever pulling back, with rolling efficiency ≥ 0.7, may be entered once.
+This captures sustained moves that never offer a pullback.
+
+Two constraints keep the concession from swallowing the strategy:
+
+1. **A resumption always outranks a breakout** when filling a slot, regardless
+   of score. The pullback entry has a tighter structural stop and a better fill;
+   the breakout is a fallback for legs that never pause.
+2. **`breakout_scans` must mean minutes, not seconds.** At 5 scans (~5s) the
+   concession armed while the leg was still running, fired, opened the episode,
+   and no resumption ever got a slot — every entry in a 200-scan run was a
+   breakout. The shipped default is 120.
+
+Without both, the loosest path into a trade pre-empts the strict one it was only
+meant to supplement.
 
 ---
 
@@ -210,9 +263,12 @@ size**. This captures sustained moves that never offer a pullback.
 For each candidate strike within ATM ±2 on the trade side:
 
 ```
-expected move    ΔS = 1.0 × ATR_leg
+ΔS = max( atr_multiple × ATR_leg,
+          leg_fraction × |current leg|,
+          target_floor_pct )                     ... × spot
+
 expected return     = (δ·ΔS + ½·γ·ΔS²) / premium
-liquid              = spread ≤ 75th percentile of field option spreads
+liquid              = spread ≤ strike_max_spread_pct
                       AND quoted ask size ≥ intended lots
 IV penalty          = 1.5 if IV is in the top decile of that stock's session
                       range, else 1.0
@@ -222,6 +278,27 @@ strike score        = expected return / (round-trip cost × IV penalty)
 The highest-scoring liquid strike is chosen. This selects delta in the
 0.35–0.60 region under most conditions and makes very low-premium strikes —
 where a single tick is a large percentage — structurally unselectable.
+
+### ΔS calibration — the arithmetic that decides whether the strategy trades
+
+ΔS must be the **leg the strategy intends to capture**, not the noise floor.
+Setting it to one unit of short-horizon ATR looks conservative and silently
+disables everything:
+
+| ΔS | Underlying move | ATM option return | 3 × cost gate | Result |
+|---|---|---|---|---|
+| 1 × 15-min ATR | ~0.4% of spot | ~4% | ~7.4% | **rejected — always** |
+| the target leg | ~1.0% of spot | ~10% | ~7.4% | passes |
+
+With a realistic round-trip cost of ~2.5% (spread 1.9% + charges 0.4% + 2 ×
+0.1% slippage) the gate demands ~7.4%. A 0.4% underlying move cannot produce
+that on any strike, so **every candidate in the universe is rejected on every
+scan, all day**, and the failure is silent: no trades is indistinguishable from
+no opportunities.
+
+The `leg_fraction` term is what makes this self-correcting — a stock that has
+already demonstrated it can travel is sized against its own realised leg rather
+than against a short-horizon average.
 
 ---
 
@@ -295,8 +372,16 @@ activity   = median participation across the field
 | Regime | Condition | Action |
 |---|---|---|
 | Active | dispersion ≥ session median | Full size |
-| Quiet | dispersion < session median | Half size |
-| Dead | dispersion in bottom quartile and activity < 1.0 | Stand aside |
+| Quiet | dispersion < session median | Reduced size |
+| Dead | dispersion in bottom quartile **and** activity < 1.0 | Stand aside |
+
+Note that dispersion measures how much the 50 stocks differ **from each other**,
+not how much they move. It is a proxy for "is there directional opportunity
+anywhere", not for "does movement pay for theta". The Dead rule requires low
+activity as well, which bounds the consequence of that mismatch. Sizing is
+currently taken from configuration; the regime multiplier and the confidence
+multiplier in §11 are recorded on each signal for measurement rather than
+applied.
 
 The strategy has no counter-trend mode. When conditions do not support
 directional continuation it reduces size or stops trading rather than reversing
@@ -308,25 +393,34 @@ its logic.
 
 Evaluated every scan. The first match acts.
 
+Two **signal** exits, both keyed to structure, evaluated every scan:
+
 | # | Exit | Condition |
 |---|---|---|
-| X1 | **Structure break** | Spot trades through the pullback extreme — the level that defined the entry and the stop |
-| X2 | **Scale-out** | At 2 × round-trip cost, sell 50% of the position |
-| X3 | **Peak-profit trail** | On the remainder, exit if profit falls to 60% of its peak |
-| X4 | **Participation collapse** | Participation below 1.0 and score below the 50th percentile for two windows |
-| X5 | **Target** | Spot reaches the next maximum-OI strike in the trade direction |
-| X6 | **Session end** | Square off at 15:15 |
+| X1 | **Structure break** | Spot trades back through the level the entry was built on — the pullback extreme for a resumption, the leg origin for a breakout — by more than a noise buffer |
+| X2 | **Momentum collapse** | Score **and** participation both below their floors for `collapse_min_scans` consecutive scans |
 
-The trail follows **peak profit**, so it engages at any profit level rather
-than requiring the position to first reach a fixed threshold.
+Both respect `min_hold_seconds`. On top of them, the position monitor runs
+**stop-loss, trailing stop, target and end-of-day square-off from the moment of
+fill**, and those are never delayed by the grace period.
 
-**Not used:** time-based failure exits, exits keyed to the sign of a
-sparsely-updating derivative, and fixed-percentage trail arming levels. Each of
-these either fires before a move can develop or never activates at all.
+X2 requires *both* conditions so that a single quiet tick cannot end a live
+trade, and several consecutive scans so that a brief lull cannot either.
 
-The scale-out at X2 raises measured win rate by design. Expectancy per trade
-should always be reported alongside win rate so the figure is not
-self-flattering.
+**Not used, and why:**
+
+- *Time-based failure exits.* An "MFE ≥ 2% within ~46s or leave" rule produced
+  36 trades and 0 winners in one session: it demanded a 2% move against a 1.9%
+  spread inside 46 seconds, and it was evaluated before the minimum-hold check,
+  so it bypassed that too.
+- *Exits keyed to the sign of a sparsely-updating derivative.* Thin option flow
+  flips sign on nearly every scan; keying an exit to it produced 2–6 second
+  holds and cut a +56% MFE trade at +4%.
+- *Scale-outs.* Partial exits raise measured win rate by construction while
+  reducing expectancy, and the platform has no partial-exit path. If they are
+  added later, expectancy per trade must be reported alongside win rate so the
+  figure is not self-flattering.
+- *Fixed-percentage trail arming levels* that never activate on a fast move.
 
 ---
 

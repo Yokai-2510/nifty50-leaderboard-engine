@@ -72,10 +72,21 @@ Because no session history exists, every reference used elsewhere is replaced.
 
 | Standard reference | Opening substitute |
 |---|---|
-| Session VWAP | **Opening range** — the high and low of the first 60–90 seconds. Escape is measured as `(spot − OR midpoint) / OR width`. |
-| Per-stock volume baseline | **Cross-sectional median** volume rate across the 50 stocks |
-| Session ATR | Previous session's ATR; failing that, the opening-range width |
-| Rolling window | **20 seconds** — the open moves faster than the rest of the session |
+| Session VWAP | **Opening range** — the high and low of the first `or_seconds` (75). Escape is measured as `(spot − OR midpoint) / OR width`. |
+| Per-stock volume baseline | That stock's **own** volume rate during the opening range |
+| Session ATR | The **opening-range width**, as a percent of spot |
+| Rolling window | **20 scans** — the open moves faster than the rest of the session |
+
+The volume baseline is deliberately **per-stock, not cross-sectional**. The
+obvious substitute — the field's median volume rate — is structurally biased: a
+habitually heavy name sits above the field median every single day regardless of
+whether anything is happening in it, so selection drifts permanently toward the
+largest caps. Measured against its own opening-range rate, participation means
+what it should: this stock is trading faster **than it just was**.
+
+The range must be **frozen** before a break is defined. While it is still
+forming, every new extreme *is* the range, so "breaking out of it" has no
+meaning yet.
 
 ---
 
@@ -151,15 +162,26 @@ this pattern by construction.
 For each candidate strike within ATM ±2 on the trade side:
 
 ```
-expected move    ΔS = 1.0 × ATR reference
+ΔS = max( or_width_multiple × OR width,
+          escape_fraction × distance already travelled out of the range,
+          target_floor_pct )                     ... × spot
+
 expected return     = (δ·ΔS + ½·γ·ΔS²) / premium
-liquid              = spread ≤ 75th percentile of field option spreads
+liquid              = spread ≤ strike_max_spread_pct
                       AND quoted ask size ≥ intended lots
 IV penalty          = 1.5 if IV is in the top decile for that stock, else 1.0
 strike score        = expected return / (round-trip cost × IV penalty)
 ```
 
 The highest-scoring liquid strike is chosen.
+
+**ΔS must be the move the trade is trying to capture.** Sized against a single
+unit of a short-horizon volatility estimate, an ATM option returns ~4% against a
+~7.4% requirement — so every candidate is rejected on every scan and the window
+closes having traded nothing, indistinguishably from a genuinely flat open. The
+escape term makes it self-correcting: a stock that has already travelled a long
+way out of its range is sized against that distance rather than against the
+range it left behind.
 
 **The liquidity condition is critical at the open.** Option books in the first
 minutes are frequently extremely wide — spreads of 80% or more occur. A round
@@ -198,17 +220,25 @@ Confidence scales size and never affects eligibility.
 
 Evaluated every scan. The first match acts.
 
+Two **signal** exits, deliberately looser than TRIAD's — ODC rides violent
+opening momentum, and a tight exit clips exactly the burst it exists to capture:
+
 | # | Exit | Condition |
 |---|---|---|
-| X1 | **Structure break** | Spot returns through the opposite side of the opening range |
-| X2 | **Scale-out** | At 2 × round-trip cost, sell 50% of the position |
-| X3 | **Peak-profit trail** | On the remainder, exit if profit falls to 60% of its peak |
-| X4 | **Participation collapse** | Participation below baseline and score below the 50th percentile for two windows |
-| X5 | **Session end** | Square off at 15:15 |
+| X1 | **Structure break** | Spot returns through the **far** side of the opening range, by more than a noise buffer |
+| X2 | **Participation collapse** | Participation below its opening baseline **and** score below the field median, for `collapse_min_scans` consecutive scans |
 
-The trail follows **peak profit**, so it engages at any profit level rather
-than requiring a fixed threshold to be reached first. Exits are not keyed to
-time elapsed, nor to the sign of any sparsely-updating derivative.
+On top of them the position monitor runs **stop-loss, trailing stop, target and
+end-of-day square-off from the moment of fill**.
+
+X1 measures against the **far** edge of the range on purpose. Exiting at the
+break level instead would stop out the dip-then-rip pattern at its worst
+moment — and that pattern is among the strongest opening moves there is.
+
+Exits are not keyed to time elapsed, nor to the sign of any sparsely-updating
+derivative. Scale-outs are not used: partial exits raise measured win rate by
+construction while reducing expectancy, and the platform has no partial-exit
+path.
 
 Positions are not force-closed at 09:30. The window governs **entries** only;
 an open position is managed by the exit ladder for as long as it remains valid.

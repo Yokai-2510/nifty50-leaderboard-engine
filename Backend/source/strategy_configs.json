@@ -273,7 +273,7 @@
       "name": "TG/TL Leaderboard Overtake",
       "description": "Enters when a new symbol takes rank 1 on the top-gainer or top-loser price leaderboard (classic rank momentum).",
       "direction": {
-        "mode": "gap_direction",
+        "mode": "post_settlement_bias",
         "allow_neutral": false,
         "post_settlement_bias": {
           "bucket": "ITM",
@@ -615,8 +615,8 @@
       }
     },
     "triad": {
-      "name": "TRIAD Flow-Structure",
-      "description": "Price decides direction, flow confirms, structure vetoes. Six sign-based signals (VWAP side, rank velocity, DV, DA, put-write floor, no call-write ceiling) \u2014 enters on CONFIRM unanimity or a TRAP capitulation; exits when the alignment breaks. No tunable signal constants.",
+      "name": "TRIAD Pullback Continuation",
+      "description": "Buys an established directional leg at the moment it RESUMES after a healthy pause. Selection is a percentile rank of a composite over four independent families (tape structure, participation and impact, option book intent, option repricing) \u2014 never a chain of mandatory conditions. The entry requires the pullback to have happened on LIGHTER volume than the leg: a retracement on falling volume is profit-taking into thin opposition, one on rising volume is real opposing supply. Every trade must clear a cost gate that prices the specific strike it would buy.",
       "trading_mode": {
         "mode": "paper"
       },
@@ -672,17 +672,18 @@
           "order_type": "LIMIT",
           "entry_retry_attempts": 2,
           "exit_retry_attempts": 3,
-          "confirmation_timeout_seconds": 3
+          "confirmation_timeout_seconds": 3,
+          "paper_slippage_pct": 0.05
         },
         "strike_reference": "ITM"
       },
       "exit_conditions": {
         "stop_loss": {
           "enabled": true,
-          "percentage": -22
+          "percentage": -10
         },
         "target": {
-          "enabled": false,
+          "enabled": true,
           "percentage": 100
         },
         "trailing_stop": {
@@ -702,7 +703,7 @@
           "enabled": false
         },
         "trailing_target": {
-          "enabled": true,
+          "enabled": false,
           "activation_pct": 40,
           "extend_distance_pct": 5,
           "max_extension_pct": 80
@@ -714,31 +715,52 @@
       },
       "enabled": true,
       "entry": {
-        "confirm_enabled": true,
-        "trap_enabled": true,
+        "trend_score_pct": 0.8,
+        "trend_sustain_scans": 3,
+        "entry_score_pct": 0.75,
+        "top_k": 3,
+        "retrace_min": 0.2,
+        "retrace_max": 0.6,
+        "pullback_vol_ratio": 0.8,
+        "resume_part_min": 1.0,
+        "episode_release_pct": 0.5,
+        "episode_release_scans": 3,
+        "breakout_enabled": true,
+        "breakout_top_k": 2,
+        "breakout_scans": 120,
+        "breakout_min_eff": 0.7,
+        "window_scans": 60,
+        "book_max_spread_pct": 5.0,
+        "cost_multiple": 3.0,
+        "charges_pct": 0.4,
+        "slippage_pct": 0.1,
+        "atr_multiple": 2.0,
+        "leg_fraction": 0.5,
+        "target_floor_pct": 0.5,
+        "strike_max_spread_pct": 5.0,
+        "veto_pct": 0.1,
         "max_bullish_stocks": 3,
         "max_bearish_stocks": 3,
+        "max_entries_per_symbol": 3,
+        "max_entries_per_day": 0,
         "allow_reentry": true,
-        "sign_persistence_seconds": 120,
-        "max_entries_per_symbol": 3
+        "nd_confidence_floor": 0,
+        "pullback_max_scans": 300,
+        "trend_stall_scans": 180
       },
       "exit": {
-        "exit_on_flow_flip": true,
-        "exit_on_vwap_flip": true,
-        "min_hold_seconds": 120,
-        "exit_on_absorption": true,
-        "exit_on_thesis_break": true,
-        "exit_on_premium_divergence": true,
-        "thesis_break_buffer_pct": 0.25,
-        "premium_div_drawdown_pct": 3,
-        "premium_div_min_scans": 3,
-        "momentum_grace_scans": 45,
-        "momentum_min_mfe_pct": 2.0
+        "exit_on_structure_break": true,
+        "structure_break_buffer_pct": 0.25,
+        "exit_on_momentum_collapse": true,
+        "collapse_score_pct": 0.4,
+        "collapse_participation": 0.8,
+        "collapse_min_scans": 5,
+        "min_hold_seconds": 60
       }
     },
     "odc": {
       "name": "Opening Drive Capture",
-      "description": "The new bootstrap: observes all 50 stocks live in the first minute, enters only names that lock BOTH cross-sectional momentum quality (efficiency, displacement, flow intensity all above the field) AND three-vote direction unanimity (spot drive, CE/PE premium divergence, aggressor flow) with an uncertainty veto. Event-driven: strong opens confirm in seconds; if nothing qualifies, nothing trades.",
+      "description": "Buys the few stocks whose opening move is a genuine, participated, one-directional break out of the opening range. Session VWAP, session ATR and per-stock volume baselines are meaningless in the first minutes, so ODC substitutes references that ARE valid at the open: the opening range for VWAP, its width for ATR, and each stock's OWN volume rate during that range as the participation baseline. The window is a deadline, not a delay \u2014 a stock that qualifies at +20s is entered at +20s.",
       "trading_mode": {
         "mode": "paper"
       },
@@ -794,7 +816,8 @@
           "order_type": "LIMIT",
           "entry_retry_attempts": 2,
           "exit_retry_attempts": 3,
-          "confirmation_timeout_seconds": 3
+          "confirmation_timeout_seconds": 3,
+          "paper_slippage_pct": 0.05
         },
         "strike_reference": "ITM"
       },
@@ -809,8 +832,8 @@
         },
         "trailing_stop": {
           "enabled": true,
-          "activation_pct": 25,
-          "trail_distance_pct": 12
+          "activation_pct": 8,
+          "trail_distance_pct": 5
         },
         "time_exit": {
           "enabled": true,
@@ -836,21 +859,36 @@
       },
       "enabled": true,
       "entry": {
-        "entry_window_seconds": 300,
-        "min_confirm_scans": 3,
-        "max_stocks": 2,
-        "min_efficiency": 0.65,
-        "progress_scans": 3
+        "or_seconds": 75.0,
+        "entry_window_seconds": 900.0,
+        "window_scans": 20,
+        "top_k": 2,
+        "entry_score_pct": 0.9,
+        "min_participation": 1.2,
+        "min_eff_pct": 0.65,
+        "break_buffer_pct": 0.05,
+        "veto_pct": 0.1,
+        "book_max_spread_pct": 8.0,
+        "max_entries": 6,
+        "max_concurrent": 3,
+        "max_per_direction": 2,
+        "nd_confidence_floor": 0,
+        "cost_multiple": 3.0,
+        "charges_pct": 0.4,
+        "slippage_pct": 0.1,
+        "or_width_multiple": 1.5,
+        "escape_fraction": 0.5,
+        "target_floor_pct": 0.5,
+        "strike_max_spread_pct": 8.0
       },
       "exit": {
-        "exit_on_flow_reversal": false,
-        "exit_on_thesis_break": true,
-        "exit_on_drive_break": true,
-        "exit_on_premium_divergence": true,
-        "drive_break_buffer_pct": 0.5,
-        "drive_break_vol_mult": 0.5,
-        "premium_div_drawdown_pct": 5,
-        "premium_div_min_scans": 4
+        "exit_on_structure_break": true,
+        "structure_break_buffer_pct": 0.25,
+        "exit_on_participation_collapse": true,
+        "collapse_score_pct": 0.5,
+        "collapse_participation": 1.0,
+        "collapse_min_scans": 8,
+        "min_hold_seconds": 30
       }
     }
   }

@@ -71,3 +71,6 @@ Thumbs.db
 desktop.ini
 # virtualenv (never commit)
 Backend/.venv/
+
+# bytecode under the force-included tests tree
+Backend/tests/**/__pycache__/

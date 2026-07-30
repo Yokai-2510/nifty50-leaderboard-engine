@@ -53,23 +53,29 @@ STRATEGY_META = {
                        "top-loser price leaderboard (classic rank momentum).",
     },
     "triad": {
-        "name":        "TRIAD Flow-Structure",
-        "description": "Price decides direction, flow confirms, structure vetoes. "
-                       "Six sign-based signals (VWAP side, rank velocity, DV, DA, "
-                       "put-write floor, no call-write ceiling) — enters on CONFIRM "
-                       "unanimity or a TRAP capitulation; exits when the alignment "
-                       "breaks. No tunable signal constants.",
+        "name":        "TRIAD Pullback Continuation",
+        "description": "Buys an established directional leg at the moment it RESUMES "
+                       "after a healthy pause. Selection is a percentile rank of a "
+                       "composite over four independent families (tape structure, "
+                       "participation and impact, option book intent, option "
+                       "repricing) — never a chain of mandatory conditions. The entry "
+                       "requires the pullback to have happened on LIGHTER volume than "
+                       "the leg: a retracement on falling volume is profit-taking "
+                       "into thin opposition, one on rising volume is real opposing "
+                       "supply. Every trade must clear a cost gate that prices the "
+                       "specific strike it would buy.",
     },
     "odc": {
         "name":        "Opening Drive Capture",
-        "description": "The new bootstrap: observes all 50 stocks live in the "
-                       "first minute, enters only names that lock BOTH "
-                       "cross-sectional momentum quality (efficiency, "
-                       "displacement, flow intensity all above the field) AND "
-                       "three-vote direction unanimity (spot drive, CE/PE "
-                       "premium divergence, aggressor flow) with an "
-                       "uncertainty veto. Event-driven: strong opens confirm "
-                       "in seconds; if nothing qualifies, nothing trades.",
+        "description": "Buys the few stocks whose opening move is a genuine, "
+                       "participated, one-directional break out of the opening range. "
+                       "Session VWAP, session ATR and per-stock volume baselines are "
+                       "meaningless in the first minutes, so ODC substitutes "
+                       "references that ARE valid at the open: the opening range for "
+                       "VWAP, its width for ATR, and each stock's OWN volume rate "
+                       "during that range as the participation baseline. The window is "
+                       "a deadline, not a delay — a stock that qualifies at +20s is "
+                       "entered at +20s.",
     },
     "nd_threshold": {
         "name":        "Net Delta Threshold",
@@ -189,57 +195,100 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
         }
     elif sid == "triad":  # ships disabled; flip on when ready
         block["enabled"] = False
-        # TRIAD has no tunable signal constants — signals are signs and
-        # cross-sectional ranks. What lives here: regime toggles, capacity,
-        # and MEASUREMENT/RISK scales (persistence window, maturation, caps).
+        # No tunable signal constants: signals are percentile ranks over four
+        # families. What lives here is capacity, the selection thresholds, and
+        # the cost gate.
         block["entry"] = {
-            # Trade full core agreement + continuation qualifiers (fires only
-            # when the qualified regime FORMS).
-            "confirm_enabled":     True,
-            # Trade trapped-crowd capitulations (one fire per episode).
-            "trap_enabled":        True,
-            # Concurrent capacity per side; also the cross-sectional selection
-            # size when more stocks qualify than slots remain.
-            "max_bullish_stocks":  2,
-            "max_bearish_stocks":  2,
-            # Re-enter a stock after its position closed (fresh alignment only).
-            "allow_reentry":       True,
-            # Daily entry budget per symbol — a round trip has a fixed real
-            # cost, so trade count itself must be bounded.
-            "max_entries_per_symbol":   2,
+            # ---- selection
+            # Percentile of the composite score required to qualify as TRENDING,
+            # and how many consecutive scans it must hold that level.
+            "trend_score_pct":        0.80,
+            "trend_sustain_scans":    3,
+            # Absolute score-percentile floor at entry. With a full 50-name field
+            # the rank cap below binds first; this is the guard for a DEGRADED
+            # feed, where rank <= 3 of five symbols would wave anything through.
+            "entry_score_pct":        0.75,
+            # Cross-sectional rank required. Concurrent capacity per side is set
+            # by max_bullish_stocks / max_bearish_stocks.
+            "top_k":                  3,
+            # ---- pullback geometry, as a fraction of the leg
+            "retrace_min":            0.20,   # shallower is noise
+            "retrace_max":            0.60,   # deeper means the leg is broken
+            # THE core condition: median pullback participation must be below
+            # this multiple of the median LEG participation. A retracement on
+            # falling volume is profit-taking into thin opposition; one on rising
+            # volume is genuine opposing supply and often marks a reversal.
+            "pullback_vol_ratio":     0.80,
+            # Participation must return for the resumption to count.
+            "resume_part_min":        1.00,
+            # A pause that never resumes is not a pause; and a leg that
+            # neither extends nor retraces into the pullback band has
+            # fizzled. Both bounds are GEOMETRIC. A score floor cannot do
+            # this job: the score is depressed on scan one of every
+            # pullback, so a floor made the PULLBACK state unreachable.
+            "pullback_max_scans":     300,
+            "trend_stall_scans":      180,
+            # ---- episode hysteresis
+            # A symbol that has traded cannot re-fire until its score has cooled
+            # for this many scans. Without it a ranked system re-enters the same
+            # move repeatedly and compounds one wrong read.
+            "episode_release_pct":    0.50,
+            "episode_release_scans":  3,
+            # ---- breakout concession: a leg that keeps leading but never pulls
+            # back. Looser path in, so it carries its own efficiency floor.
+            "breakout_enabled":       True,
+            "breakout_top_k":         2,
+            "breakout_scans":         120,
+            "breakout_min_eff":       0.70,
+            # ---- measurement windows
+            "window_scans":           60,     # rolling window for all metrics
+            "book_max_spread_pct":    5.0,    # wider quotes carry no intent
+            # ---- cost gate. A trade must be able to pay its own round trip.
+            # target move = max(atr_multiple x ATR_leg,
+            #                   leg_fraction x |current leg|, target_floor_pct)
+            # Calibration matters: at one unit of 15-min ATR (~0.4%) an ATM
+            # option returns ~4% against a ~7.8% requirement, so EVERY candidate
+            # in the universe would be rejected and the strategy would run all
+            # day without firing once. The target must be the LEG it intends to
+            # capture (~1% of spot), not the noise floor.
+            "cost_multiple":          3.0,
+            "charges_pct":            0.40,
+            "slippage_pct":           0.10,
+            "atr_multiple":           2.0,
+            "leg_fraction":           0.50,
+            "target_floor_pct":       0.50,
+            "strike_max_spread_pct":  5.0,
+            # Only an ACTIVELY contradicting option reading blocks a trade;
+            # absent or neutral data never does. Requiring unanimity is what made
+            # roughly half the universe untradeable.
+            "veto_pct":               0.10,
+            # ---- capacity
+            "max_bullish_stocks":     3,
+            "max_bearish_stocks":     3,
+            "max_entries_per_symbol": 3,
+            "max_entries_per_day":    0,      # 0 = unlimited
+            "allow_reentry":          True,
+            # Sizes the confidence multiplier recorded on each signal; |ND| at or
+            # above this counts as a strong flow reading. 0 disables.
+            "nd_confidence_floor":    0,
         }
         block["exit"] = {
-            # v4: exactly TWO signal exits, both keyed to levels/structure
-            # (the v3 dv-flip exit keyed on a per-tick derivative that flips
-            # sign nearly every scan — it cut a +56% MFE trade at +4%).
-            # SL / trailing / EOD run in the position monitor from second
-            # zero and are configured in exit_conditions.
-            # thesis break — spot back through the ignition level (breached
-            # wall strike, or the frontier price that fired the entry).
-            "exit_on_thesis_break":  True,
-            # premium divergence — spot makes new favorable extremes while
-            # the option's premium fails to follow (2 consecutive scans):
-            # the options market is fading the move; exit into strength.
-            "exit_on_premium_divergence": True,
-            # Noise buffers so a signal exit needs a REAL break, not a single
-            # tick of spread/quote bounce (2026-07-24 fired at 0.07% below
-            # entry / 0.13% off high). Both %; tune per volatility regime.
-            # Rapid-momentum assurance: a real ignition shows progress FAST.
-            # No MFE >= momentum_min_mfe_pct within momentum_grace_scans
-            # scans => the ignition failed, leave immediately.
-            "momentum_grace_scans":      45,
-            "momentum_min_mfe_pct":      2.0,
-            "thesis_break_buffer_pct":   0.25,  # spot must break ignition by this
-            "premium_div_drawdown_pct":  3.0,   # option must be this far below its high
-            "premium_div_min_scans":     3,     # for this many consecutive scans
-            # Grace period for SIGNAL exits only (hard SL is never delayed).
-            # A v2-era key the v3 stamper silently ignored — now honored.
-            "min_hold_seconds": 120,
+            # Exactly TWO signal exits, both keyed to STRUCTURE. Thin option flow
+            # flips dv's sign on nearly every scan, and keying an exit to it
+            # produced 2-6s holds that cut a +56% MFE trade at +4%.
+            # 1. spot back through the level the entry was built on: the pullback
+            #    extreme for a resumption, the leg origin for a breakout.
+            "exit_on_structure_break":    True,
+            "structure_break_buffer_pct": 0.25,
+            # 2. score AND participation both fall away for this many consecutive
+            #    scans. Requires BOTH, so one quiet tick cannot trigger it.
+            "exit_on_momentum_collapse":  True,
+            "collapse_score_pct":         0.40,
+            "collapse_participation":     0.80,
+            "collapse_min_scans":         5,
+            # Grace period for SIGNAL exits only; hard SL is never delayed.
+            "min_hold_seconds":           60,
         }
-        # Risk envelope validated on this platform's ND trades (92 trades,
-        # 4 sessions): winners trough ~-2% then run ~+17%, so the stop must
-        # be loose and the trail tight. -12%/no-trail lost; -22% SL with
-        # +8%/4% trail netted +36k on the same entries.
         ec = block.get("exit_conditions")
         if isinstance(ec, dict):
             ec["stop_loss"]     = {"enabled": True, "percentage": -22}
@@ -249,49 +298,61 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
     elif sid == "odc":  # the new bootstrap; ships disabled, enable to run
         block["enabled"] = False
         block["entry"] = {
-            # Observation + entry window, seconds after the configured market
-            # open. Entries are event-driven inside it — a strong-conviction
-            # lock at +0:07 or +2:17 fires immediately; the window is only
-            # the MAX deadline (300s = 09:20). Long enough to catch
-            # dip-then-rip openings, where the real drive starts a minute or
-            # two in, against the initial move.
-            "entry_window_seconds":  300,
-            # Consecutive qualified scans required before a lock (tick-count
-            # persistence — guards one-tick flickers, not a clock).
-            "min_confirm_scans":     3,
-            # Unidirectionality floor: |net move| / path travelled. 1.0 = every
-            # tick went the same way (no pullback => no seller supplying the
-            # move => thin opposition ahead). Below this the drive is a
-            # scribble, not a rapid one-way rise. 0 disables.
-            "min_efficiency":        0.65,
-            # Stall gate: the drive must still be ADVANCING over the last N
-            # scans. Path efficiency does not decay when a move simply stops,
-            # so a ripped-then-flat stock would otherwise lock as if live.
-            "progress_scans":        3,
-            # Max ODC positions taken inside the window; when more lock than
-            # slots remain, highest q_score (eff+ret+flow z) wins.
-            "max_stocks":            2,
+            # ---- window structure, seconds after the configured market open.
+            # The opening range forms over or_seconds; entries are allowed until
+            # entry_window_seconds. The window is a DEADLINE, not a delay - a
+            # stock that qualifies at +20s is entered at +20s.
+            "or_seconds":             75.0,
+            "entry_window_seconds":   900.0,   # 09:15 -> 09:30
+            "window_scans":           20,      # the open moves fast
+            # ---- selection. The open is noisy, so demand a clear leader.
+            "top_k":                  2,
+            "entry_score_pct":        0.90,
+            # Participation against the stock's OWN volume rate during the
+            # opening range. A cross-sectional median would be structurally
+            # biased: a habitually heavy name sits above the field median every
+            # day regardless of whether anything is happening in it.
+            "min_participation":      1.20,
+            # Efficiency percentile of the field: the break must be clean.
+            "min_eff_pct":            0.65,
+            # Spot must clear the range edge by this much to count as a break.
+            "break_buffer_pct":       0.05,
+            "veto_pct":               0.10,
+            # Opening books are legitimately wider than mid-session ones.
+            "book_max_spread_pct":    8.0,
+            # ---- capacity
+            "max_entries":            6,
+            "max_concurrent":         3,
+            "max_per_direction":      2,
+            "nd_confidence_floor":    0,
+            # ---- cost gate. The opening range's own width replaces the ATR that
+            # does not exist yet. This is what makes the very wide opening books
+            # (80%+ spreads occur) unselectable regardless of signal quality.
+            "cost_multiple":          3.0,
+            "charges_pct":            0.40,
+            "slippage_pct":           0.10,
+            "or_width_multiple":      1.50,
+            "escape_fraction":        0.50,
+            "target_floor_pct":       0.50,
+            "strike_max_spread_pct":  8.0,
         }
         block["exit"] = {
-            # v2: exactly TWO signal exits, both keyed to levels/structure
-            # (the old dv-flip exit cut a +12% MFE trade to flat within
-            # seconds on 2026-07-20).
-            # drive break — spot back through its session OPEN: the opening
-            # drive the trade was riding has fully retraced.
-            "exit_on_drive_break":   True,
-            # premium divergence — spot makes new favorable extremes while
-            # the option's premium gives back a meaningful amount, held for
-            # several scans. Exit into strength.
-            "exit_on_premium_divergence": True,
-            # ODC exits are deliberately LOOSE — it rides violent opening
-            # momentum. The drive-break buffer scales with the position's own
-            # OPENING RANGE (drive_vol_mult × range), floored at drive_min, so
-            # the dip-then-rip openings ODC targets are not stopped out on the
-            # dip. Premium divergence needs a real give-back over several scans.
-            "drive_break_buffer_pct":    0.5,   # min tolerated dip below open
-            "drive_break_vol_mult":      0.5,   # × the opening range
-            "premium_div_drawdown_pct":  5.0,
-            "premium_div_min_scans":     4,
+            # Deliberately LOOSER than TRIAD's: ODC rides violent opening
+            # momentum and a tight exit clips exactly the burst it exists for.
+            # 1. spot returns through the FAR side of the opening range. This
+            #    tolerates a dip back INTO the range on purpose - ODC's best
+            #    entries frequently dip before they run (dip-then-rip), and a
+            #    bare "back through the break level" rule stops those out at the
+            #    worst possible moment.
+            "exit_on_structure_break":       True,
+            "structure_break_buffer_pct":    0.25,
+            # 2. participation below its opening baseline AND score below the
+            #    field median, for this many consecutive scans.
+            "exit_on_participation_collapse": True,
+            "collapse_score_pct":            0.50,
+            "collapse_participation":        1.00,
+            "collapse_min_scans":            8,
+            "min_hold_seconds":              30,
         }
         ec = block.get("exit_conditions")
         if isinstance(ec, dict):

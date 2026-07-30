@@ -174,13 +174,16 @@ export function StrategyPage() {
       return (
         <FormSection title="DIRECTION LOGIC">
           <div style={{ gridColumn: "1 / -1" }}>
-            <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Fixed by the strategy — three-vote unanimity</div>
+            <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Fixed by the strategy — the opening-range break</div>
             <div className="text-muted" style={{ fontSize: 12, lineHeight: 1.6, maxWidth: 620 }}>
-              Never the gap sign. All three must agree or the stock is skipped:
-              <strong> spot drive</strong> (price vs its open),
-              <strong> premium divergence</strong> (ΔCE − ΔPE across fresh option legs), and
-              <strong> aggressor flow</strong> (DV sign). If CE and PE premiums are BOTH rising,
-              that is uncertainty repricing, not direction — the name is vetoed.
+              Never the gap sign. Direction is the side of the <strong>opening range</strong> that
+              spot clears: above the range high → CE, below the range low → PE. The option market
+              can <strong>veto</strong> that read but never overrides it — a veto needs the book or
+              the chain to be in the bottom decile of the field, i.e. actively disagreeing.
+              Missing or neutral option data never vetoes; treating absence as disagreement is what
+              made half the universe untradeable. If CE and PE premiums are <strong>both</strong>
+              rising materially the chain is repricing volatility rather than direction, and the
+              name is skipped.
             </div>
           </div>
         </FormSection>
@@ -192,12 +195,15 @@ export function StrategyPage() {
       return (
         <FormSection title="DIRECTION LOGIC">
           <div style={{ gridColumn: "1 / -1" }}>
-            <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Fixed by the strategy — Price decides</div>
+            <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Fixed by the strategy — the direction of the leg</div>
             <div className="text-muted" style={{ fontSize: 12, lineHeight: 1.6, maxWidth: 620 }}>
-              Direction is never configurable and never comes from flow: the stock's own price
-              picks the side. <strong>Above VWAP with all six signs bullish → CE</strong>;
-              <strong> below VWAP with all six bearish → PE</strong>. TRAP entries also follow
-              price — they fade the trapped crowd, on price's side, when its flow cracks.
+              Direction is never configurable and never comes from flow: it is the direction of the
+              <strong> leg the stock is already travelling in</strong>. TRIAD does not predict a
+              turn; it buys a move that is already established, at the moment it resumes after a
+              pause. An ATM option returns roughly <strong>10% for a 1% underlying move</strong>, so
+              a stock travelling 3% offers several sufficient entries — being late is affordable,
+              being wrong is not. The option market may veto an extreme disagreement but never picks
+              the side.
             </div>
           </div>
         </FormSection>
@@ -324,12 +330,13 @@ export function StrategyPage() {
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
               No profit target, no timers. The drive is ridden until evidence says it is over. Stop-loss / trailing / EOD below run from fill as the risk frame.
             </div>
-            <SwitchField label="Exit on Drive Break" desc="Spot back through its session OPEN minus an opening-volatility buffer — the opening drive has fully reversed. Tolerates a dip proportional to the open's own range, so dip-then-rip entries are not stopped out on the dip." keyPath={`strategies.${sid}.exit.exit_on_drive_break`} config={config!} onPatch={onPatch} />
-            <SwitchField label="Exit on Premium Divergence" desc="Spot keeps making favorable extremes while the option's premium gives back a meaningful amount, held for several scans — the options market is fading the move. Exits into strength." keyPath={`strategies.${sid}.exit.exit_on_premium_divergence`} config={config!} onPatch={onPatch} />
-            <InputField label="Drive-Break Min Buffer %" desc="Minimum dip below the open tolerated before drive-break fires." keyPath={`strategies.${sid}.exit.drive_break_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
-            <InputField label="Drive-Break Vol Mult" desc="Extra tolerance = this × the opening range. Higher = more room for volatile opens." keyPath={`strategies.${sid}.exit.drive_break_vol_mult`} config={config!} onPatch={onPatch} type="number" width="sm" />
-            <InputField label="Premium Div Drawdown %" desc="Option must be this far below its post-entry high to count as diverging." keyPath={`strategies.${sid}.exit.premium_div_drawdown_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
-            <InputField label="Premium Div Min Scans" desc="Consecutive diverging scans required before exiting." keyPath={`strategies.${sid}.exit.premium_div_min_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <SwitchField label="Exit on Structure Break" desc="Spot returns through the FAR side of the opening range. Deliberately tolerates a dip back INTO the range: ODC's best entries frequently dip before they run, and exiting at the break level would stop those out at the worst possible moment." keyPath={`strategies.${sid}.exit.exit_on_structure_break`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Participation Collapse" desc="Participation falls below its opening baseline AND the score falls below the field median, for several consecutive scans — the drive has stopped being the market's business. Requires BOTH, so one quiet tick cannot trigger it." keyPath={`strategies.${sid}.exit.exit_on_participation_collapse`} config={config!} onPatch={onPatch} />
+            <InputField label="Structure-Break Buffer %" desc="Spot must break the range edge by this much before the exit fires — filters quote noise." keyPath={`strategies.${sid}.exit.structure_break_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Collapse Score Pct" desc="Score percentile below which the name counts as fading. 0.50 = below the field median." keyPath={`strategies.${sid}.exit.collapse_score_pct`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Collapse Participation" desc="Participation below this multiple of the stock's own opening-range volume rate counts as fading. 1.00 = back to its opening pace." keyPath={`strategies.${sid}.exit.collapse_participation`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Collapse Min Scans" desc="Consecutive fading scans required before exiting. Higher = looser, rides more of the burst." keyPath={`strategies.${sid}.exit.collapse_min_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Signal-Exit Min Hold" desc="Grace period (seconds) before the two signal exits above may fire. Hard SL / trailing / EOD in the position monitor are never delayed by this." keyPath={`strategies.${sid}.exit.min_hold_seconds`} config={config!} onPatch={onPatch} type="number" suffix="s" width="sm" />
           </FormSection>
         ) : null}
         {sid === "triad" ? (
@@ -337,12 +344,13 @@ export function StrategyPage() {
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
               No profit target and no timers — the trade ends when reversal EVIDENCE appears. Hold time is emergent: minutes-to-hours while the move keeps printing frontiers on efficient impact. Risk exits below run from second zero as backstops.
             </div>
-            <SwitchField label="Exit on Thesis Break" desc="Spot back through the ignition level (the breached wall strike, or the frontier price that fired the entry) by more than the noise buffer — a real structural break, not a tick of quote bounce." keyPath={`strategies.${sid}.exit.exit_on_thesis_break`} config={config!} onPatch={onPatch} />
-            <SwitchField label="Exit on Premium Divergence" desc="Spot keeps making favorable extremes while the option's premium gives back a meaningful amount, held for several scans — the options market is fading the move. Exits into strength." keyPath={`strategies.${sid}.exit.exit_on_premium_divergence`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Structure Break" desc="Spot back through the level the entry was built on — the pullback extreme for a resumption, the leg origin for a breakout. If price is below the low the move resumed from, the thing that was bought did not happen." keyPath={`strategies.${sid}.exit.exit_on_structure_break`} config={config!} onPatch={onPatch} />
+            <SwitchField label="Exit on Momentum Collapse" desc="The score AND participation both fall away for several consecutive scans — the move has stopped being the market's business. Requires BOTH, so a single quiet tick cannot trigger it." keyPath={`strategies.${sid}.exit.exit_on_momentum_collapse`} config={config!} onPatch={onPatch} />
             <InputField label="Signal-Exit Min Hold" desc="Grace period (seconds) before the two signal exits above may fire. Hard SL / trailing / EOD in the position monitor are never delayed by this." keyPath={`strategies.${sid}.exit.min_hold_seconds`} config={config!} onPatch={onPatch} type="number" suffix="s" width="sm" />
-            <InputField label="Thesis-Break Buffer %" desc="Spot must break the ignition level by this much before thesis-break fires — filters quote noise." keyPath={`strategies.${sid}.exit.thesis_break_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
-            <InputField label="Premium Div Drawdown %" desc="Option must be this far below its post-entry high to count as diverging." keyPath={`strategies.${sid}.exit.premium_div_drawdown_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
-            <InputField label="Premium Div Min Scans" desc="Consecutive diverging scans required before exiting." keyPath={`strategies.${sid}.exit.premium_div_min_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Structure-Break Buffer %" desc="Spot must break the structural level by this much before the exit fires — filters quote noise." keyPath={`strategies.${sid}.exit.structure_break_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Collapse Score Pct" desc="Score percentile below which the name counts as fading. 0.40 = well into the bottom half of the field." keyPath={`strategies.${sid}.exit.collapse_score_pct`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Collapse Participation" desc="Participation below this multiple of the stock's own typical volume rate counts as fading." keyPath={`strategies.${sid}.exit.collapse_participation`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Collapse Min Scans" desc="Consecutive fading scans required before exiting. Higher = holds through quiet patches." keyPath={`strategies.${sid}.exit.collapse_min_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
           </FormSection>
         ) : null}
         {sid === "nd_threshold" ? (
@@ -415,16 +423,52 @@ export function StrategyPage() {
         <>
           <FormSection title="OPENING DRIVE CAPTURE">
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
-              The new bootstrap. Observes <strong>all 50 stocks live</strong> inside the window after
-              open and enters only names that LOCK on both: cross-sectional <strong>momentum quality</strong>
-              (trend efficiency not below the field, displacement and option-flow intensity above it)
-              and <strong>three-vote direction unanimity</strong>. Event-driven — a strong drive locks in
-              seconds; if nothing qualifies before the window closes, <strong>ODC trades nothing that day</strong>.
-              Live table: Screener → ODC.
+              Buys the few stocks whose opening move is a genuine, <strong>participated</strong>,
+              one-directional break out of the <strong>opening range</strong>. Session VWAP, session
+              ATR and per-stock volume baselines are meaningless in the first minutes, so ODC
+              substitutes references that ARE valid at the open: the opening range for VWAP, its
+              width for ATR, and each stock's <strong>own</strong> volume rate during that range as
+              the participation baseline. The window is a <strong>deadline, not a delay</strong> — a
+              stock that qualifies at +20s is entered at +20s. If nothing qualifies,
+              <strong> ODC trades nothing that day</strong>. Live table: Screener → ODC.
             </div>
-            <InputField label="Entry Window" desc="Seconds after market open during which ODC observes and may enter. Entries fire the moment a candidate locks — this is a deadline, not a wait. 60 = entries only until 09:16:00." keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
-            <InputField label="Confirm Scans" desc="Consecutive qualified ~1s scans required before a lock. A tick-count, not a clock: guards one-scan flickers. 3 → earliest entry roughly 3s after the first tick." keyPath={`strategies.${sid}.entry.min_confirm_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
-            <InputField label="Max Stocks" desc="Cap on ODC positions for the session. When more names lock than slots remain, the highest quality score (efficiency + displacement + flow z) wins." keyPath={`strategies.${sid}.entry.max_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Opening Range" desc="Seconds spent forming the opening range. No entry can fire before this elapses: while the range is still forming every new extreme IS the range, so a breakout is not yet a defined event." keyPath={`strategies.${sid}.entry.or_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
+            <InputField label="Entry Window" desc="Seconds after market open during which entries may fire. 900 = until 09:30, when session-based references become meaningful and TRIAD takes over. Open positions are NOT force-closed at the window edge." keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
+            <InputField label="Rolling Window" desc="Scans used for every rolling metric. Short (20) because the open moves faster than the rest of the session." keyPath={`strategies.${sid}.entry.window_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Break Buffer %" desc="Spot must clear the range edge by this much to count as a break — rejects a mere touch." keyPath={`strategies.${sid}.entry.break_buffer_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+          </FormSection>
+          <FormSection title="BREAK QUALITY">
+            <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
+              A break must be participated and clean. A break on no participation is a drift through
+              a thin level, not residual demand transacting.
+            </div>
+            <InputField label="Min Participation" desc="Volume rate as a multiple of the stock's OWN volume rate during the opening range. 1.20 = accelerating. A cross-sectional median would be biased: a habitually heavy name sits above the field median every day regardless of whether anything is happening in it." keyPath={`strategies.${sid}.entry.min_participation`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Min Efficiency Pct" desc="Directional-efficiency percentile of the field. 0.65 = the break must be cleaner than roughly two thirds of the universe." keyPath={`strategies.${sid}.entry.min_eff_pct`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Score Floor Pct" desc="Composite score percentile required. High (0.90) because the open is noisy and demands a clear leader." keyPath={`strategies.${sid}.entry.entry_score_pct`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Top K" desc="Cross-sectional rank required. 2 = only the two strongest breaks in the universe." keyPath={`strategies.${sid}.entry.top_k`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Veto Pct" desc="An option family in this bottom percentile ACTIVELY contradicts the break and blocks it. Absent or neutral option data never vetoes." keyPath={`strategies.${sid}.entry.veto_pct`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Book Max Spread %" desc="Quotes wider than this carry no intent and are excluded from the order-book family. Opening books are legitimately wider than mid-session ones." keyPath={`strategies.${sid}.entry.book_max_spread_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+          </FormSection>
+          <FormSection title="COST GATE">
+            <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
+              Every trade must be able to pay its own round trip. Target move ={" "}
+              <strong>max(OR-width mult × range width, escape fraction × distance travelled, floor)</strong>,
+              expected return from the live greeks. This is what makes the very wide opening books
+              (80%+ spreads occur) unselectable regardless of how good the signal is.
+            </div>
+            <InputField label="Cost Multiple" desc="Expected return must be at least this many times the round-trip cost (spread + charges + 2 × slippage)." keyPath={`strategies.${sid}.entry.cost_multiple`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Charges %" desc="Round-trip charges as a percent of premium: brokerage, STT, exchange, GST, stamp." keyPath={`strategies.${sid}.entry.charges_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Slippage %" desc="Modelled slippage per leg. The aggressive-limit cushion is NOT counted: the exchange fills a marketable limit at the resting order's price." keyPath={`strategies.${sid}.entry.slippage_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="OR-Width Multiple" desc="Target move as a multiple of the opening range's own width — the volatility reference that replaces the ATR that does not exist yet." keyPath={`strategies.${sid}.entry.or_width_multiple`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Escape Fraction" desc="Target move as a fraction of the distance already travelled out of the range. Lets a stock that has proven it can move be sized against its own demonstrated range." keyPath={`strategies.${sid}.entry.escape_fraction`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Target Floor %" desc="Absolute floor on the target move, as a percent of spot." keyPath={`strategies.${sid}.entry.target_floor_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Strike Max Spread %" desc="Strikes quoted wider than this are unselectable. A round trip pays the spread twice." keyPath={`strategies.${sid}.entry.strike_max_spread_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+          </FormSection>
+          <FormSection title="CAPACITY">
+            <InputField label="Max Entries" desc="Total ODC entries for the session." keyPath={`strategies.${sid}.entry.max_entries`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Max Concurrent" desc="Open ODC positions at once." keyPath={`strategies.${sid}.entry.max_concurrent`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Max Per Direction" desc="Open positions on the same side, so a single wrong read on market direction cannot take every slot." keyPath={`strategies.${sid}.entry.max_per_direction`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="ND Confidence Floor" desc="Absolute Net Delta at or above which flow counts as a strong reading, recorded as a confidence multiplier on the signal. 0 disables. Never affects eligibility." keyPath={`strategies.${sid}.entry.nd_confidence_floor`} config={config!} onPatch={onPatch} type="number" width="sm" />
           </FormSection>
           {entryFiltersSection(sid)}
         </>
@@ -433,24 +477,72 @@ export function StrategyPage() {
     if (sid === "triad") {
       return (
         <>
-          <FormSection title="REGIMES & QUALIFIERS">
+          <FormSection title="PULLBACK CONTINUATION">
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs" >
-              v3 "Qualified Ignition": core six signs (VWAP side · rank velocity · DV · DA · floor ·
-              no ACTIVE ceiling) must be unanimous <strong>and</strong> the continuation qualifiers must
-              pass — impact-efficiency z &gt; 0 (thin opposition), no absorption (big flow that moves
-              nothing), and either a <strong>wall breach</strong> (spot crossing the max-OI strike:
-              trapped writers become forced buyers) or <strong>frontier + fresh OI commitment +
-              rising relative strength</strong>. All per-tick; no persistence windows, no timers.
-              Live table: Screener → TRIAD.
+              Buys a stock already in an established directional leg, at the moment that leg{" "}
+              <strong>resumes after a healthy pause</strong>.{" "}
+              <code>NEUTRAL → TRENDING → PULLBACK → RESUMPTION</code>. The heart of the entry is the
+              volume profile of the pause: a retracement on <strong>falling</strong> volume is
+              profit-taking into thin opposition, whereas one on <strong>rising</strong> volume is
+              genuine opposing supply and often marks a reversal. Compared as medians, so one large
+              print cannot flip it. Selection is a <strong>percentile rank</strong> of a composite
+              over four independent families — never a chain of mandatory conditions, because each
+              extra AND shrinks the surviving population and ends up selecting whoever satisfied
+              every gate at once. Live table: Screener → TRIAD.
             </div>
-            <SwitchField label="CONFIRM Entries" desc="Trade qualified core agreement (fires only when the qualified regime FORMS)" keyPath={`strategies.${sid}.entry.confirm_enabled`} config={config!} onPatch={onPatch} />
-            <SwitchField label="TRAP Entries" desc="Trade trapped-crowd capitulations (one fire per episode; absorption-vetoed)" keyPath={`strategies.${sid}.entry.trap_enabled`} config={config!} onPatch={onPatch} />
+            <InputField label="Trend Score Pct" desc="Score percentile a stock must hold to qualify as TRENDING." keyPath={`strategies.${sid}.entry.trend_score_pct`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Trend Sustain Scans" desc="Consecutive scans the score must hold that level before the leg is recognised." keyPath={`strategies.${sid}.entry.trend_sustain_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Retrace Min" desc="Fraction of the leg that must retrace before a pause counts as a PULLBACK. Below this it is noise." keyPath={`strategies.${sid}.entry.retrace_min`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Retrace Max" desc="Beyond this fraction the leg is broken, not pausing, and the setup is abandoned." keyPath={`strategies.${sid}.entry.retrace_max`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Pullback Volume Ratio" desc="THE core condition. Median participation during the pause must be below this multiple of the median during the leg. 0.80 = the pause must be genuinely quieter." keyPath={`strategies.${sid}.entry.pullback_vol_ratio`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Resume Participation" desc="Participation must return to at least this level for the resumption to count — volume has to come back with the price." keyPath={`strategies.${sid}.entry.resume_part_min`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Pullback Max Scans" desc="A pause that never resumes is not a pause. After this many scans the setup is abandoned so a symbol cannot occupy PULLBACK all session." keyPath={`strategies.${sid}.entry.pullback_max_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Trend Stall Scans" desc="Scans without a new extreme AND without retracing into the pullback band before the leg counts as fizzled. Geometric on purpose: a score floor here would fire on scan one of every pullback and make the resumption entry unreachable." keyPath={`strategies.${sid}.entry.trend_stall_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Rolling Window" desc="Scans used for every rolling metric." keyPath={`strategies.${sid}.entry.window_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+          <FormSection title="BREAKOUT CONCESSION">
+            <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs" >
+              For a leg that keeps leading but never pauses. A looser path in, so it carries its own
+              efficiency floor and a tighter rank cap — and resumptions always win a contested slot.
+              Keep the scan count <strong>high</strong>: at 5 scans the concession armed after five
+              seconds of trending, fired, and starved the pullback path of every slot.
+            </div>
+            <SwitchField label="Breakout Entries" desc="Allow entry on a sustained leg that never pulls back. Off = pullback resumptions only." keyPath={`strategies.${sid}.entry.breakout_enabled`} config={config!} onPatch={onPatch} />
+            <InputField label="Breakout Scans" desc="Consecutive TRENDING scans, with no qualifying pullback, before a breakout may fire. 120 ≈ two minutes of sustained leadership." keyPath={`strategies.${sid}.entry.breakout_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Breakout Top K" desc="Rank cap for breakout entries — tighter than the resumption cap." keyPath={`strategies.${sid}.entry.breakout_top_k`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Breakout Min Efficiency" desc="Absolute directional-efficiency floor. The only thing preventing the loosest entry path from buying chop." keyPath={`strategies.${sid}.entry.breakout_min_eff`} config={config!} onPatch={onPatch} type="number" width="sm" />
+          </FormSection>
+          <FormSection title="COST GATE">
+            <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs" >
+              Every trade must be able to pay its own round trip. Target move ={" "}
+              <strong>max(ATR mult × leg ATR, leg fraction × current leg, floor)</strong>, expected
+              return from the live greeks on the specific strike that would be bought.{" "}
+              <strong>Calibration matters:</strong> sized against one unit of short-horizon ATR
+              (~0.4%) an ATM option returns ~4% against a ~7.8% requirement, so every candidate in
+              the universe is rejected and the strategy runs all day without firing once. The target
+              must be the <strong>leg it intends to capture</strong>, not the noise floor.
+            </div>
+            <InputField label="Cost Multiple" desc="Expected return must be at least this many times the round-trip cost (spread + charges + 2 × slippage)." keyPath={`strategies.${sid}.entry.cost_multiple`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Charges %" desc="Round-trip charges as a percent of premium: brokerage, STT, exchange, GST, stamp." keyPath={`strategies.${sid}.entry.charges_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Slippage %" desc="Modelled slippage per leg. The aggressive-limit cushion is NOT counted: the exchange fills a marketable limit at the resting order's price." keyPath={`strategies.${sid}.entry.slippage_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="ATR Multiple" desc="Target move as a multiple of the stock's longer-horizon ATR." keyPath={`strategies.${sid}.entry.atr_multiple`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Leg Fraction" desc="Target move as a fraction of the leg already travelled. Lets a stock that has proven it can travel be sized against its own demonstrated range." keyPath={`strategies.${sid}.entry.leg_fraction`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Target Floor %" desc="Absolute floor on the target move, as a percent of spot." keyPath={`strategies.${sid}.entry.target_floor_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Strike Max Spread %" desc="Strikes quoted wider than this are unselectable. A round trip pays the spread twice." keyPath={`strategies.${sid}.entry.strike_max_spread_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
           </FormSection>
           <FormSection title="SELECTION & CAPACITY">
-            <InputField label="Max Bullish Stocks" desc="Concurrent CE cap; when more qualify, the highest continuation-quality score wins the slots" keyPath={`strategies.${sid}.entry.max_bullish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
-            <InputField label="Max Bearish Stocks" desc="Concurrent PE cap (same cross-sectional selection)" keyPath={`strategies.${sid}.entry.max_bearish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
-            <SwitchField label="Allow Re-entry" desc="Allow a stock to be traded again after its position closed (fresh qualified formation only). One open position per stock either way." keyPath={`strategies.${sid}.entry.allow_reentry`} config={config!} onPatch={onPatch} />
-            <InputField label="Max Entries / Symbol / Day" desc="Daily entry budget per stock — every round trip has a fixed real cost (spread + brokerage), so trade count itself is bounded" keyPath={`strategies.${sid}.entry.max_entries_per_symbol`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Score Floor Pct" desc="Composite score percentile required at entry. With a full 50-name field the rank cap binds first — this is the guard for a DEGRADED feed, where 'top 3 of five symbols' would wave anything through." keyPath={`strategies.${sid}.entry.entry_score_pct`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Top K" desc="Cross-sectional rank required for a resumption entry." keyPath={`strategies.${sid}.entry.top_k`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Veto Pct" desc="An option family in this bottom percentile ACTIVELY contradicts the leg and blocks the trade. Absent or neutral option data never vetoes — treating absence as disagreement made half the universe untradeable." keyPath={`strategies.${sid}.entry.veto_pct`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Book Max Spread %" desc="Quotes wider than this are defensive placeholders rather than intent, and are excluded from the order-book family." keyPath={`strategies.${sid}.entry.book_max_spread_pct`} config={config!} onPatch={onPatch} type="number" suffix="%" width="sm" />
+            <InputField label="Max Bullish Stocks" desc="Concurrent CE cap; when more qualify, the highest composite score wins the slots." keyPath={`strategies.${sid}.entry.max_bullish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Max Bearish Stocks" desc="Concurrent PE cap (same cross-sectional selection)." keyPath={`strategies.${sid}.entry.max_bearish_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <SwitchField label="Allow Re-entry" desc="Allow a stock to be traded again after its position closed. One open position per stock either way, and the episode must cool first." keyPath={`strategies.${sid}.entry.allow_reentry`} config={config!} onPatch={onPatch} />
+            <InputField label="Max Entries / Symbol / Day" desc="Daily entry budget per stock — every round trip has a fixed real cost, so trade count itself is bounded." keyPath={`strategies.${sid}.entry.max_entries_per_symbol`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Max Entries / Day" desc="Total TRIAD entries per session. 0 = unlimited." keyPath={`strategies.${sid}.entry.max_entries_per_day`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Episode Release Pct" desc="Score percentile a traded symbol must fall below before it may fire again. Without this hysteresis a ranked system re-enters the same move repeatedly and compounds one wrong read." keyPath={`strategies.${sid}.entry.episode_release_pct`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Episode Release Scans" desc="Consecutive cooled scans required to release the episode." keyPath={`strategies.${sid}.entry.episode_release_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="ND Confidence Floor" desc="Absolute Net Delta at or above which flow counts as a strong reading, recorded as a confidence multiplier on the signal. 0 disables. Never affects eligibility." keyPath={`strategies.${sid}.entry.nd_confidence_floor`} config={config!} onPatch={onPatch} type="number" width="sm" />
           </FormSection>
           {entryFiltersSection(sid)}
         </>

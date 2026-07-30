@@ -59,7 +59,10 @@ def generate_signals(state: dict) -> None:
                 update_direction_metrics(state)
                 _try_bootstrap(state)
                 _process_overtake_queue(state)
-                # volume_overtake retired 2026-07-15 — superseded by TRIAD.
+                # volume_overtake retired 2026-07-15 - superseded by TRIAD.
+                # TRAP retired 2026-07-30: 3/19 directionally correct on a
+                # trending session, worse than random. Its entire lifetime
+                # profit came from one mean-reverting day.
                 _process_nd_threshold(state)
                 _process_triad(state)
                 _process_odc(state)
@@ -638,552 +641,533 @@ def _nd_threshold_exits(state: dict, rows: dict, bull_thr: float,
 
 
 # ---------------------------------------------------------------------------
-# TRIAD (S5) — price decides, flow confirms, structure vetoes
+# Shared helpers for the ranked strategies
 # ---------------------------------------------------------------------------
 
-def _process_triad(state: dict) -> None:
-    # Regimes come from triad_mod.compute_snapshot (shared with /screener/triad
-    # so the screen always shows exactly what the strategy sees):
-    #   CONFIRM_BULL/BEAR — all six signs agree → enter with the move.
-    #   TRAP_*_FIRE      — trapped crowd just cracked (DV crossed) → enter
-    #                      against the crowd, with price.
-    # Selection is cross-sectional (|DV| among qualifiers), capped by per-side
-    # concurrent capacity. First scan is naturally a seed pass (no prev data).
-    sstate  = state["strategy"]["state"]
-    tracker = sstate.setdefault("triad_tracker", {"traded": [], "last_run": 0.0})
-    now     = time.time()
-    # OI/rank deltas need a saner cadence than the 50ms signal loop.
-    if now - float(tracker.get("last_run", 0)) < 1.0:
-        return
-    tracker["last_run"] = now
+def _seconds_since_open(state: dict, now: float) -> float:
+    # Seconds since the configured market open, in IST. Negative before open.
+    now_ist = datetime.now(_IST)
+    mo = state.get("config", {}).get("market", {}).get("market_open", "09:15:00")
+    try:
+        h, m, sec = (int(x) for x in str(mo).split(":"))
+        open_t = now_ist.replace(hour=h, minute=m, second=sec, microsecond=0)
+    except (ValueError, TypeError):
+        open_t = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    return (now_ist - open_t).total_seconds()
 
-    entry_cfg = registry.strategy_cfg(state, "triad").get("entry", {})
-    max_bull  = int(entry_cfg.get("max_bullish_stocks", 2) or 0)
-    max_bear  = int(entry_cfg.get("max_bearish_stocks", 2) or 0)
-    max_per_sym = int(entry_cfg.get("max_entries_per_symbol", 2) or 0)
 
-    snap = triad_mod.compute_snapshot(state, tracker, trap_top_n=max_bull + max_bear,
-                                      now=now)
-    # Publish for the screener even when the strategy is disabled.
-    state["strategy"]["triad_snapshot"] = {"ts": now, "rows": snap}
-
-    if not registry.is_enabled(state, "triad") or not snap:
-        return
-
-    confirm_on = bool(entry_cfg.get("confirm_enabled", True))
-    trap_on    = bool(entry_cfg.get("trap_enabled", True))
-    allow_re   = bool(entry_cfg.get("allow_reentry", True))
-    traded     = set(tracker.get("traded", []))
-    snapshots_path = state["config"]["paths"]["snapshots"]
-
-    # Current triad exposure per side (concurrent capacity).
+def _strategy_capacity(state: dict, tracker: dict, strategy_id: str,
+                       now: float) -> tuple:
+    # (open_syms, open_bull, open_bear) for one strategy.
+    #
+    # Emitted-but-not-yet-visible entries count as OPEN. Without that, a signal
+    # sitting in the worker queue lets the next scan fire the same symbol again
+    # (observed 2026-07-16: ICICIBANK/HDFCBANK double fires).
     open_syms, open_bull, open_bear = set(), 0, 0
     try:
         with state["locks"]["positions"]:
             for p in state["positions"]["positions"]:
                 pdd = p.get("position_details", {})
-                if pdd.get("strategy_id") != "triad" or pdd.get("status") != "ACTIVE":
+                if pdd.get("strategy_id") != strategy_id or pdd.get("status") != "ACTIVE":
                     continue
-                open_syms.add(p.get("instrument_details", {}).get("symbol", ""))
-                if p.get("instrument_details", {}).get("option_type") == "CE":
+                idd = p.get("instrument_details", {})
+                open_syms.add(idd.get("symbol", ""))
+                if idd.get("option_type") == "CE":
                     open_bull += 1
                 else:
                     open_bear += 1
     except (KeyError, TypeError):
         pass
-
-    # Emitted-but-not-yet-visible entries also count as open (fixes the
-    # duplicate-entry race seen 2026-07-16: ICICIBANK/HDFCBANK double fires
-    # while the first order sat in the worker queue).
     pending = tracker.setdefault("pending", {})
     for s in list(pending):
-        if s in open_syms or now - pending[s] > 90:
+        if s in open_syms or now - float(pending[s] or 0) > 90:
             del pending[s]
     open_syms |= set(pending)
+    return open_syms, open_bull, open_bear
 
-    # Regimes are consumed as EVENTS, not states — v3 entry unchanged (the
-    # six-sign core + Qualified-Ignition qualifiers in compute_snapshot).
-    # Conviction lives in the six signs plus the sized-flow floor; there is
-    # deliberately NO extra persistence or net-flow-rising gate, because both
-    # over-filtered (v4) or outright killed (the 2-scan rule) this path.
-    #  - CONFIRM enters on the scan unanimity FORMS (prev regime differed).
-    #  - A TRAP episode fires once; it re-arms only after the episode ends.
-    prev_regime  = tracker.get("prev_regime", {})
-    trap_used    = tracker.setdefault("trap_used", {})
-    counts       = tracker.setdefault("entry_counts", {})
 
-    bull_c, bear_c = [], []
+def _emit_ranked_entry(state: dict, strategy_id: str, sym: str, side: str,
+                       row: dict, kind: str, extra_bias: dict, now: float,
+                       snapshots_path: str) -> bool:
+    # Shared emit path for TRIAD and ODC. Returns True when a signal was sent.
+    #
+    # The strike is FORCED to the one the cost gate priced. Letting
+    # select_instrument re-derive it from strike_reference/strike_offset would
+    # mean the gate approves one strike and the platform buys another, so the
+    # expected return the trade was justified by would not be the trade's.
+    pick = row.get("strike_pick") or {}
+    forced_strike = pick.get("strike_key", pick.get("strike"))
+    category = "GAINER" if side == "CE" else "LOSER"
+    decision = evaluate_bootstrap_entry(state, sym, category,
+                                        strategy_id=strategy_id,
+                                        forced_side=side,
+                                        forced_strike=forced_strike)
+    bias_calc = {
+        "entry_kind": kind,
+        "score": row.get("score"), "score_pct": row.get("score_pct"),
+        "rank": row.get("rank"),
+        "F1_tape": row.get("F1"), "F2_participation": row.get("F2"),
+        "F3_book": row.get("F3"), "F4_options": row.get("F4"),
+        "efficiency": row.get("eff"), "participation": row.get("part"),
+        "impact": row.get("impact"), "premium_leadership": row.get("plead"),
+        "spot": row.get("spot"), "veto": row.get("veto"),
+        "expected_return_pct": pick.get("expected_return_pct"),
+        "round_trip_cost_pct": pick.get("rt_cost_pct"),
+        "strike_spread_pct": pick.get("spread_pct"),
+        "chosen_strike": pick.get("strike"),
+    }
+    bias_calc.update(extra_bias or {})
+    bias_data = {
+        "direction": decision.direction,
+        "mode": strategy_id + "_" + kind.lower(),
+        "change_pct": float(row.get("ret_w") or 0),
+        "strength": float(row.get("score") or 0),
+        "bias_calculation": bias_calc,
+    }
+    evt = {"timestamp": now, "side": side, "regime": kind,
+           "nd": row.get("nd"), "dv": None, "da": None}
+
+    if not decision.passed:
+        with state["locks"]["signals"]:
+            state["signals"]["stats"]["total_rejected"] += 1
+        _write_rejected_csv(state, sym, category, evt, decision.reject_reason,
+                            snapshots_path, strategy_id=strategy_id)
+        return False
+
+    guard_cfg = state["config"]["strategy"].get("entry_filters", {}).get("stale_tick_guard", {})
+    with state["locks"]["market_data"]:
+        feed_ts  = state["market_data"].get("_feed_ts", 0)
+        stock_md = dict(state["market_data"]["stocks"].get(sym, {}))
+    ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
+    if not ok:
+        _write_rejected_csv(state, sym, category, evt, "STALE_TICK:" + str(reason),
+                            snapshots_path, strategy_id=strategy_id)
+        return False
+
+    signal = _build_signal(sym, category, decision, evt, now,
+                           is_bootstrap=False, bias_data=bias_data,
+                           strategy_id=strategy_id)
+    _emit_signal(state, signal)
+    _write_signal_csv(state, signal, snapshots_path)
+    return True
+
+
+# ---------------------------------------------------------------------------
+# TRIAD (S5) — pullback continuation
+# ---------------------------------------------------------------------------
+
+def _process_triad(state: dict) -> None:
+    # Buys options on a stock already in an established directional leg, at the
+    # moment that leg RESUMES after a healthy pause.
+    #
+    # An ATM option returns roughly 10% for a 1% underlying move, so a stock
+    # travelling 3% offers several sufficient entries. Entering late WITH
+    # confirmation therefore beats entering early on prediction: the leverage
+    # already supplies the return from the remaining move, while precision is
+    # what protects against the ~2.5% round-trip cost.
+    #
+    # Selection is a PERCENTILE RANK of a composite over four independent
+    # signal families (strategy/scoring.py), never a chain of mandatory
+    # conditions — each additional AND multiplies the surviving population down
+    # and ends up selecting whoever satisfied every gate at once, which is
+    # close to uncorrelated with the size of the subsequent move. That is what
+    # the six-sign unanimity design got wrong.
+    sstate  = state["strategy"]["state"]
+    tracker = sstate.setdefault("triad_tracker", {"traded": [], "last_run": 0.0})
+    now     = time.time()
+    last    = float(tracker.get("last_run", 0) or 0)
+    if now - last < 1.0:                 # ~1s scan cadence, not the 50ms loop
+        return
+    tracker["last_run"] = now
+
+    cfg       = registry.strategy_cfg(state, "triad")
+    entry_cfg = dict(cfg.get("entry", {}) or {})
+    snap = triad_mod.compute_snapshot(state, tracker, entry_cfg, now=now)
+    # Publish for the screener even when the strategy is disabled, so the screen
+    # always shows exactly what the strategy sees.
+    state["strategy"]["triad_snapshot"] = {"ts": now, "rows": snap}
+
+    # Exits run even when the strategy is disabled: positions already open must
+    # still be managed. (Previously a mid-session disable orphaned them to the
+    # position monitor's hard stops alone.)
+    _triad_exits(state, snap, now, tracker)
+
+    if not registry.is_enabled(state, "triad") or not snap:
+        return
+
+    max_bull    = int(entry_cfg.get("max_bullish_stocks", 3) or 0)
+    max_bear    = int(entry_cfg.get("max_bearish_stocks", 3) or 0)
+    max_per_sym = int(entry_cfg.get("max_entries_per_symbol", 3) or 0)
+    max_daily   = int(entry_cfg.get("max_entries_per_day", 0) or 0)
+    allow_re    = bool(entry_cfg.get("allow_reentry", True))
+    breakout_on = bool(entry_cfg.get("breakout_enabled", True))
+    nd_top      = float(entry_cfg.get("nd_confidence_floor", 0) or 0)
+
+    traded = set(tracker.get("traded", []))
+    counts = tracker.setdefault("entry_counts", {})
+    day_n  = int(tracker.get("entries_today", 0) or 0)
+    if max_daily and day_n >= max_daily:
+        return
+
+    snapshots_path = state["config"]["paths"]["snapshots"]
+    open_syms, open_bull, open_bear = _strategy_capacity(state, tracker, "triad", now)
+
+    bull, bear = [], []
     for sym, r in snap.items():
-        reg = r["regime"]
-        if not reg.startswith("TRAP"):
-            trap_used.pop(sym, None)   # episode over → re-arm
+        resume = bool(r.get("entry_ready"))
+        brk    = bool(r.get("breakout_ready")) and breakout_on
+        if not (resume or brk):
+            continue
         if sym in open_syms or (not allow_re and sym in traded):
             continue
         if max_per_sym > 0 and counts.get(sym, 0) >= max_per_sym:
             continue
-        # v3 semantics restored: CONFIRM fires the scan unanimity FORMS.
-        # The 2-consecutive-scan requirement added 2026-07-25 structurally
-        # killed this path (v3's qualifiers are single-scan EVENTS - a wall
-        # breach is true on exactly the crossing tick and cannot be true twice
-        # running), producing 0 CONFIRM entries across four sessions.
-        if confirm_on and reg == "CONFIRM_BULL" and prev_regime.get(sym) != "CONFIRM_BULL":
-            bull_c.append((sym, r, "CONFIRM"))
-        elif confirm_on and reg == "CONFIRM_BEAR" and prev_regime.get(sym) != "CONFIRM_BEAR":
-            bear_c.append((sym, r, "CONFIRM"))
-        elif trap_on and reg == "TRAP_CE_FIRE" and not trap_used.get(sym):
-            bull_c.append((sym, r, "TRAP"))
-        elif trap_on and reg == "TRAP_PE_FIRE" and not trap_used.get(sym):
-            bear_c.append((sym, r, "TRAP"))
-    tracker["prev_regime"] = {sym: r["regime"] for sym, r in snap.items()}
+        kind = "RESUME" if resume else "BREAKOUT"
+        (bull if (r.get("dir") or 0) > 0 else bear).append((sym, r, kind))
 
-    # Cross-sectional selection: highest continuation-quality score first
-    # (efficiency z + breach/frontier bonuses), fill remaining slots.
-    key = lambda t: float(t[1].get("q_score") or 0)
-    picks = [(s, r, k, "CE") for s, r, k in sorted(bull_c, key=key, reverse=True)[:max(0, max_bull - open_bull)]] \
-          + [(s, r, k, "PE") for s, r, k in sorted(bear_c, key=key, reverse=True)[:max(0, max_bear - open_bear)]]
+    # RESUME outranks BREAKOUT regardless of score. The pullback entry has a
+    # tighter structural stop and a better fill; the breakout path is only a
+    # concession for legs that never pause. Ranking by score alone let a
+    # breakout consume the slot a resumption would have used, and since a
+    # breakout arms while the leg is still running it always got there first.
+    key = lambda t: (0 if t[2] == "RESUME" else 1,
+                     -float(t[1].get("score") or 0))
+    picks = [(s, r, k, "CE") for s, r, k in
+             sorted(bull, key=key)[:max(0, max_bull - open_bull)]] \
+          + [(s, r, k, "PE") for s, r, k in
+             sorted(bear, key=key)[:max(0, max_bear - open_bear)]]
 
     for sym, r, kind, side in picks:
-        category = "GAINER" if side == "CE" else "LOSER"
-        decision = evaluate_bootstrap_entry(state, sym, category,
-                                            strategy_id="triad", forced_side=side)
-        bias_data = {
-            "direction": decision.direction, "mode": "triad_" + kind.lower(),
-            "change_pct": float(r.get("change_pct") or 0), "strength": float(r.get("q_score") or 0),
-            "bias_calculation": {
-                "regime": r["regime"], "entry_kind": kind,
-                "spot": r["spot"], "vwap": r["vwap"], "rank": r["rank"],
-                "rank_vel": r["rank_vel"], "nd": r["nd"], "dv": r["dv"], "da": r["da"],
-                "eff_z": r.get("eff_z"), "z_slope": r.get("z_slope"),
-                "q_score": r.get("q_score"),
-                "frontier": bool(r.get("frontier_bull") if side == "CE" else r.get("frontier_bear")),
-                "commitment": bool(r.get("commit_bull") if side == "CE" else r.get("commit_bear")),
-                "wall_breach": bool(r.get("breach_bull") if side == "CE" else r.get("breach_bear")),
-                "floor_forming": r["floor"], "ceiling_forming": r["ceiling"],
-            },
+        if max_daily and day_n >= max_daily:
+            break
+        extra = {
+            "state": r.get("state"),
+            "leg_origin": r.get("leg_origin"),
+            "leg_extreme": r.get("leg_extreme"),
+            "pullback_extreme": r.get("pb_extreme"),
+            "pullback_volume_lighter": r.get("pb_vol_ok"),
+            "atr_leg_pct": r.get("atr_leg"),
+            # Recorded for observability only — configured sizing is unchanged.
+            "confidence": triad_mod.confidence(r, nd_top),
         }
-        evt = {"timestamp": now, "nd": r["nd"], "dv": r["dv"], "da": r["da"],
-               "side": side, "regime": r["regime"]}
+        if not _emit_ranked_entry(state, "triad", sym, side, r, kind, extra,
+                                  now, snapshots_path):
+            continue
 
-        if decision.passed:
-            guard_cfg = state["config"]["strategy"].get("entry_filters", {}).get("stale_tick_guard", {})
-            with state["locks"]["market_data"]:
-                feed_ts  = state["market_data"].get("_feed_ts", 0)
-                stock_md = dict(state["market_data"]["stocks"].get(sym, {}))
-            ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
-            if not ok:
-                _write_rejected_csv(state, sym, category, evt,
-                                    f"STALE_TICK:{reason}", snapshots_path,
-                                    strategy_id="triad")
-                continue
-            signal = _build_signal(sym, category, decision, evt, now,
-                                   is_bootstrap=False, bias_data=bias_data,
-                                   strategy_id="triad")
-            _emit_signal(state, signal)
-            _write_signal_csv(state, signal, snapshots_path)
-            traded.add(sym)
-            open_syms.add(sym)
-            pending[sym] = now                       # counts as open until visible
-            counts[sym] = counts.get(sym, 0) + 1     # per-symbol daily budget
-            # Thesis line: the level that ignited the trade. For a breach entry
-            # the breached wall strike; otherwise the frontier price at entry.
-            # Falling back through it = thesis dead (structural stop).
-            level = float(r.get("ce_wall") or 0) if (side == "CE" and r.get("breach_bull")) else \
-                    float(r.get("pe_wall") or 0) if (side == "PE" and r.get("breach_bear")) else \
-                    float(r.get("spot") or 0)
-            tracker.setdefault("ignition", {})[sym] = {"side": side, "level": level}
-            if kind == "TRAP":
-                trap_used[sym] = True                # one fire per episode
-            if side == "CE":
-                open_bull += 1
-            else:
-                open_bear += 1
-            _log.info(f"TRIAD {kind} {sym} → {side} (regime={r['regime']}, "
-                      f"dv={r.get('dv')}, rank={r.get('rank')})")
+        traded.add(sym)
+        open_syms.add(sym)
+        tracker.setdefault("pending", {})[sym] = now
+        counts[sym] = counts.get(sym, 0) + 1
+        day_n += 1
+        # One entry per episode: the symbol cannot re-fire until its score has
+        # genuinely cooled. Without this a ranked system re-enters the same move
+        # repeatedly and compounds one wrong read.
+        triad_mod.mark_episode(tracker, sym)
+        # Structural stop level, derived from the trade's own event: the
+        # pullback extreme for a resumption (the low the move resumed from),
+        # the leg origin for a breakout.
+        level = float(r.get("pb_extreme") or 0) if kind == "RESUME" \
+            else float(r.get("leg_origin") or 0)
+        if level <= 0:
+            level = float(r.get("spot") or 0)
+        tracker.setdefault("levels", {})[sym] = {"side": side, "level": level}
+        if side == "CE":
+            open_bull += 1
         else:
-            with state["locks"]["signals"]:
-                state["signals"]["stats"]["total_rejected"] += 1
-            _write_rejected_csv(state, sym, category, evt,
-                                decision.reject_reason, snapshots_path,
-                                strategy_id="triad")
+            open_bear += 1
+        _log.info("TRIAD %s %s -> %s (score=%.3f pct=%.2f rank=%s ER=%s%% cost=%s%%)"
+                  % (kind, sym, side, float(r.get("score") or 0),
+                     float(r.get("score_pct") or 0), r.get("rank"),
+                     (r.get("strike_pick") or {}).get("expected_return_pct"),
+                     (r.get("strike_pick") or {}).get("rt_cost_pct")))
 
     tracker["traded"] = sorted(traded)
-    _triad_exits(state, snap, now, tracker)
+    tracker["entries_today"] = day_n
 
 
 def _triad_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
-    # v4 exits — exactly TWO signal exits, both keyed to LEVELS/STRUCTURE,
-    # never to per-tick derivatives (dv flips sign on nearly every scan for
-    # thin option flow; keying an exit to it produced 2-6s holds that cut a
-    # +56% MFE trade at +4% on 2026-07-23):
-    #   1. Thesis break — spot back through the ignition level (the breached
-    #      wall strike, or the frontier price that fired the entry). A price
-    #      level derived from the trade's own event, not a % or a clock.
-    #   2. Premium divergence — spot keeps making favorable extremes while
-    #      the option's own premium fails to follow (2 consecutive): the
-    #      options market is fading the move; exit into strength.
-    # Signal exits respect exit.min_hold_seconds (a v2-era config key the v3
-    # stamper silently ignored — that was a bug). Hard SL / trailing / EOD
-    # run in the position monitor from second zero and are never delayed.
-    exit_cfg  = registry.strategy_cfg(state, "triad").get("exit", {})
-    on_thesis = bool(exit_cfg.get("exit_on_thesis_break", True))
-    on_pdiv   = bool(exit_cfg.get("exit_on_premium_divergence", True))
-    min_hold  = float(exit_cfg.get("min_hold_seconds", 0) or 0)
-    # Both signal exits get a NOISE BUFFER so they fire on a real break, not on
-    # a single tick of spread/quote bounce (2026-07-24: thesis break fired at
-    # spot 0.07% below entry, premium divergence at 0.13% off the high — both
-    # were quote noise, and min_hold then held the dead trade 5 min before
-    # dumping it red). Buffers are % and configurable.
-    mom_scans  = int(exit_cfg.get("momentum_grace_scans", 45) or 0)
-    mom_mfe    = float(exit_cfg.get("momentum_min_mfe_pct", 2.0) or 0)
-    thesis_buf = float(exit_cfg.get("thesis_break_buffer_pct", 0.25) or 0) / 100.0
-    pdiv_dd    = float(exit_cfg.get("premium_div_drawdown_pct", 3.0) or 0) / 100.0
-    pdiv_scans = int(exit_cfg.get("premium_div_min_scans", 3) or 1)
-    if not (on_thesis or on_pdiv):
+    # Exactly TWO signal exits, both keyed to STRUCTURE, never to a per-tick
+    # derivative. Thin option flow flips dv's sign on nearly every scan, and
+    # keying an exit to it produced 2-6s holds that cut a +56% MFE trade at +4%
+    # (2026-07-23).
+    #
+    #   1. Structure break — spot back through the level the entry was built
+    #      on: the pullback extreme for a resumption, the leg origin for a
+    #      breakout. If price is back below the low the move resumed from, the
+    #      thing that was bought did not happen.
+    #   2. Momentum collapse — the symbol's cross-sectional score AND its
+    #      participation both fall away for several consecutive scans: the move
+    #      has stopped being the market's business. Requires BOTH, and several
+    #      scans, so a single quiet tick cannot trigger it.
+    #
+    # Deliberately absent: the "ignition failed" MFE-within-N-scans exit. It
+    # demanded +2% inside ~46s against a ~1.9% spread and produced 36 trades
+    # with 0 winners on 2026-07-27, firing before min_hold could apply.
+    #
+    # SL / trailing / target / EOD run in the position monitor from fill and are
+    # never delayed by any of this.
+    exit_cfg  = registry.strategy_cfg(state, "triad").get("exit", {}) or {}
+    on_struct = bool(exit_cfg.get("exit_on_structure_break", True))
+    on_fade   = bool(exit_cfg.get("exit_on_momentum_collapse", True))
+    if not (on_struct or on_fade):
         return
-    ignition = tracker.setdefault("ignition", {})
-    ex_track = tracker.setdefault("exit_track", {})
+    min_hold  = float(exit_cfg.get("min_hold_seconds", 0) or 0)
+    buf       = float(exit_cfg.get("structure_break_buffer_pct", 0.25) or 0) / 100.0
+    fade_pct  = float(exit_cfg.get("collapse_score_pct", 0.40) or 0)
+    fade_part = float(exit_cfg.get("collapse_participation", 0.80) or 0)
+    fade_n    = int(exit_cfg.get("collapse_min_scans", 5) or 1)
+
+    levels = tracker.setdefault("levels", {})
+    ex     = tracker.setdefault("exit_track", {})
     try:
+        active = set()
         with state["locks"]["positions"]:
-            active_syms = set()
             for pos in state["positions"]["positions"]:
                 pdd = pos.get("position_details", {})
                 if pdd.get("strategy_id") != "triad" or pdd.get("status") != "ACTIVE":
                     continue
-                sym  = pos.get("instrument_details", {}).get("symbol", "")
-                side = pos.get("instrument_details", {}).get("option_type", "")
-                active_syms.add(sym)
+                idd  = pos.get("instrument_details", {})
+                sym  = idd.get("symbol", "")
+                side = idd.get("option_type", "")
+                active.add(sym)
                 if pos.get("exit_details", {}).get("trigger") is not None:
                     continue
                 r = snap.get(sym)
                 if r is None:
                     continue
-                spot = float(r.get("spot") or 0)
+                spot  = float(r.get("spot") or 0)
                 stats = pos.get("position_stats", {})
-                # Mark at MID (set by monitor_position); fall back to LTP.
-                opt  = float(stats.get("current_mark") or stats.get("current_ltp") or 0)
-                held = float(stats.get("holding_time_seconds") or 0)
+                opt   = float(stats.get("current_mark") or stats.get("current_ltp") or 0)
+                held  = float(stats.get("holding_time_seconds") or 0)
+                d     = 1 if side == "CE" else -1
 
-                # Track favorable spot extreme + option premium high since
-                # entry (needed regardless of min_hold so the reference is
-                # honest from the first scans).
-                t = ex_track.setdefault(sym, {"ext": spot, "opt_hi": opt, "div": 0})
-                new_ext = (spot > t["ext"]) if side == "CE" else (spot < t["ext"])
-                if new_ext:
-                    t["ext"] = spot
-                if opt > 0 and opt >= t["opt_hi"]:
-                    t["opt_hi"] = opt
-                    t["div"] = 0            # premium confirmed the move (new high)
-                elif new_ext and opt > 0 and opt < t["opt_hi"] * (1.0 - pdiv_dd):
-                    t["div"] += 1           # spot advanced, premium MEANINGFULLY behind
-
-                # RAPID-MOMENTUM ASSURANCE: TRIAD enters on ignition, so a
-                # real ignition shows favourable progress QUICKLY. If the trade
-                # has not printed at least momentum_min_mfe_pct within
-                # momentum_grace_scans scans the ignition failed - leave now
-                # rather than holding a dead position to min_hold (2026-07-27:
-                # 12 trades sat the full 300s and were then dumped red).
-                t["scans"] = t.get("scans", 0) + 1
-                mfe = float(stats.get("max_favorable_move") or 0)
-                if mom_scans > 0 and t["scans"] >= mom_scans and mfe < mom_mfe:
-                    exd = pos["exit_details"]
-                    exd["trigger"] = "TRIAD_EXIT"
-                    exd["trigger_time_epoch"] = now
-                    exd["trigger_price"] = opt
-                    _log.info("TRIAD exit stamped: %s %s - ignition failed "
-                              "(MFE %.2f%% < %.2f%% after %d scans)"
-                              % (sym, side, mfe, mom_mfe, t["scans"]))
-                    continue
+                # Track the fade counter regardless of min_hold so the count is
+                # honest from the first scans rather than starting late.
+                t    = ex.setdefault(sym, {"fade": 0})
+                sp   = float(r.get("score_pct") or 0)
+                part = r.get("part")
+                if sp < fade_pct and (part is None or part < fade_part):
+                    t["fade"] = t.get("fade", 0) + 1
+                else:
+                    t["fade"] = 0
 
                 if held < min_hold:
-                    continue                # grace period for SIGNAL exits only
+                    continue             # grace for SIGNAL exits only
 
-                ign   = ignition.get(sym) or {}
-                level = float(ign.get("level") or 0)
-                flipped = False
-                if on_thesis and level > 0 and spot > 0 and (
-                        (side == "CE" and spot < level * (1.0 - thesis_buf)) or
-                        (side == "PE" and spot > level * (1.0 + thesis_buf))):
-                    flipped, why = True, f"thesis break (spot {spot:.2f} vs ignition {level:.2f})"
-                elif on_pdiv and t["div"] >= pdiv_scans:
-                    flipped, why = True, ("premium divergence (spot advancing, "
-                                          f"option {opt:.2f} < high {t['opt_hi']:.2f})")
-                if flipped:
+                lvl = float((levels.get(sym) or {}).get("level") or 0)
+                why = ""
+                if on_struct and lvl > 0 and spot > 0 and (
+                        (d > 0 and spot < lvl * (1.0 - buf)) or
+                        (d < 0 and spot > lvl * (1.0 + buf))):
+                    why = "structure break (spot %.2f through level %.2f)" % (spot, lvl)
+                elif on_fade and t.get("fade", 0) >= fade_n:
+                    why = ("momentum collapse (score pct %.2f, participation %s, "
+                           "%d scans)" % (sp, part, t["fade"]))
+                if why:
                     exd = pos["exit_details"]
                     exd["trigger"] = "TRIAD_EXIT"
                     exd["trigger_time_epoch"] = now
                     exd["trigger_price"] = opt
-                    _log.info(f"TRIAD exit stamped: {sym} {side} — {why}")
-            # Drop per-position state for symbols no longer active.
-            for s in list(ignition):
-                if s not in active_syms and s not in tracker.get("pending", {}):
-                    del ignition[s]
-            for s in list(ex_track):
-                if s not in active_syms:
-                    del ex_track[s]
+                    _log.info("TRIAD exit stamped: %s %s - %s" % (sym, side, why))
+
+        for s in list(levels):
+            if s not in active and s not in tracker.get("pending", {}):
+                del levels[s]
+        for s in list(ex):
+            if s not in active:
+                del ex[s]
     except Exception as e:
-        _log.warning(f"triad exit stamping failed: {e}")
+        _log.warning("triad exit stamping failed: %s" % e)
 
 
 # ---------------------------------------------------------------------------
-# ODC (S6) - Opening Drive Capture, "the new bootstrap"
+# ODC (S6) — Opening Drive Capture
 # ---------------------------------------------------------------------------
-
-def _odc_prem_delta(state: dict, tracker: dict, mo_epoch: float) -> dict:
-    """Per-symbol (d_ce, d_pe): premium change summed over FRESH legs only.
-
-    Each leg is baselined at ITS OWN first post-open tick, not at a shared
-    scan-1 snapshot. This is deliberate:
-      * illiquid strikes carry stale pre-open prints - baselining the raw
-        chain sum would bake those into the reference;
-      * the subscribed leg set can change inside the window - a new leg
-        appearing would look like a premium jump on a summed baseline.
-    Per-leg baselines make the measure stale-proof and composition-safe: a
-    leg contributes 0 until it has moved from its own first real print.
-    """
-    legbase = tracker.setdefault("leg_base", {})
-    out = {}
-    with state["locks"]["market_data"]:
-        options = state["market_data"]["options"]
-        for sym, chains in options.items():
-            d_ce = d_pe = 0.0
-            for side in ("CE", "PE"):
-                acc = 0.0
-                for strike, leg in chains.get(side, {}).items():
-                    ltpc = leg.get("ltpc", {}) or {}
-                    ltp = float(ltpc.get("ltp", 0) or 0)
-                    if ltp <= 0:
-                        continue
-                    if not _tick_is_fresh(ltpc.get("ltt", 0), mo_epoch):
-                        continue          # stale print - never counted
-                    key = (sym, side, strike)
-                    b = legbase.get(key)
-                    if b is None:
-                        legbase[key] = ltp   # first fresh print = this leg's base
-                        continue             # contributes 0 on its baseline scan
-                    acc += ltp - b
-                if side == "CE":
-                    d_ce = acc
-                else:
-                    d_pe = acc
-            out[sym] = (d_ce, d_pe)
-    return out
-
 
 def _process_odc(state: dict) -> None:
-    # Observes all 50 stocks live inside the entry window after market open
-    # and enters only candidates that LOCK: cross-sectional momentum gates
-    # (efficiency / displacement / flow intensity all above the field) AND
-    # three-vote direction unanimity AND scan persistence. Event-driven -
-    # a candidate fires the scan it locks (earliest ~3-5s). If nothing
-    # qualifies before the window closes, ODC trades nothing that day.
-    if not registry.is_enabled(state, "odc"):
-        return
+    # Buys options on the few stocks whose opening move is a genuine,
+    # participated, one-directional break out of the opening range.
+    #
+    # The opening auction leaves unfinished business: an unbalanced open leaves
+    # residual demand that must transact in the first minutes of continuous
+    # trading, and that transaction is what this trades.
+    #
+    # Separate from TRIAD because session VWAP, session ATR and per-stock volume
+    # baselines are not statistically meaningful in the first minutes — anything
+    # anchored to them is measuring noise before ~09:30. ODC substitutes
+    # references that ARE valid at the open (see strategy/odc.py) and hands the
+    # session over at the window's end.
+    #
+    # The window is a DEADLINE, not a delay: a stock that qualifies at +20s is
+    # entered at +20s.
     sstate  = state["strategy"]["state"]
-    tracker = sstate.setdefault("odc_tracker", {"entered": [], "done": False,
-                                                "last_run": 0.0})
-    now = time.time()
-    if now - float(tracker.get("last_run", 0)) < 1.0:   # ~1s scan cadence
+    tracker = sstate.setdefault("odc_tracker", {"entered": [], "last_run": 0.0})
+    now  = time.time()
+    last = float(tracker.get("last_run", 0) or 0)
+    if now - last < 1.0:
         return
+    # Real elapsed time between scans, so volume RATES are correct even when the
+    # loop stalls. Clamped: a first scan or a long stall must not divide by a
+    # nonsense interval.
+    dt = min(max(now - last, 0.2), 5.0) if last else 1.0
     tracker["last_run"] = now
 
-    entry_cfg  = registry.strategy_cfg(state, "odc").get("entry", {})
-    window     = float(entry_cfg.get("entry_window_seconds", 60) or 60)
-    min_scans  = int(entry_cfg.get("min_confirm_scans", 3) or 1)
-    max_stocks = int(entry_cfg.get("max_stocks", 3) or 0)
-
-    now_ist = datetime.now(_IST)
-    mo = state.get("config", {}).get("market", {}).get("market_open", "09:15:00")
-    try:
-        h, m, sec = (int(x) for x in mo.split(":"))
-        open_t = now_ist.replace(hour=h, minute=m, second=sec, microsecond=0)
-    except Exception:
-        open_t = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
-    ssos = (now_ist - open_t).total_seconds()
-    mo_epoch = open_t.timestamp()
-
-    # Exits run for the whole session, not just inside the window.
-    _odc_exits(state, now, tracker)
-
-    if ssos < 0:
-        return
+    cfg       = registry.strategy_cfg(state, "odc")
+    entry_cfg = dict(cfg.get("entry", {}) or {})
+    ssos = _seconds_since_open(state, now)
 
     # The SCAN runs all session so the screener is always live and truthful.
-    # Only ENTRIES are window/latch-gated below. (Pre-v2 the done-latch also
-    # froze the scan, so /screener/odc silently served a days-old snapshot —
-    # observed 2026-07-22/23 still showing Jul-20 09:15:59.)
-    with state["locks"]["market_data"]:
-        stocks = {sym: {"ltp": d.get("ltp"), "open": d.get("open"),
-                        "prev_close": d.get("prev_close"),
-                        "volume": d.get("volume")}
-                  for sym, d in state["market_data"]["stocks"].items()}
-        flow = {sym: {"dv": r.get("dv")} for sym, r in
-                state["market_data"].get("option_flow", {}).get("rows", {}).items()}
-    prem_delta = _odc_prem_delta(state, tracker, mo_epoch)
-
-    min_eff = float(entry_cfg.get("min_efficiency", 0.65) or 0)
-    prog = int(entry_cfg.get("progress_scans", 3) or 0)
-    scan = odc_mod.compute_scan(stocks, flow, prem_delta, tracker, min_scans,
-                                min_eff, prog)
+    # Only ENTRIES are window-gated. (Pre-v2 a done-latch froze the scan too and
+    # /screener/odc silently served a days-old snapshot for two sessions.)
+    snap = odc_mod.compute_snapshot(state, tracker, entry_cfg, ssos, now=now, dt=dt)
     state["strategy"]["odc_snapshot"] = {"ts": now, "ssos": round(ssos, 1),
-                                         "rows": scan}
-    if not scan or tracker.get("done"):
+                                         "rows": snap}
+    _odc_exits(state, snap, now, tracker)
+
+    if not registry.is_enabled(state, "odc") or not snap or ssos < 0:
         return
-    if ssos > window:
-        tracker["done"] = True
-        _log.info("ODC window closed (%.0fs) - entries taken: %d"
-                  % (window, len(tracker.get("entered", []))))
-        return
+
+    max_entries = int(entry_cfg.get("max_entries", 6) or 0)
+    max_conc    = int(entry_cfg.get("max_concurrent", 3) or 0)
+    max_per_dir = int(entry_cfg.get("max_per_direction", 2) or 0)
+    nd_top      = float(entry_cfg.get("nd_confidence_floor", 0) or 0)
 
     entered = set(tracker.get("entered", []))
-    slots = max(0, max_stocks - len(entered))
-    if slots <= 0:
+    if max_entries and len(entered) >= max_entries:
         return
-    locked = sorted((r for r in scan.values()
-                     if r["locked"] and r["symbol"] not in entered),
-                    key=lambda r: -float(r.get("q_score") or 0))[:slots]
+
     snapshots_path = state["config"]["paths"]["snapshots"]
+    open_syms, open_bull, open_bear = _strategy_capacity(state, tracker, "odc", now)
 
-    for r in locked:
+    cands = sorted((r for r in snap.values()
+                    if r.get("entry_ready") and r["symbol"] not in open_syms),
+                   key=lambda r: -float(r.get("score") or 0))
+
+    for r in cands:
+        if max_entries and len(entered) >= max_entries:
+            break
+        if max_conc and (open_bull + open_bear) >= max_conc:
+            break
         sym  = r["symbol"]
-        side = "CE" if r["direction"] > 0 else "PE"
-        category = "GAINER" if side == "CE" else "LOSER"
-        decision = evaluate_bootstrap_entry(state, sym, category,
-                                            strategy_id="odc", forced_side=side)
-        bias_data = {
-            "direction": decision.direction, "mode": "odc_votes",
-            "change_pct": float(r.get("ret_pct") or 0),
-            "strength": float(r.get("q_score") or 0),
-            "bias_calculation": {
-                "entry_kind": "ODC_LOCK", "votes": list(r.get("votes") or ()),
-                "eff": r.get("eff"), "eff_z": r.get("eff_z"),
-                "ret_z": r.get("ret_z"), "dv_z": r.get("dv_z"),
-                "prem_div": r.get("prem_div"), "streak": r.get("streak"),
-                "q_score": r.get("q_score"), "open_price": r.get("open"),
-                "seconds_since_open": round(ssos, 1),
-            },
+        side = "CE" if (r.get("dir") or 0) > 0 else "PE"
+        if max_per_dir and (open_bull if side == "CE" else open_bear) >= max_per_dir:
+            continue
+        extra = {
+            "or_high": r.get("or_hi"), "or_low": r.get("or_lo"),
+            "or_width_pct": r.get("or_width_pct"),
+            "escape": r.get("escape"), "break_direction": r.get("d_break"),
+            "opening_volume_baseline": r.get("base_rate"),
+            "seconds_since_open": round(ssos, 1),
+            "confidence": odc_mod.confidence(r, nd_top),
         }
-        evt = {"timestamp": now, "side": side, "regime": "ODC_LOCK",
-               "dv": r.get("dv"), "nd": None, "da": None}
+        if not _emit_ranked_entry(state, "odc", sym, side, r, "ODC_BREAK",
+                                  extra, now, snapshots_path):
+            continue
 
-        if decision.passed:
-            guard_cfg = state["config"]["strategy"].get("entry_filters", {}).get("stale_tick_guard", {})
-            with state["locks"]["market_data"]:
-                feed_ts  = state["market_data"].get("_feed_ts", 0)
-                stock_md = dict(state["market_data"]["stocks"].get(sym, {}))
-            ok, reason, _ = entry_data_is_valid(decision.option, stock_md, feed_ts, guard_cfg)
-            if not ok:
-                _write_rejected_csv(state, sym, category, evt,
-                                    "STALE_TICK:" + str(reason), snapshots_path,
-                                    strategy_id="odc")
-                continue
-            signal = _build_signal(sym, category, decision, evt, now,
-                                   is_bootstrap=False, bias_data=bias_data,
-                                   strategy_id="odc")
-            _emit_signal(state, signal)
-            _write_signal_csv(state, signal, snapshots_path)
-            entered.add(sym)   # also the pending guard - no duplicate fires
-            _log.info("ODC LOCK %s -> %s @ +%.0fs (q=%s votes=%s eff_z=%s)"
-                      % (sym, side, ssos, r.get("q_score"), r.get("votes"),
-                         r.get("eff_z")))
+        entered.add(sym)
+        open_syms.add(sym)
+        tracker.setdefault("pending", {})[sym] = now
+        odc_mod.mark_entry(tracker, sym)
+        # Structural stop: the FAR side of the opening range. A long that trades
+        # back through the range low has had its premise fully retraced.
+        lvl = float(r.get("or_lo") or 0) if side == "CE" else float(r.get("or_hi") or 0)
+        tracker.setdefault("levels", {})[sym] = {"side": side, "level": lvl}
+        if side == "CE":
+            open_bull += 1
         else:
-            with state["locks"]["signals"]:
-                state["signals"]["stats"]["total_rejected"] += 1
-            _write_rejected_csv(state, sym, category, evt,
-                                decision.reject_reason, snapshots_path,
-                                strategy_id="odc")
+            open_bear += 1
+        _log.info("ODC BREAK %s -> %s @ +%.0fs (score=%.3f rank=%s part=%s "
+                  "esc=%s ER=%s%%)"
+                  % (sym, side, ssos, float(r.get("score") or 0), r.get("rank"),
+                     r.get("part"), r.get("escape"),
+                     (r.get("strike_pick") or {}).get("expected_return_pct")))
+
     tracker["entered"] = sorted(entered)
 
 
-def _odc_exits(state: dict, now: float, tracker: dict = None) -> None:
-    # v2 exits — TWO signal exits, deliberately LOOSE (ODC rides violent
-    # opening momentum; a tight exit clips exactly the burst it is there to
-    # capture). Both keyed to LEVELS, never per-tick derivatives.
-    #   1. Drive break — spot back through its session OPEN, minus an
-    #      OPENING-VOLATILITY buffer. The open minutes are the most volatile
-    #      of the day and ODC's best entries DIP below the open before they
-    #      rip (dip-then-rip); a bare "spot < open" exit would stop those out
-    #      at the worst moment. The buffer scales with the stock's own opening
-    #      range, so a normal opening wiggle is tolerated and only a genuine
-    #      full reversal (dip deeper than the open's own volatility) exits.
-    #   2. Premium divergence — spot makes new favorable extremes while the
-    #      option's premium gives back a MEANINGFUL amount from its high, held
-    #      for several scans. Exit into strength, not on quote noise.
-    # SL / trailing / EOD run in the position monitor from fill.
-    exit_cfg = registry.strategy_cfg(state, "odc").get("exit", {})
-    on_drive = bool(exit_cfg.get("exit_on_drive_break",
-                                 exit_cfg.get("exit_on_thesis_break", True)))
-    on_pdiv  = bool(exit_cfg.get("exit_on_premium_divergence", True))
-    drive_min = float(exit_cfg.get("drive_break_buffer_pct", 0.5) or 0) / 100.0
-    drive_vm  = float(exit_cfg.get("drive_break_vol_mult", 0.5) or 0)
-    pdiv_dd   = float(exit_cfg.get("premium_div_drawdown_pct", 5.0) or 0) / 100.0
-    pdiv_scans = int(exit_cfg.get("premium_div_min_scans", 4) or 1)
-    if not (on_drive or on_pdiv):
+def _odc_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
+    # TWO signal exits, deliberately LOOSER than TRIAD's: ODC rides violent
+    # opening momentum and a tight exit clips exactly the burst it exists to
+    # capture. Both keyed to levels/structure, never per-tick derivatives.
+    #
+    #   1. Structure break — spot returns through the FAR side of the opening
+    #      range. Note this tolerates a dip back INTO the range: ODC's best
+    #      entries frequently dip before they run (dip-then-rip), and a bare
+    #      "back below the break level" rule stops those out at the worst
+    #      possible moment.
+    #   2. Participation collapse — participation below its opening baseline
+    #      AND score below the field median, for several consecutive scans.
+    #
+    # SL / trailing / target / EOD run in the position monitor from fill.
+    exit_cfg  = registry.strategy_cfg(state, "odc").get("exit", {}) or {}
+    on_struct = bool(exit_cfg.get("exit_on_structure_break", True))
+    on_fade   = bool(exit_cfg.get("exit_on_participation_collapse", True))
+    if not (on_struct or on_fade):
         return
-    ex_track = tracker.setdefault("exit_track", {}) if tracker is not None else {}
+    min_hold  = float(exit_cfg.get("min_hold_seconds", 0) or 0)
+    buf       = float(exit_cfg.get("structure_break_buffer_pct", 0.25) or 0) / 100.0
+    fade_pct  = float(exit_cfg.get("collapse_score_pct", 0.50) or 0)
+    fade_part = float(exit_cfg.get("collapse_participation", 1.00) or 0)
+    fade_n    = int(exit_cfg.get("collapse_min_scans", 8) or 1)
+
+    levels = tracker.setdefault("levels", {})
+    ex     = tracker.setdefault("exit_track", {})
     try:
-        with state["locks"]["positions"]:
-            todo = [p for p in state["positions"]["positions"]
-                    if p.get("position_details", {}).get("strategy_id") == "odc"
-                    and p.get("position_details", {}).get("status") == "ACTIVE"
-                    and p.get("exit_details", {}).get("trigger") is None]
-        if not todo:
-            for s in list(ex_track):
-                del ex_track[s]
-            return
-        with state["locks"]["market_data"]:
-            stocks = {sy: (d.get("ltp"), d.get("open")) for sy, d in
-                      state["market_data"]["stocks"].items()}
         active = set()
         with state["locks"]["positions"]:
-            for pos in todo:
-                sym  = pos.get("instrument_details", {}).get("symbol", "")
-                side = pos.get("instrument_details", {}).get("option_type", "")
+            for pos in state["positions"]["positions"]:
+                pdd = pos.get("position_details", {})
+                if pdd.get("strategy_id") != "odc" or pdd.get("status") != "ACTIVE":
+                    continue
+                idd  = pos.get("instrument_details", {})
+                sym  = idd.get("symbol", "")
+                side = idd.get("option_type", "")
                 active.add(sym)
-                ltp, opn = stocks.get(sym, (None, None))
-                spot = float(ltp or 0); opn = float(opn or 0)
+                if pos.get("exit_details", {}).get("trigger") is not None:
+                    continue
+                r = snap.get(sym)
+                if r is None:
+                    continue
+                spot  = float(r.get("spot") or 0)
                 stats = pos.get("position_stats", {})
-                opt  = float(stats.get("current_mark") or stats.get("current_ltp") or 0)
+                opt   = float(stats.get("current_mark") or stats.get("current_ltp") or 0)
+                held  = float(stats.get("holding_time_seconds") or 0)
+                d     = 1 if side == "CE" else -1
 
-                t = ex_track.setdefault(sym, {"ext": spot, "opt_hi": opt, "div": 0,
-                                              "hi": spot, "lo": spot})
-                if spot > 0:
-                    t["hi"] = max(t.get("hi", spot), spot)
-                    t["lo"] = min(t.get("lo", spot), spot)
-                new_ext = (spot > t["ext"]) if side == "CE" else (spot < t["ext"])
-                if new_ext:
-                    t["ext"] = spot
-                if opt > 0 and opt >= t["opt_hi"]:
-                    t["opt_hi"] = opt
-                    t["div"] = 0            # premium confirmed the move (new high)
-                elif new_ext and opt > 0 and opt < t["opt_hi"] * (1.0 - pdiv_dd):
-                    t["div"] += 1           # spot advanced, premium MEANINGFULLY behind
+                t    = ex.setdefault(sym, {"fade": 0})
+                sp   = float(r.get("score_pct") or 0)
+                part = r.get("part")
+                if sp < fade_pct and (part is None or part < fade_part):
+                    t["fade"] = t.get("fade", 0) + 1
+                else:
+                    t["fade"] = 0
 
-                # Opening-volatility buffer: tolerate a dip proportional to the
-                # position's own realized range, floored at drive_min.
-                op_range = ((t["hi"] - t["lo"]) / opn) if opn > 0 else 0.0
-                drive_buf = max(drive_min, drive_vm * op_range)
+                if held < min_hold:
+                    continue
 
-                flipped = False
+                lvl = float((levels.get(sym) or {}).get("level") or 0)
                 why = ""
-                if on_drive and spot > 0 and opn > 0 and (
-                        (side == "CE" and spot < opn * (1.0 - drive_buf)) or
-                        (side == "PE" and spot > opn * (1.0 + drive_buf))):
-                    flipped = True
-                    why = "drive break (spot %.2f vs open %.2f -%.2f%%)" % (
-                        spot, opn, drive_buf * 100)
-                elif on_pdiv and t["div"] >= pdiv_scans:
-                    flipped = True
-                    why = ("premium divergence (spot advancing, option "
-                           "%.2f < high %.2f)" % (opt, t["opt_hi"]))
-                if flipped:
+                if on_struct and lvl > 0 and spot > 0 and (
+                        (d > 0 and spot < lvl * (1.0 - buf)) or
+                        (d < 0 and spot > lvl * (1.0 + buf))):
+                    why = ("structure break (spot %.2f through opening range "
+                           "%.2f)" % (spot, lvl))
+                elif on_fade and t.get("fade", 0) >= fade_n:
+                    why = ("participation collapse (score pct %.2f, "
+                           "participation %s, %d scans)" % (sp, part, t["fade"]))
+                if why:
                     exd = pos["exit_details"]
                     exd["trigger"] = "ODC_EXIT"
                     exd["trigger_time_epoch"] = now
                     exd["trigger_price"] = opt
                     _log.info("ODC exit stamped: %s %s - %s" % (sym, side, why))
-        for s in list(ex_track):
+
+        for s in list(levels):
+            if s not in active and s not in tracker.get("pending", {}):
+                del levels[s]
+        for s in list(ex):
             if s not in active:
-                del ex_track[s]
+                del ex[s]
     except Exception as e:
         _log.warning("odc exit stamping failed: %s" % e)
 
