@@ -281,11 +281,14 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             "exit_on_structure_break":    True,
             "structure_break_buffer_pct": 0.25,
             # 2. score AND participation both fall away for this many consecutive
-            #    scans. Requires BOTH, so one quiet tick cannot trigger it.
+            #    scans, counted only AFTER min_hold. Requires BOTH, so one quiet
+            #    tick cannot trigger it, and ~90 scans so a brief lull cannot
+            #    either. At 5 this exit closed 3 of 5 trades at exactly 61s with
+            #    MFE 0.00% — five seconds of "fade" is noise, not a verdict.
             "exit_on_momentum_collapse":  True,
             "collapse_score_pct":         0.40,
             "collapse_participation":     0.80,
-            "collapse_min_scans":         5,
+            "collapse_min_scans":         90,
             # Grace period for SIGNAL exits only; hard SL is never delayed.
             "min_hold_seconds":           60,
         }
@@ -357,10 +360,11 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             "structure_break_buffer_pct":    0.25,
             # 2. participation below its opening baseline AND score below the
             #    field median, for this many consecutive scans.
+            # Counted only AFTER min_hold — see the note on TRIAD's.
             "exit_on_participation_collapse": True,
             "collapse_score_pct":            0.50,
             "collapse_participation":        1.00,
-            "collapse_min_scans":            8,
+            "collapse_min_scans":            90,
             "min_hold_seconds":              30,
         }
         ec = block.get("exit_conditions")

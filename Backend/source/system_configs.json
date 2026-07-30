@@ -3,7 +3,7 @@
     "name": "upstox",
     "algo_name": "nifty50leaderboard",
     "api": {
-      "order_rate_limit": 20,
+      "order_rate_limit": 10,
       "position_rate_limit": 20,
       "order_request_timeout": 10,
       "position_sync_timeout": 10,
@@ -117,10 +117,10 @@
       "enabled": true,
       "time": "09:15:00",
       "window_seconds": 120,
-      "wait_for_all_ticks": true,
-      "all_ticks_timeout_seconds": 60,
       "format": "csv",
-      "filename": "market_open.csv"
+      "filename": "market_open.csv",
+      "wait_for_all_ticks": true,
+      "all_ticks_timeout_seconds": 60
     },
     "eod_15_30": {
       "enabled": true,
@@ -182,5 +182,10 @@
     "upstox_url": "https://upstox.com",
     "user_guide_path": "Docs/User_Guide.md",
     "cloud_server_url": ""
+  },
+  "resume": {
+    "_doc": "Restart behaviour. resume_on_restart reloads ACTIVE positions and signal stats from data/{date}/strategies/{sid}/session_state.json when the saved date matches today, so a mid-session restart does not orphan open positions (left ACTIVE on disk but unmonitored, so never exited). close_positions_on_startup must stay false: it squares off BROKER positions at checkup.",
+    "resume_on_restart": true,
+    "close_positions_on_startup": false
   }
 }

@@ -945,18 +945,24 @@ def _triad_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
                 held  = float(stats.get("holding_time_seconds") or 0)
                 d     = 1 if side == "CE" else -1
 
-                # Track the fade counter regardless of min_hold so the count is
-                # honest from the first scans rather than starting late.
-                t    = ex.setdefault(sym, {"fade": 0})
+                # The fade counter must NOT accumulate during the grace
+                # period. Score and participation are mechanically depressed
+                # immediately after entry — the entry fires ON the resumption
+                # burst and both revert as it passes — so a counter running from
+                # entry is already satisfied the moment the grace expires, and
+                # the exit fires on the very next scan. min_hold then is not a
+                # grace period, it is a countdown to a pre-armed exit. Measured
+                # 2026-07-30: 3 of 5 trades closed at exactly 61s, MFE 0.00%.
+                t = ex.setdefault(sym, {"fade": 0})
+                if held < min_hold:
+                    t["fade"] = 0
+                    continue             # grace for SIGNAL exits only
                 sp   = float(r.get("score_pct") or 0)
                 part = r.get("part")
                 if sp < fade_pct and (part is None or part < fade_part):
                     t["fade"] = t.get("fade", 0) + 1
                 else:
                     t["fade"] = 0
-
-                if held < min_hold:
-                    continue             # grace for SIGNAL exits only
 
                 lvl = float((levels.get(sym) or {}).get("level") or 0)
                 why = ""
@@ -1138,16 +1144,19 @@ def _odc_exits(state: dict, snap: dict, now: float, tracker: dict) -> None:
                 held  = float(stats.get("holding_time_seconds") or 0)
                 d     = 1 if side == "CE" else -1
 
-                t    = ex.setdefault(sym, {"fade": 0})
+                # See the note in _triad_exits: the counter must start after
+                # the grace period, or the exit is pre-armed by the natural
+                # post-entry reversion in score and participation.
+                t = ex.setdefault(sym, {"fade": 0})
+                if held < min_hold:
+                    t["fade"] = 0
+                    continue
                 sp   = float(r.get("score_pct") or 0)
                 part = r.get("part")
                 if sp < fade_pct and (part is None or part < fade_part):
                     t["fade"] = t.get("fade", 0) + 1
                 else:
                     t["fade"] = 0
-
-                if held < min_hold:
-                    continue
 
                 lvl = float((levels.get(sym) or {}).get("level") or 0)
                 why = ""

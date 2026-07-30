@@ -122,6 +122,17 @@ class TestExitEnvelopeIsCoherent(unittest.TestCase):
                                "%s trail arms at %.1f%% but a round trip costs %.2f%%"
                                % (sid, ec["trailing_stop"]["activation_pct"], rt))
 
+    def test_the_fade_exit_needs_a_real_fade_not_a_lull(self):
+        """collapse_min_scans is in ~1s scans. At 5 it meant five seconds of
+        fade, which closed 3 of 5 trades at exactly 61s with MFE 0.00% — the
+        fade counter was pre-armed during min_hold and fired the instant the
+        grace expired."""
+        for sid in RANKED:
+            n = int(self.cfg["strategies"][sid]["exit"]["collapse_min_scans"])
+            self.assertGreaterEqual(n, 30,
+                                    "%s collapse_min_scans=%d is a lull, not a "
+                                    "verdict" % (sid, n))
+
     def test_odc_backstop_is_shorter_than_triads(self):
         """ODC rides the opening burst; TRIAD rides a leg for minutes to hours.
         Sharing an inherited time_exit is how the two got conflated."""

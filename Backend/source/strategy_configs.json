@@ -754,7 +754,7 @@
         "exit_on_momentum_collapse": true,
         "collapse_score_pct": 0.4,
         "collapse_participation": 0.8,
-        "collapse_min_scans": 5,
+        "collapse_min_scans": 90,
         "min_hold_seconds": 60
       }
     },
@@ -887,7 +887,7 @@
         "exit_on_participation_collapse": true,
         "collapse_score_pct": 0.5,
         "collapse_participation": 1.0,
-        "collapse_min_scans": 8,
+        "collapse_min_scans": 90,
         "min_hold_seconds": 30
       }
     }
