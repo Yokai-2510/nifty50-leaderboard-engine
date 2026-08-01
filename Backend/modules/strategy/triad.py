@@ -1,782 +1,358 @@
 """
-triad — Pullback Continuation (S5).
+triad — Flow–Structure Alignment (S5, v4 "Conviction Ignition").
 
-Buys options on a stock already in an established directional leg, at the
-moment that leg RESUMES after a healthy pause.
+Price decides direction; flow confirms; structure vetoes — evaluated on the
+CURRENT tick (v1 speed). v4 keeps v1's six-sign core and stacks a CONVICTION
+layer on top: the stock must not merely agree with itself, it must be the
+FIELD'S leader with visible, replenishing institutional flow. Rationale: a
+genuine overnight repricing is executed by algos slicing a parent order over
+tens of minutes — it CANNOT complete instantly, so its continuation is
+mechanically assured while the residue keeps arriving. The conviction gates
+are the observable signature of exactly that; retail bursts and stop-runs
+fail them within a few scans.
 
-Rationale: an ATM option returns ~10% for a 1% underlying move, so a stock
-travelling 3% offers several sufficient entries. Entering late with
-confirmation therefore beats entering early on prediction — the leverage
-already supplies the return from the remaining move, while precision is what
-protects against the ~2.5% round-trip cost.
+  CORE (v1, unanimous):  spot>VWAP · rank velocity (boundary-saturated) ·
+                         DV>0 · DA>0 · floor forming · no ACTIVE ceiling.
+                         OI-derived signs are treated as UNKNOWN — not
+                         false — until the first OI refresh arrives (the
+                         exchange disseminates OI ~1/min; requiring OI
+                         motion before that silently disabled the strategy
+                         for the first minute of the session).
 
-Selection is a PERCENTILE RANK of a composite score over four independent
-signal families (see scoring.py), never a chain of mandatory conditions:
-each additional AND multiplies the surviving population down and selects
-whoever satisfied every gate at once, which is close to uncorrelated with the
-size of the subsequent move.
+  CONVICTION (all required; cross-sectional / tick-count, no clocks):
+    dominance      |ND| in the field's top QUINTILE, signed with the trade —
+                   a whisper and a scream no longer score the same.
+    leadership     top quintile of the field by SIGNED displacement on the
+                   trade's side — a leader of the move, without confining
+                   entries to a fixed top-N of the leaderboard (rank
+                   velocity already lives in the core's S2).
+    duty-cycle     ≥80% of the last ≤10 non-zero flow readings on the
+                   trade's side (min 3) — replenishment, not one spike.
+    premium front  the side's summed premium at its session high — the
+                   options market agreeing with the move, not fading it.
 
-    NEUTRAL --score high, sustained--> TRENDING
-    TRENDING --retrace 0.2-0.6 of leg ON DECLINING VOLUME--> PULLBACK
-    PULLBACK --price resumes + volume returns--> RESUMPTION --> ENTER
-    any --invalidated--> NEUTRAL
+  IGNITION (any one; armed STATES, not single-scan knife-edges — v3's
+  frontier/breach were tested on the exact tick they occurred and read
+  0/50 all session):
+    wall hold      spot holding beyond the max-OI strike whose writers are
+                   trapped — forced covering pressure while it holds.
+    cascade        DA one-sided for ≥3 consecutive scans — the accelerating
+                   signature of forced covering / stop runs.
+    extreme zone   spot in the outer 10% of its own session range (price
+                   discovery), once a real range exists.
 
-The declining-volume condition is the heart of the entry: a retracement on
-falling volume is profit-taking into thin opposition, whereas one on rising
-volume is genuine opposing supply and frequently marks a reversal rather than
-a pause. It is measured as MEDIANS over the pullback versus over the leg, not
-point-in-time rates, because a single large print can otherwise flip it.
+  VETOES: absorption (top-decile flow, bottom-decile progress — someone
+  large is selling into it) · uncertainty (both premium sums rising).
 
-score_universe() is pure over plain dicts so the whole selection and state
-layer is unit-testable without a running engine.
+Regimes: CONFIRM_BULL/BEAR (core+conviction+ignition) · TRAP_*_ARMED/FIRE
+(crowd capitulation, magnitude-gated, unchanged from v3) · NOISE. Entries
+are consumed as EVENTS by the processor, which additionally demands TWO
+consecutive qualified scans with net flow still increasing between them.
+
+No time constants. Anchors: session open, strike levels, session extremes,
+sign flips. Magnitudes: cross-sectional z / decile ranks / tick counts.
 """
 
 import time
-from collections import deque
-from typing import Any, Dict, List, Optional
-
-try:
-    from strategy import scoring as sc
-except ImportError:                      # direct/unit-test import
-    import scoring as sc
-
-
-NEUTRAL, TRENDING, PULLBACK, RESUMPTION = "NEUTRAL", "TRENDING", "PULLBACK", "RESUMPTION"
-
-# History depth: 15-minute ATR needs 900 one-second samples; keep a little more.
-_MAX_HIST = 960
-
-
-# ------------------------------------------------------------------ defaults
-
-DEFAULTS = {
-    "window_scans":            60,     # W - rolling window for all metrics
-    "trend_score_pct":         0.80,   # score percentile to qualify TRENDING
-    "trend_sustain_scans":     3,      # scans the score must hold that level
-    "entry_score_pct":         0.75,   # absolute score floor at entry
-    "top_k":                   3,      # cross-sectional rank required
-    "retrace_min":             0.20,   # fraction of leg - shallower is noise
-    "retrace_max":             0.60,   # deeper means the leg is broken
-    "pullback_vol_ratio":      0.80,   # median(pb vol) < this x median(leg vol)
-    "resume_part_min":         1.00,   # participation must return on resumption
-    "pullback_max_scans":      300,    # a pause that never resumes is not a pause
-    "trend_stall_scans":       180,    # no new extreme and no pullback = fizzled
-    "episode_release_pct":     0.50,   # score below this releases the episode
-    "episode_release_scans":   3,
-    "veto_pct":                0.10,   # option families this low actively oppose
-    "book_max_spread_pct":     5.0,    # beyond this the quoted book is noise
-    # cost gate / target move
-    "cost_multiple":           3.0,
-    "charges_pct":             0.40,
-    "slippage_pct":            0.10,
-    "atr_multiple":            2.0,
-    "leg_fraction":            0.50,
-    "target_floor_pct":        0.50,
-    "strike_max_spread_pct":   5.0,
-    # breakout concession
-    "breakout_enabled":        True,
-    "breakout_top_k":          2,
-    # A leg that "never pulls back" must mean minutes of sustained
-    # leadership, not seconds. At 5 (a ~1s cadence) the breakout armed
-    # before any pullback could form and pre-empted every resumption.
-    "breakout_scans":          120,
-    "breakout_min_eff":        0.70,
-}
-
-
-def cfg_get(cfg: dict, key: str):
-    v = (cfg or {}).get(key)
-    return DEFAULTS[key] if v is None else v
-
-
-# ------------------------------------------------------------- per-symbol hist
-
-def _hist(tracker: dict, sym: str) -> dict:
-    h = tracker.setdefault("hist", {})
-    if sym not in h:
-        h[sym] = {
-            "spots": deque(maxlen=_MAX_HIST),
-            "vols":  deque(maxlen=_MAX_HIST),
-            "ts":    deque(maxlen=_MAX_HIST),
-            "atr_fast": [],      # |1-min returns|
-            "atr_leg":  [],      # |15-min returns|
-            "last_atr_sample": 0.0,
-        }
-    return h[sym]
-
-
-def _sm(tracker: dict, sym: str) -> dict:
-    s = tracker.setdefault("sm", {})
-    if sym not in s:
-        s[sym] = {
-            "state": NEUTRAL, "dir": 0,
-            "leg_origin": None, "leg_extreme": None,
-            "pb_extreme": None,
-            "leg_vol": [], "pb_vol": [],
-            "sustain": 0, "release": 0,
-            "episode": False, "trend_scans": 0,
-        }
-    return s[sym]
-
-
-def _push_history(h: dict, ts: float, spot: float, vol: Optional[float]) -> None:
-    h["spots"].append(spot)
-    h["vols"].append(float(vol) if vol is not None else 0.0)
-    h["ts"].append(ts)
-    # Sample ATR inputs once per ~60s so the medians are over independent
-    # observations rather than 60 overlapping ones.
-    if ts - h["last_atr_sample"] >= 60.0:
-        h["last_atr_sample"] = ts
-        sp = h["spots"]
-        if len(sp) > 60 and sp[-61] > 0:
-            h["atr_fast"].append(abs(sp[-1] / sp[-61] - 1.0) * 100.0)
-            if len(h["atr_fast"]) > 400:
-                del h["atr_fast"][0]
-        if len(sp) > 900 and sp[-901] > 0:
-            h["atr_leg"].append(abs(sp[-1] / sp[-901] - 1.0) * 100.0)
-            if len(h["atr_leg"]) > 400:
-                del h["atr_leg"][0]
-
-
-_MIN_ATR_SAMPLES = 5
-
-
-def _atrs(h: dict) -> Dict[str, Optional[float]]:
-    """ATR as a PERCENT of price. None when not yet estimable.
-
-    Requires several independent samples before reporting anything. A "median"
-    over one or two observations is not a volatility estimate, it IS the recent
-    return — so normalising a move by it yields ~1 for every stock and destroys
-    the cross-sectional ranking it was meant to make fair. Until then callers
-    fall back to scoring.realized_vol_pct, which is a genuine dispersion
-    measure from the third tick onward.
-    """
-    fast = (sc.median(h["atr_fast"])
-            if len(h["atr_fast"]) >= _MIN_ATR_SAMPLES else None)
-    leg = (sc.median(h["atr_leg"])
-           if len(h["atr_leg"]) >= _MIN_ATR_SAMPLES else None)
-    if leg is None and fast is not None:
-        # 15-min vol scales roughly with sqrt(time) from 1-min vol
-        leg = fast * (15.0 ** 0.5)
-    return {"fast": fast, "leg": leg}
-
-
-# --------------------------------------------------------------- state machine
-
-def update_state(smx: dict, spot: float, score_pct: Optional[float],
-                 part: Optional[float], dir_now: int, cfg: dict) -> dict:
-    """Advance one symbol's state machine. Pure: mutates and returns `smx`.
-
-    `score_pct` is the symbol's cross-sectional percentile this scan.
-    `part` is participation (volume rate / own session median).
-    """
-    W_trend = int(cfg_get(cfg, "trend_sustain_scans"))
-    hi_pct = float(cfg_get(cfg, "trend_score_pct"))
-    lo_pct = float(cfg_get(cfg, "episode_release_pct"))
-    rel_n = int(cfg_get(cfg, "episode_release_scans"))
-    r_min = float(cfg_get(cfg, "retrace_min"))
-    r_max = float(cfg_get(cfg, "retrace_max"))
-    vol_ratio = float(cfg_get(cfg, "pullback_vol_ratio"))
-    resume_part = float(cfg_get(cfg, "resume_part_min"))
-    pb_max = int(cfg_get(cfg, "pullback_max_scans"))
-    stall = int(cfg_get(cfg, "trend_stall_scans"))
-
-    smx["entry_ready"] = False
-    smx["breakout_ready"] = False
-    sp = score_pct if score_pct is not None else 0.0
-
-    # ---- episode release (hysteresis): a symbol that has traded cannot
-    # re-fire until its score has genuinely cooled. Without this a ranked
-    # system re-enters the same move repeatedly, compounding one wrong read.
-    if smx["episode"]:
-        smx["release"] = smx["release"] + 1 if sp < lo_pct else 0
-        if smx["release"] >= rel_n:
-            smx["episode"] = False
-            smx["release"] = 0
-            smx["state"] = NEUTRAL
-        return smx
-
-    st = smx["state"]
-
-    # ---- NEUTRAL -> TRENDING
-    if st == NEUTRAL:
-        if sp >= hi_pct and dir_now != 0:
-            if smx["dir"] == dir_now:
-                smx["sustain"] += 1
-            else:
-                smx["dir"] = dir_now
-                smx["sustain"] = 1
-            if smx["sustain"] >= W_trend:
-                smx["state"] = TRENDING
-                smx["leg_origin"] = spot
-                smx["leg_extreme"] = spot
-                smx["leg_vol"] = []
-                smx["trend_scans"] = 0
-        else:
-            smx["sustain"] = 0
-        return smx
-
-    d = smx["dir"] or 1
-
-    # A state can be entered with its anchors unset: an engine restart, a
-    # config reload, or a tracker reset mid-session. Adopt the current price
-    # instead of raising — an exception here aborts the scan for all 50
-    # symbols, not just this one.
-    if smx.get("leg_origin") is None:
-        smx["leg_origin"] = spot
-    if smx.get("leg_extreme") is None:
-        smx["leg_extreme"] = spot
-    if smx.get("pb_extreme") is None:
-        smx["pb_extreme"] = spot
-    smx.setdefault("leg_vol", [])
-    smx.setdefault("pb_vol", [])
-    smx.setdefault("trend_scans", 0)
-
-    # ---- TRENDING: extend the leg, collect its volume profile
-    if st == TRENDING:
-        smx["trend_scans"] += 1
-        if (spot - smx["leg_extreme"]) * d > 0:
-            smx["leg_extreme"] = spot
-            smx["since_extreme"] = 0
-        else:
-            smx["since_extreme"] = smx.get("since_extreme", 0) + 1
-        if part is not None:
-            smx["leg_vol"].append(part)
-            if len(smx["leg_vol"]) > 600:
-                del smx["leg_vol"][0]
-
-        leg = (smx["leg_extreme"] - smx["leg_origin"]) * d
-        if leg > 0:
-            retr = (smx["leg_extreme"] - spot) * d / leg
-            if retr > r_max:
-                smx["state"] = NEUTRAL          # leg broken
-                smx["sustain"] = 0
-                return smx
-            # A leg that neither extends nor retraces enough to be a pullback
-            # has fizzled. Judged on GEOMETRY and time, never on the score.
-            #
-            # A score floor here does not work, and the failure is total rather
-            # than partial: a leg entering a pullback always passes through this
-            # zone, and its score is ALREADY depressed on the very first scan of
-            # the retrace (the trailing-window return flips negative before the
-            # retrace is anywhere near retrace_min). So the guard fired on scan
-            # one of every pullback, sent the leader to NEUTRAL, and the
-            # PULLBACK state — and with it the entire resumption entry — was
-            # unreachable. Measured: 0 RESUME entries in a 200-scan run.
-            if retr >= r_min:
-                smx["state"] = PULLBACK
-                smx["pb_extreme"] = spot
-                smx["pb_vol"] = []
-                smx["pb_scans"] = 0
-                return smx
-            if stall > 0 and smx.get("since_extreme", 0) > stall:
-                smx["state"] = NEUTRAL
-                smx["sustain"] = 0
-                return smx
-
-        # Breakout concession: a leg that never pulls back but keeps leading.
-        if (cfg_get(cfg, "breakout_enabled")
-                and smx["trend_scans"] >= int(cfg_get(cfg, "breakout_scans"))):
-            smx["breakout_ready"] = True
-        return smx
-
-    # ---- PULLBACK: track its extreme and volume, wait for resumption
-    if st == PULLBACK:
-        if part is not None:
-            smx["pb_vol"].append(part)
-            if len(smx["pb_vol"]) > 600:
-                del smx["pb_vol"][0]
-        if (spot - smx["pb_extreme"]) * d < 0:
-            smx["pb_extreme"] = spot
-
-        leg = (smx["leg_extreme"] - smx["leg_origin"]) * d
-        if leg <= 0:
-            smx["state"] = NEUTRAL
-            return smx
-        retr = (smx["leg_extreme"] - spot) * d / leg
-        # Geometry only — see the note in TRENDING. A score floor here is
-        # self-defeating: the score is depressed precisely because the stock is
-        # pulling back, which is the state's entire premise.
-        if retr > r_max:
-            smx["state"] = NEUTRAL              # pullback became a reversal
-            smx["sustain"] = 0
-            return smx
-        # A pause that never resumes is not a pause. Bound the wait so a symbol
-        # cannot occupy PULLBACK for the rest of the session.
-        smx["pb_scans"] = smx.get("pb_scans", 0) + 1
-        if pb_max > 0 and smx["pb_scans"] > pb_max:
-            smx["state"] = NEUTRAL
-            smx["sustain"] = 0
-            return smx
-
-        # Resumption: price turning back up AND participation returning AND the
-        # pullback happened on genuinely lighter volume than the leg.
-        med_leg = sc.median(smx["leg_vol"])
-        med_pb = sc.median(smx["pb_vol"])
-        vol_ok = (med_leg is not None and med_pb is not None
-                  and med_pb < vol_ratio * med_leg)
-        smx["pb_vol_ok"] = vol_ok
-        resumed = (spot - smx["pb_extreme"]) * d > 0
-        part_ok = part is not None and part >= resume_part
-        if resumed and part_ok and vol_ok:
-            smx["state"] = RESUMPTION
-            smx["entry_ready"] = True
-        return smx
-
-    # ---- RESUMPTION: one shot. Consumed by the processor, then the leg is
-    # tracked again. No score test here either — the score is still recovering
-    # from the pullback on the scan immediately after a resumption, so a floor
-    # would discard the leg right after confirming it. TRENDING's geometry
-    # handles invalidation from here.
-    if st == RESUMPTION:
-        smx["state"] = TRENDING
-        smx["since_extreme"] = 0
-        return smx
-
-    return smx
-
-
-def leg_strength(smx: dict, spot: float, vol_norm: Optional[float]) -> Optional[float]:
-    """Volatility-normalised size of the CURRENT leg, origin -> extreme.
-
-    Deliberately independent of where price sits WITHIN the leg. This is what
-    F1's "leg size" has to be for a pullback strategy: the trailing-window
-    return turns negative during a healthy pullback, so ranking on it collapsed
-    the leader's rank at exactly the moment it became a candidate. Measured
-    end-to-end, using the trailing return here cut resumption entries from 3 to
-    1 with the breakout path off, and from 2 to 0 with it on.
-
-    Returns None when there is no leg or no volatility estimate yet — unknown,
-    not zero.
-    """
-    lo, le = smx.get("leg_origin"), smx.get("leg_extreme")
-    if not lo or not le or not spot or spot <= 0 or not vol_norm:
-        return None
-    return abs(float(le) - float(lo)) / spot * 100.0 / vol_norm
-
-
-def direction_veto(F3: Optional[float], F4: Optional[float], cfg: dict) -> str:
-    """Block a trade only when the option market ACTIVELY contradicts it.
-
-    Neutral or missing option data is permitted. The previous design required
-    unanimity, which treated absence of information as disagreement and made
-    roughly half the universe untradeable — the single largest cause of missed
-    coverage. Here a family only vetoes when it is present AND in the bottom
-    decile of the field, i.e. when it is making a statement rather than
-    failing to make one.
-    """
-    lim = float(cfg_get(cfg, "veto_pct"))
-    if F3 is not None and F3 <= lim:
-        return "BOOK_CONTRADICTS"
-    if F4 is not None and F4 <= lim:
-        return "OPTIONS_CONTRADICT"
-    return ""
-
-
-def target_move(row: dict, cfg: dict) -> Optional[float]:
-    """Absolute underlying move the trade is sized against.
-
-    See scoring.target_move_abs for why this must be the LEG the strategy
-    intends to capture and not one unit of short-horizon ATR.
-    """
-    spot = float(row.get("spot") or 0)
-    leg_pct = None
-    lo, le = row.get("leg_origin"), row.get("leg_extreme")
-    if spot > 0 and lo and le:
-        leg_pct = abs(float(le) - float(lo)) / spot * 100.0
-    return sc.target_move_abs(spot, row.get("atr_leg"), leg_pct,
-                              float(cfg_get(cfg, "atr_multiple")),
-                              float(cfg_get(cfg, "leg_fraction")),
-                              float(cfg_get(cfg, "target_floor_pct")))
-
-
-def cost_ok(row: dict, cfg: dict) -> tuple:
-    """Cost gate on the best available strike. (ok, reason, strike_row).
-
-    A trade must be able to pay its own round trip. This is the only thing
-    standing between the strategy and a day of technically-correct signals
-    that each lose the spread.
-    """
-    move = target_move(row, cfg)
-    if not move:
-        return False, "NO_TARGET_MOVE", None
-    d = row.get("dir") or 0
-    if d == 0:
-        return False, "NO_DIRECTION", None
-    legs = row.get("ce") if d > 0 else row.get("pe")
-    spot = float(row.get("spot") or 0)
-    side = "CE" if (row.get("dir") or 0) > 0 else "PE"
-    cands = []
-    for l in (legs or []):
-        prem = float(l.get("ltp") or 0)
-        if prem <= 0:
-            continue
-        c = dict(l)
-        c["premium"] = prem
-        # The feed's delta when present; a moneyness estimate otherwise. Without
-        # the fallback, a feed that omits greeks makes every strike unselectable
-        # and the strategy trades nothing all session with no error anywhere.
-        if not c.get("delta"):
-            c["delta"] = sc.estimate_delta(spot, c.get("strike"), side)
-            c["delta_estimated"] = True
-        if c.get("gamma") is None:
-            c["gamma"] = 0.0
-        cands.append(c)
-    if not cands:
-        return False, "NO_STRIKES", None
-    best = sc.select_strike(cands, move,
-                            float(cfg_get(cfg, "charges_pct")),
-                            float(cfg_get(cfg, "slippage_pct")),
-                            float(cfg_get(cfg, "strike_max_spread_pct")),
-                            None, 0)
-    if best is None:
-        return False, "NO_LIQUID_STRIKE", None
-    ok, why = sc.cost_gate(best["expected_return_pct"], best["rt_cost_pct"],
-                           float(cfg_get(cfg, "cost_multiple")))
-    return ok, why, best
-
-
-# ------------------------------------------------------------------- scoring
-
-def score_universe(stocks: Dict[str, Dict[str, Any]],
-                   chains: Dict[str, Dict[str, List[Dict[str, Any]]]],
-                   flow: Dict[str, Dict[str, Any]],
-                   tracker: dict, cfg: dict,
-                   now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
-    """Score and advance every symbol. Pure over plain dicts.
-
-    stocks : {sym: {ltp, open, volume, vwap}}
-    chains : {sym: {"CE": [leg,...], "PE": [leg,...]}} legs carry
-             strike, ltp, bid_price, ask_price, bid_qty, ask_qty,
-             delta, gamma, iv, oi
-    flow   : {sym: {nd}}   tertiary only - confidence, never eligibility
-    """
-    now = time.time() if now is None else now
-    W = int(cfg_get(cfg, "window_scans"))
-    book_spread = float(cfg_get(cfg, "book_max_spread_pct"))
-
-    raw: Dict[str, Dict[str, Any]] = {}
-    prem_ref = tracker.setdefault("prem_ref", {})
-
-    for sym, sd in stocks.items():
-        spot = float(sd.get("ltp") or 0)
-        if spot <= 0:
-            continue
-        h = _hist(tracker, sym)
-        _push_history(h, now, spot, sd.get("volume"))
-        atr = _atrs(h)
-
-        spots = list(h["spots"])
-        win = spots[-(W + 1):] if len(spots) > 1 else spots
-        vols = list(h["vols"])[-(W + 1):]
-        secs = max(len(win) - 1, 1) * 1.0
-
-        eff = sc.rolling_efficiency(win)
-        ret_w = (win[-1] / win[0] - 1.0) * 100.0 if len(win) > 1 and win[0] > 0 else None
-
-        # Normalise by the stock's OWN volatility before any cross-stock use.
-        # The 1-minute ATR needs 60 samples to exist, and for a thin symbol may
-        # never become estimable, so fall back to the window's realised vol -
-        # otherwise ret_norm stays None, direction stays 0, and the option
-        # families F3/F4 are dropped for that symbol permanently.
-        vol_norm = atr["fast"] or sc.realized_vol_pct(win)
-        ret_norm = sc.safe_div(ret_w, vol_norm) if ret_w is not None else None
-
-        vr = sc.volume_rate(vols, secs)
-        vr_hist = tracker.setdefault("vr_hist", {}).setdefault(sym, [])
-        if vr is not None:
-            vr_hist.append(vr)
-            if len(vr_hist) > 600:
-                del vr_hist[0]
-        vr_med = sc.median(vr_hist)
-        part = sc.safe_div(vr, vr_med) if (vr is not None and vr_med) else None
-
-        # price moved per unit of volume: LOW is favourable (real absorption
-        # rather than a thin spike that reverses)
-        impact = None
-        if ret_w is not None and vol_norm and vr:
-            impact = abs(ret_w) / vol_norm / vr
-
-        ce = (chains.get(sym) or {}).get("CE") or []
-        pe = (chains.get(sym) or {}).get("PE") or []
-        obi_ce = sc.book_imbalance(ce, book_spread)
-        obi_pe = sc.book_imbalance(pe, book_spread)
-
-        def _mean_prem(legs):
-            xs = [float(l.get("ltp") or 0) for l in legs if float(l.get("ltp") or 0) > 0]
-            return (sum(xs) / len(xs)) if xs else None
-
-        ce_p, pe_p = _mean_prem(ce), _mean_prem(pe)
-        ref = prem_ref.setdefault(sym, deque(maxlen=_MAX_HIST))
-        ref.append((ce_p, pe_p))
-        # Exactly W scans back. Indexing ref[0] instead would compare against
-        # the oldest sample ever recorded, so the reference would drift further
-        # away all session and every premium change would read as enormous.
-        old = ref[-(W + 1)] if len(ref) > W else (None, None)
-        plead = sc.premium_leadership(ce_p, old[0], pe_p, old[1])
-
-        def _mean_iv(legs):
-            xs = [float(l.get("iv") or 0) for l in legs if float(l.get("iv") or 0) > 0]
-            return (sum(xs) / len(xs)) if xs else None
-
-        raw[sym] = {
-            "spot": spot, "atr_fast": atr["fast"], "atr_leg": atr["leg"],
-            "vol_norm": vol_norm, "ret_w": ret_w,
-            "eff": eff, "ret_norm": ret_norm, "part": part, "impact": impact,
-            "obi_ce": obi_ce, "obi_pe": obi_pe, "plead": plead,
-            "iv_ce": _mean_iv(ce), "iv_pe": _mean_iv(pe),
-            "nd": float((flow.get(sym) or {}).get("nd") or 0),
-            "ce": ce, "pe": pe,
-        }
-
-    if not raw:
-        return {}
-
-    # ---- direction from the tape, then cross-sectional percentiles ---------
-    dirs = {}
-    leg_norm = {}
-    for sym, r in raw.items():
-        smx = _sm(tracker, sym)
-        # Leg strength: the displacement of the CURRENT leg, normalised by the
-        # stock's own volatility.
-        #
-        # This is what F1's "leg size" has to be for a pullback strategy. Using
-        # the trailing-window return instead is self-defeating: during a healthy
-        # pullback that return turns NEGATIVE, so the leader's rank collapsed at
-        # exactly the moment it became a candidate and the resumption could
-        # never clear the rank cap. The leg is stable across the pause, which is
-        # the point.
-        ls = leg_strength(smx, r["spot"], r["vol_norm"])
-        if ls is not None:
-            leg_norm[sym] = ls
-        r["leg_strength"] = ls
-        if smx["state"] in (TRENDING, PULLBACK, RESUMPTION) and smx["dir"]:
-            dirs[sym] = smx["dir"]
-        else:
-            # Sign of the raw window return: volatility normalisation cannot
-            # change a sign, so direction must not depend on the normaliser
-            # being available.
-            rw = r["ret_w"] or 0.0
-            dirs[sym] = 1 if rw > 0 else (-1 if rw < 0 else 0)
-
-    med_ret = sc.median([abs(r["ret_norm"]) for r in raw.values()
-                         if r["ret_norm"] is not None]) or 0.0
-
-    def _rank(field, sign=False, invert=False):
-        vals = {}
-        for sym, r in raw.items():
-            v = r.get(field)
-            if v is None:
+from typing import Any, Dict, List, Optional, Tuple
+
+
+def _sign(v: Optional[float]) -> int:
+    if v is None:
+        return 0
+    return 1 if v > 0 else (-1 if v < 0 else 0)
+
+
+def _chain_stats(state: dict, symbol: str) -> Dict[str, Any]:
+    """Aggregate OI/premium per side + the max-OI strike per side (the wall)."""
+    chains = state["market_data"]["options"].get(symbol, {})
+    out = {"ce_oi": 0.0, "ce_prem": 0.0, "pe_oi": 0.0, "pe_prem": 0.0,
+           "ce_wall": 0.0, "pe_wall": 0.0, "legs": 0}
+    best = {"CE": (0.0, 0.0), "PE": (0.0, 0.0)}   # (max_oi, strike)
+    for side in ("CE", "PE"):
+        for strike, leg in chains.get(side, {}).items():
+            oi  = float(leg.get("oi", 0) or 0)
+            ltp = float(leg.get("ltpc", {}).get("ltp", 0) or 0)
+            if ltp <= 0:
                 continue
-            if sign:
-                v = v * dirs.get(sym, 0)
-            if invert:
-                v = -v
-            vals[sym] = v
-        return sc.pct_rank(vals)
-
-    # F1 leg size: the tracked leg where one exists, otherwise the window's own
-    # directional displacement. Both are non-negative and in the same units
-    # (volatility-normalised percent), so they rank against each other honestly.
-    leg_vals = {}
-    for sym, r in raw.items():
-        if sym in leg_norm:
-            leg_vals[sym] = leg_norm[sym]
-        elif r["ret_norm"] is not None:
-            leg_vals[sym] = abs(r["ret_norm"])
-    r_leg = sc.pct_rank(leg_vals)
-    r_eff = _rank("eff")
-    r_part = _rank("part")
-    r_imp = _rank("impact", invert=True)
-    r_pl = _rank("plead", sign=True)
-
-    # relative strength: own move minus the field's typical move
-    rs_vals = {}
-    for sym, r in raw.items():
-        if r["ret_norm"] is None:
-            continue
-        rs_vals[sym] = (abs(r["ret_norm"]) - med_ret) * 1.0
-    r_rs = sc.pct_rank(rs_vals)
-
-    obi_vals = {}
-    for sym, r in raw.items():
-        d = dirs.get(sym, 0)
-        if d == 0:
-            continue
-        own = r["obi_ce"] if d > 0 else r["obi_pe"]
-        opp = r["obi_pe"] if d > 0 else r["obi_ce"]
-        if own is None and opp is None:
-            continue
-        obi_vals[sym] = (own or 0.0) - (opp or 0.0)
-    r_obi = sc.pct_rank(obi_vals)
-
-    iv_vals = {}
-    for sym, r in raw.items():
-        d = dirs.get(sym, 0)
-        if d == 0 or r["iv_ce"] is None or r["iv_pe"] is None:
-            continue
-        iv_vals[sym] = (r["iv_ce"] - r["iv_pe"]) * d
-    r_iv = sc.pct_rank(iv_vals)
-
-    out: Dict[str, Dict[str, Any]] = {}
-    scores = {}
-    for sym, r in raw.items():
-        F1 = sc.mean_of_present([r_leg.get(sym), r_eff.get(sym), r_rs.get(sym)])
-        F2 = sc.mean_of_present([r_part.get(sym), r_imp.get(sym)])
-        F3 = r_obi.get(sym)
-        F4 = sc.mean_of_present([r_pl.get(sym), r_iv.get(sym)])
-        score = sc.mean_of_present([F1, F2, F3, F4])
-        scores[sym] = score if score is not None else 0.0
-        r.update({"F1": F1, "F2": F2, "F3": F3, "F4": F4, "score": score})
-
-    score_pct = sc.pct_rank(scores)
-    ranked = sorted(scores.items(), key=lambda kv: -kv[1])
-    rank_of = {s: i + 1 for i, (s, _) in enumerate(ranked)}
-
-    top_k = int(cfg_get(cfg, "top_k"))
-    bo_k = int(cfg_get(cfg, "breakout_top_k"))
-    floor = float(cfg_get(cfg, "entry_score_pct"))
-    bo_eff = float(cfg_get(cfg, "breakout_min_eff"))
-
-    for sym, r in raw.items():
-        smx = _sm(tracker, sym)
-        d = dirs.get(sym, 0)
-        update_state(smx, r["spot"], score_pct.get(sym), r["part"], d, cfg)
-
-        veto = direction_veto(r["F3"], r["F4"], cfg)
-        rk = rank_of.get(sym, 999)
-        sp = score_pct.get(sym) or 0.0
-        entry = bool(smx.get("entry_ready") and rk <= top_k and sp >= floor and not veto)
-        breakout = bool(smx.get("breakout_ready") and rk <= bo_k
-                        and sp >= floor and not veto
-                        and (r["eff"] or 0) >= bo_eff)
-
-        # Every reason an entry was withheld, recorded on the row. "No trades
-        # today" and "no opportunities today" are indistinguishable without
-        # this, and telling them apart has repeatedly been the difference
-        # between a tuning problem and a dead code path.
-        reasons = []
-        if not (smx.get("entry_ready") or smx.get("breakout_ready")):
-            reasons.append("STATE_" + str(smx["state"]))
-        if smx.get("episode"):
-            reasons.append("EPISODE_HELD")
-        if rk > max(top_k, bo_k):
-            reasons.append("RANK")
-        if sp < floor:
-            reasons.append("SCORE")
-        if veto:
-            reasons.append(veto)
-
-        # The cost gate runs only for candidates that already passed
-        # everything else: strike selection is the most expensive step here and
-        # there is no reason to price 50 symbols every scan.
-        pick = None
-        if entry or breakout:
-            ok, why, pick = cost_ok(dict(r, dir=d,
-                                         leg_origin=smx.get("leg_origin"),
-                                         leg_extreme=smx.get("leg_extreme")),
-                                    cfg)
-            if not ok:
-                reasons.append(why)
-                entry = breakout = False
-
-        out[sym] = {
-            "reject": ",".join(reasons), "strike_pick": pick,
-            "symbol": sym, "spot": r["spot"], "dir": d,
-            "state": smx["state"], "score": r["score"], "score_pct": sp,
-            "rank": rk,
-            "F1": r["F1"], "F2": r["F2"], "F3": r["F3"], "F4": r["F4"],
-            "eff": r["eff"], "part": r["part"], "impact": r["impact"],
-            "ret_norm": r["ret_norm"], "plead": r["plead"],
-            "leg_strength": r.get("leg_strength"),
-            "atr_fast": r["atr_fast"], "atr_leg": r["atr_leg"],
-            "leg_origin": smx.get("leg_origin"),
-            "leg_extreme": smx.get("leg_extreme"),
-            "pb_extreme": smx.get("pb_extreme"),
-            "pb_vol_ok": smx.get("pb_vol_ok"),
-            "episode": smx.get("episode"),
-            "nd": r["nd"], "veto": veto,
-            "entry_ready": entry, "breakout_ready": breakout,
-            "ce": r["ce"], "pe": r["pe"],
-        }
+            k = "ce" if side == "CE" else "pe"
+            out[k + "_oi"]   += oi
+            out[k + "_prem"] += ltp
+            out["legs"]      += 1
+            try:
+                ks = float(strike)
+            except (TypeError, ValueError):
+                continue
+            if oi > best[side][0]:
+                best[side] = (oi, ks)
+    out["ce_wall"] = best["CE"][1]   # heaviest call writing → ceiling level
+    out["pe_wall"] = best["PE"][1]   # heaviest put writing  → floor level
     return out
 
 
-def confidence(row: dict, nd_top: float) -> float:
-    """Size multiplier. Never affects eligibility."""
-    c = 1.0
-    nd = row.get("nd") or 0.0
-    d = row.get("dir") or 0
-    if nd_top > 0 and abs(nd) >= nd_top and d != 0:
-        c *= 1.25 if (nd > 0) == (d > 0) else 0.70
-    return c
+def _zs(values: Dict[str, float]) -> Dict[str, float]:
+    vs = list(values.values())
+    n = len(vs)
+    if n < 3:
+        return {k: 0.0 for k in values}
+    mean = sum(vs) / n
+    var = sum((v - mean) ** 2 for v in vs) / n
+    sd = var ** 0.5
+    if sd <= 0:
+        return {k: 0.0 for k in values}
+    return {k: (v - mean) / sd for k, v in values.items()}
 
 
-def mark_episode(tracker: dict, sym: str) -> None:
-    """Called by the processor once an entry is actually emitted."""
-    smx = _sm(tracker, sym)
-    smx["episode"] = True
-    smx["release"] = 0
-    smx["entry_ready"] = False
-    smx["breakout_ready"] = False
-
-
-def compute_snapshot(state: dict, tracker: dict, cfg: dict,
+def compute_snapshot(state: dict, tracker: dict, trap_top_n: int,
                      now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
-    """Platform-facing wrapper: extract dicts under lock, then score purely."""
+    """Per-symbol TRIAD v4 state. Mutates tracker (session baselines,
+    extremes, flow history, premium highs, DA streaks, prev spot/z/dv)."""
+    now = time.time() if now is None else now
+
     with state["locks"]["market_data"]:
-        md = state["market_data"]
-        stocks = {s: {"ltp": d.get("ltp"), "open": d.get("open"),
-                      "volume": d.get("volume"), "vwap": d.get("vwap")}
-                  for s, d in md["stocks"].items()}
-        flow = {s: {"nd": r.get("nd")} for s, r in
-                (md.get("option_flow", {}).get("rows", {}) or {}).items()}
-        chains: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
-        for sym, sides in (md.get("options") or {}).items():
-            # ATM +/- 2: strike selection needs a real choice to pick the best
-            # reward per unit of cost from, not just the ATM.
-            chains[sym] = _nearest_strikes(sides, stocks.get(sym, {}).get("ltp"), 2)
-    return score_universe(stocks, chains, flow, tracker, cfg, now)
+        stocks = {s: dict(d) for s, d in state["market_data"]["stocks"].items()}
+        flow   = {s: dict(r) for s, r in
+                  state["market_data"].get("option_flow", {}).get("rows", {}).items()}
 
+    ranked = sorted(
+        (s for s in stocks if stocks[s].get("change_pct") is not None),
+        key=lambda s: float(stocks[s].get("change_pct", 0) or 0), reverse=True)
+    rank_of = {s: i + 1 for i, s in enumerate(ranked)}
+    n_ranked = len(ranked)
 
-def _nearest_strikes(sides: dict, spot, n: int) -> Dict[str, List[Dict[str, Any]]]:
-    """ATM +/- n strikes per side, flattened into leg dicts."""
-    out = {"CE": [], "PE": []}
-    try:
-        spot = float(spot or 0)
-    except (TypeError, ValueError):
-        return out
-    if spot <= 0:
-        return out
-    for side in ("CE", "PE"):
-        legs = []
-        for strike, leg in (sides.get(side) or {}).items():
-            try:
-                k = float(strike)
-            except (TypeError, ValueError):
-                continue
-            legs.append((abs(k - spot), k, leg, strike))
-        legs.sort(key=lambda t: t[0])
-        for _, k, leg, key in legs[:max(1, 2 * n + 1)]:
-            ltpc = leg.get("ltpc", {}) or {}
-            bb = leg.get("best_bid", {}) or {}
-            ba = leg.get("best_ask", {}) or {}
-            gk = leg.get("greeks", {}) or {}
-            out[side].append({
-                "strike": k,
-                # The ORIGINAL chain key, preserved verbatim. The processor
-                # forces this exact strike downstream, and the chain is keyed
-                # by whatever type the feed produced — comparing a float
-                # against a string key silently misses.
-                "strike_key": key,
-                "ltp": ltpc.get("ltp"),
-                "bid_price": bb.get("price"), "bid_qty": bb.get("quantity"),
-                "ask_price": ba.get("price"), "ask_qty": ba.get("quantity"),
-                # The feed nests greeks under "greeks"; iv is top-level.
-                # Reading leg["delta"] returned None for every strike, which made
-                # every strike unselectable and halted the strategy silently.
-                "delta": gk.get("delta", leg.get("delta")),
-                "gamma": gk.get("gamma", leg.get("gamma")),
-                "iv": leg.get("iv", gk.get("iv")), "oi": leg.get("oi"),
-            })
+    nd_sorted = sorted(flow.items(), key=lambda kv: abs(float(kv[1].get("nd", 0) or 0)), reverse=True)
+    trap_pool = {s for s, _ in nd_sorted[:max(trap_top_n, 0)]}
+
+    prev_rank  = tracker.setdefault("prev_rank", {})
+    base_chain = tracker.setdefault("base_chain", {})
+    sess_hi    = tracker.setdefault("sess_hi", {})
+    sess_lo    = tracker.setdefault("sess_lo", {})
+    prev_spot  = tracker.setdefault("prev_spot", {})
+    prev_z     = tracker.setdefault("prev_z", {})
+    prev_dv    = tracker.setdefault("prev_dv_sign", {})
+    dv_hist    = tracker.setdefault("dv_hist", {})    # last ≤10 flow signs/sym
+    prem_hi    = tracker.setdefault("prem_hi", {})    # side premium session highs
+    da_pos     = tracker.setdefault("da_pos", {})     # consecutive DA>0 scans
+    da_neg     = tracker.setdefault("da_neg", {})     # consecutive DA<0 scans
+
+    # ---- pass 1: raw per-symbol reads + cross-sectional inputs -----------
+    raw: Dict[str, Dict[str, Any]] = {}
+    eff_in: Dict[str, float] = {}
+    ret_in: Dict[str, float] = {}
+    absdv: Dict[str, float] = {}
+    for sym, sd in stocks.items():
+        spot = float(sd.get("ltp", 0) or 0)
+        if spot <= 0:
+            continue
+        open_px = float(sd.get("open", 0) or 0) or spot
+        fr = flow.get(sym, {})
+        nd = float(fr.get("nd", 0) or 0)
+        dv = fr.get("dv")
+        da = fr.get("da")
+        ret = spot / open_px - 1.0 if open_px > 0 else 0.0
+        # M1: progress per unit of net aggressive flow (session-anchored).
+        eff = abs(ret) / max(abs(nd), 1.0)
+        raw[sym] = {"spot": spot, "open": open_px, "nd": nd, "dv": dv, "da": da,
+                    "ret": ret, "sd": sd, "fr": fr}
+        eff_in[sym] = eff
+        ret_in[sym] = float(sd.get("change_pct", 0) or 0)
+        absdv[sym] = abs(float(dv)) if dv is not None else 0.0
+
+    eff_z = _zs(eff_in)
+    cs_z  = _zs(ret_in)   # cross-sectional strength z (for the z-slope)
+
+    # decile boundaries (self-scaling with universe size)
+    n_u = len(raw)
+    top_k = max(n_u // 10, 1)
+    dv_rank_desc: List[Tuple[str, float]] = sorted(absdv.items(), key=lambda kv: -kv[1])
+    top_dv = {s for s, v in dv_rank_desc[:top_k] if v > 0}
+    eff_rank_asc: List[Tuple[str, float]] = sorted(eff_z.items(), key=lambda kv: kv[1])
+    low_eff = {s for s, _ in eff_rank_asc[:top_k]}
+    # conviction pools are QUINTILES: wide enough for a ~20-trade day, still
+    # cross-sectional leadership rather than above-average.
+    k5 = max(n_u // 5, 1)
+    # dominance pool: top quintile by ACCUMULATED net flow magnitude
+    nd_rank_desc = sorted(((s, abs(r["nd"])) for s, r in raw.items()),
+                          key=lambda kv: -kv[1])
+    top_nd = {s for s, v in nd_rank_desc[:k5] if v > 0}
+    # displacement leadership per side: top quintile by SIGNED change_pct
+    cp_sorted = sorted(ret_in.items(), key=lambda kv: -kv[1])
+    lead_bull = {s for s, v in cp_sorted[:k5] if v > 0}
+    lead_bear = {s for s, v in cp_sorted[-k5:] if v < 0}
+
+    # ---- pass 2: signs, structure, conviction, ignition, regime ----------
+    out: Dict[str, Dict[str, Any]] = {}
+    for sym, r in raw.items():
+        sd, fr = r["sd"], r["fr"]
+        spot, nd = r["spot"], r["nd"]
+        vwap = float(sd.get("vwap", 0) or 0)
+        dv_s = _sign(float(r["dv"])) if r["dv"] is not None else 0
+        da_s = _sign(float(r["da"])) if r["da"] is not None else 0
+
+        rank  = rank_of.get(sym, 0)
+        p_rnk = prev_rank.get(sym)
+        rank_vel = (p_rnk - rank) if (p_rnk is not None and rank) else 0
+
+        with state["locks"]["market_data"]:
+            sums = _chain_stats(state, sym)
+        base = base_chain.get(sym)
+        if base is None and sums["legs"] > 0:
+            base_chain[sym] = dict(sums)
+            base = base_chain[sym]
+        ce_doi = sums["ce_oi"]   - base["ce_oi"]   if base else 0.0
+        ce_dpr = sums["ce_prem"] - base["ce_prem"] if base else 0.0
+        pe_doi = sums["pe_oi"]   - base["pe_oi"]   if base else 0.0
+        pe_dpr = sums["pe_prem"] - base["pe_prem"] if base else 0.0
+
+        floor_w   = pe_doi > 0 and pe_dpr < 0     # puts written since open
+        ceiling_w = ce_doi > 0 and ce_dpr < 0     # calls written since open
+        uncertainty = ce_dpr > 0 and pe_dpr > 0
+        # OI disseminates ~1/min: until the first refresh moves it, OI-derived
+        # signs are UNKNOWN, not false. Requiring them before that silently
+        # disabled every entry for the first minute of the session.
+        oi_live = base is not None and (abs(ce_doi) > 0 or abs(pe_doi) > 0)
+
+        # M2: wall state. Breach events kept for the screener display.
+        ce_wall, pe_wall = sums["ce_wall"], sums["pe_wall"]
+        p_spot = prev_spot.get(sym, spot)
+        above_ceiling = ce_wall > 0 and spot > ce_wall
+        below_floor   = pe_wall > 0 and spot < pe_wall
+        breach_bull = ceiling_w and ce_wall > 0 and p_spot <= ce_wall < spot
+        breach_bear = floor_w   and pe_wall > 0 and p_spot >= pe_wall > spot
+        ceiling_active = ceiling_w and not above_ceiling   # wall still ahead
+        floor_active   = floor_w   and not below_floor
+
+        # Session extremes (update first: the current tick is part of the range).
+        hi = sess_hi.get(sym)
+        lo = sess_lo.get(sym)
+        frontier_bull = hi is None or spot >= hi   # display only in v4
+        frontier_bear = lo is None or spot <= lo
+        sess_hi[sym] = spot if hi is None or spot > hi else hi
+        sess_lo[sym] = spot if lo is None or spot < lo else lo
+
+        # M3: fresh commitment (display; wall-hold ignition subsumes its role).
+        commit_bull = ce_doi > 0
+        commit_bear = pe_doi > 0
+
+        # M1 inverse: absorption — heavy current flow, bottom-tier progress.
+        absorption = sym in top_dv and sym in low_eff
+
+        z_now = cs_z.get(sym, 0.0)
+        z_slope = z_now - prev_z.get(sym, z_now)
+
+        s1 = _sign(spot - vwap) if vwap > 0 else 0
+        s2_bull = rank_vel > 0 or (rank_vel == 0 and rank == 1)
+        s2_bear = rank_vel < 0 or (rank_vel == 0 and rank == n_ranked and n_ranked > 1)
+
+        core_bull = [s1 > 0, s2_bull, dv_s > 0, da_s > 0,
+                     (floor_w if oi_live else True),
+                     not (ceiling_active if oi_live else False)]
+        core_bear = [s1 < 0, s2_bear, dv_s < 0, da_s < 0,
+                     (ceiling_w if oi_live else True),
+                     not (floor_active if oi_live else False)]
+
+        # ---- CONVICTION (v4) -------------------------------------------
+        # duty-cycle: last ≤10 flow readings; zeros kept but not counted.
+        h = dv_hist.setdefault(sym, [])
+        h.append(dv_s)
+        if len(h) > 10:
+            del h[0]
+        nz = [s for s in h if s]
+        duty_frac_bull = (sum(1 for s in nz if s > 0) / len(nz)) if nz else 0.0
+        duty_bull = len(nz) >= 3 and duty_frac_bull >= 0.8
+        duty_bear = len(nz) >= 3 and (1.0 - duty_frac_bull) >= 0.8
+
+        # premium frontier: the side's summed premium at its session high.
+        ph = prem_hi.setdefault(sym, {"ce": 0.0, "pe": 0.0})
+        prem_front_bull = sums["ce_prem"] > 0 and sums["ce_prem"] >= ph["ce"]
+        prem_front_bear = sums["pe_prem"] > 0 and sums["pe_prem"] >= ph["pe"]
+        if sums["ce_prem"] > ph["ce"]:
+            ph["ce"] = sums["ce_prem"]
+        if sums["pe_prem"] > ph["pe"]:
+            ph["pe"] = sums["pe_prem"]
+
+        dominance_bull = sym in top_nd and nd > 0
+        dominance_bear = sym in top_nd and nd < 0
+        # Leadership is the displacement quintile on the trade's side — NOT a
+        # fixed top-N of the leaderboard (rank velocity already lives in S2).
+        leadership_bull = sym in lead_bull
+        leadership_bear = sym in lead_bear
+
+        conviction_bull = (dominance_bull and leadership_bull and
+                           duty_bull and prem_front_bull)
+        conviction_bear = (dominance_bear and leadership_bear and
+                           duty_bear and prem_front_bear)
+
+        # ---- IGNITION (armed states) -----------------------------------
+        da_pos[sym] = da_pos.get(sym, 0) + 1 if da_s > 0 else 0
+        da_neg[sym] = da_neg.get(sym, 0) + 1 if da_s < 0 else 0
+        cascade_bull = da_pos[sym] >= 3
+        cascade_bear = da_neg[sym] >= 3
+
+        hi2, lo2 = sess_hi[sym], sess_lo[sym]
+        rng = hi2 - lo2
+        range_pos = (spot - lo2) / rng if rng > 0 else None
+        zone_bull = range_pos is not None and range_pos >= 0.9
+        zone_bear = range_pos is not None and range_pos <= 0.1
+
+        wall_hold_bull = ceiling_w and above_ceiling   # trapped call writers
+        wall_hold_bear = floor_w and below_floor       # trapped put writers
+
+        ignition_bull = wall_hold_bull or cascade_bull or zone_bull
+        ignition_bear = wall_hold_bear or cascade_bear or zone_bear
+
+        e_z = eff_z.get(sym, 0.0)
+        qual_bull = e_z > 0 and not absorption and conviction_bull and ignition_bull
+        qual_bear = e_z > 0 and not absorption and conviction_bear and ignition_bear
+
+        regime = "NOISE"
+        if not uncertainty:
+            if all(core_bull) and qual_bull:
+                regime = "CONFIRM_BULL"
+            elif all(core_bear) and qual_bear:
+                regime = "CONFIRM_BEAR"
+            elif sym in trap_pool and not absorption:
+                p_dv = prev_dv.get(sym, 0)
+                if nd > 0 and s1 < 0 and rank_vel <= 0:
+                    regime = "TRAP_PE_FIRE" if (p_dv >= 0 and dv_s < 0) else "TRAP_PE_ARMED"
+                elif nd < 0 and s1 > 0 and rank_vel >= 0:
+                    regime = "TRAP_CE_FIRE" if (p_dv <= 0 and dv_s > 0) else "TRAP_CE_ARMED"
+
+        # selection score: efficiency first, mechanism bonuses on top
+        q_score = e_z + abs(z_slope) \
+            + (2.0 if (wall_hold_bull or wall_hold_bear) else 0.0) \
+            + (1.0 if (cascade_bull or cascade_bear) else 0.0) \
+            + (1.0 if (zone_bull or zone_bear) else 0.0)
+
+        out[sym] = {
+            "symbol": sym, "spot": spot, "vwap": vwap,
+            "change_pct": sd.get("change_pct"), "rank": rank, "rank_vel": rank_vel,
+            "nd": nd, "dv": r["dv"], "da": r["da"],
+            "eff_z": round(e_z, 3), "z_slope": round(z_slope, 3),
+            "frontier_bull": frontier_bull, "frontier_bear": frontier_bear,
+            "commit_bull": commit_bull, "commit_bear": commit_bear,
+            "breach_bull": breach_bull, "breach_bear": breach_bear,
+            "absorption": absorption,
+            "ce_wall": ce_wall, "pe_wall": pe_wall,
+            "floor": floor_w, "ceiling": ceiling_w,
+            "uncertainty": uncertainty,
+            "oi_live": oi_live,
+            "dominance": 1 if dominance_bull else (-1 if dominance_bear else 0),
+            "leadership": 1 if leadership_bull else (-1 if leadership_bear else 0),
+            "duty": round(duty_frac_bull, 2) if nz else None,
+            "prem_frontier_bull": prem_front_bull,
+            "prem_frontier_bear": prem_front_bear,
+            "wall_hold_bull": wall_hold_bull, "wall_hold_bear": wall_hold_bear,
+            "cascade_bull": cascade_bull, "cascade_bear": cascade_bear,
+            "range_pos": round(range_pos, 3) if range_pos is not None else None,
+            "bull_signs": sum(1 for b in core_bull if b),
+            "bear_signs": sum(1 for b in core_bear if b),
+            "q_score": round(q_score, 3),
+            "regime": regime,
+        }
+
+        prev_rank[sym] = rank
+        prev_spot[sym] = spot
+        prev_z[sym]    = z_now
+        prev_dv[sym]   = dv_s
     return out

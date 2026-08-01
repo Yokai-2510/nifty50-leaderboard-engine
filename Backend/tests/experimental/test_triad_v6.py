@@ -13,7 +13,10 @@ import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # Backend/tests/ -> Backend/modules/strategy/ when deployed; same dir in dev.
-_CANDS = [os.path.normpath(os.path.join(_HERE, os.pardir, "modules", "strategy")),
+_CANDS = [os.path.normpath(os.path.join(_HERE, os.pardir, os.pardir,
+                                        "modules", "strategy", "experimental")),
+          os.path.normpath(os.path.join(_HERE, os.pardir, os.pardir,
+                                        "modules", "strategy")),
           _HERE]
 
 
@@ -30,7 +33,7 @@ def _load(name):
 
 
 sc = _load("scoring")
-tr = _load("triad")
+tr = _load("triad_v6")
 
 CFG = {}
 

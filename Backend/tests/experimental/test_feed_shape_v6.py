@@ -17,7 +17,10 @@ import sys
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_CANDS = [os.path.normpath(os.path.join(_HERE, os.pardir, "modules", "strategy")),
+_CANDS = [os.path.normpath(os.path.join(_HERE, os.pardir, os.pardir,
+                                        "modules", "strategy", "experimental")),
+          os.path.normpath(os.path.join(_HERE, os.pardir, os.pardir,
+                                        "modules", "strategy")),
           _HERE]
 
 
@@ -34,8 +37,8 @@ def _load(name):
 
 
 sc = _load("scoring")
-tr = _load("triad")
-od = _load("odc")
+tr = _load("triad_v6")
+od = _load("odc_v4")
 
 CFG = {}
 

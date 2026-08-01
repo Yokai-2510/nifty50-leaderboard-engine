@@ -26,7 +26,8 @@ import time
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-BACKEND = os.path.normpath(os.path.join(_HERE, os.pardir))
+# tests/experimental/ -> Backend/ is two levels up, not one.
+BACKEND = os.path.normpath(os.path.join(_HERE, os.pardir, os.pardir))
 for p in (os.path.join(BACKEND, "modules"), BACKEND):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -189,7 +190,19 @@ def _run_odc():
             "rows": state["strategy"].get("odc_snapshot", {}).get("rows", {})}
 
 
+SKIP_REASON = (
+    "TRIAD/ODC in signal_generator are the 2026-07-24 versions; the v6 "
+    "processors this exercises are not wired in. The parked modules "
+    "themselves are covered by test_triad_v6 / test_odc_v4 / "
+    "test_feed_shape_v6. Re-enable if the rebuild is wired back in."
+)
+
+
 def setUpModule():
+    raise unittest.SkipTest(SKIP_REASON)
+
+
+def _setUpModule_disabled():
     RESULT["triad_pullback"] = _run_triad(breakout=False)
     RESULT["triad_both"] = _run_triad(breakout=True)
     RESULT["odc"] = _run_odc()

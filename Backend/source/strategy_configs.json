@@ -82,7 +82,8 @@
       "exit_retry_attempts": 3,
       "confirmation_timeout_seconds": 3,
       "max_limit_deviation_pct": 10.0,
-      "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables."
+      "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables.",
+      "paper_slippage_pct": 0.05
     },
     "strike_reference": "ITM"
   },
@@ -206,7 +207,8 @@
           "exit_retry_attempts": 3,
           "confirmation_timeout_seconds": 3,
           "max_limit_deviation_pct": 10.0,
-          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables."
+          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables.",
+          "paper_slippage_pct": 0.05
         },
         "strike_reference": "OTM"
       },
@@ -331,7 +333,8 @@
           "exit_retry_attempts": 3,
           "confirmation_timeout_seconds": 3,
           "max_limit_deviation_pct": 10.0,
-          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables."
+          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables.",
+          "paper_slippage_pct": 0.05
         },
         "strike_reference": "ITM"
       },
@@ -449,7 +452,8 @@
           "entry_retry_attempts": 2,
           "exit_retry_attempts": 3,
           "confirmation_timeout_seconds": 3,
-          "max_limit_deviation_pct": 10.0
+          "max_limit_deviation_pct": 10.0,
+          "paper_slippage_pct": 0.05
         },
         "strike_reference": "ITM"
       },
@@ -575,7 +579,8 @@
           "exit_retry_attempts": 3,
           "confirmation_timeout_seconds": 3,
           "max_limit_deviation_pct": 10.0,
-          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables."
+          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables.",
+          "paper_slippage_pct": 0.05
         },
         "strike_reference": "ITM"
       },
@@ -629,8 +634,8 @@
       }
     },
     "triad": {
-      "name": "TRIAD Pullback Continuation",
-      "description": "Buys an established directional leg at the moment it RESUMES after a healthy pause. Selection is a percentile rank of a composite over four independent families (tape structure, participation and impact, option book intent, option repricing) \u2014 never a chain of mandatory conditions. The entry requires the pullback to have happened on LIGHTER volume than the leg: a retracement on falling volume is profit-taking into thin opposition, one on rising volume is real opposing supply. Every trade must clear a cost gate that prices the specific strike it would buy.",
+      "name": "TRIAD Flow-Structure",
+      "description": "Price decides direction, flow confirms, structure vetoes. Six sign-based signals (VWAP side, rank velocity, DV, DA, put-write floor, no call-write ceiling) \u2014 enters on CONFIRM unanimity or a TRAP capitulation; exits when the alignment breaks. No tunable signal constants.",
       "trading_mode": {
         "mode": "paper"
       },
@@ -709,7 +714,7 @@
         },
         "time_exit": {
           "enabled": true,
-          "holding_seconds": 9200
+          "holding_seconds": 4800
         },
         "eod_exit": {
           "enabled": true,
@@ -720,10 +725,10 @@
           "enabled": false
         },
         "trailing_target": {
-          "enabled": false,
-          "activation_pct": 40,
+          "enabled": true,
+          "activation_pct": 10,
           "extend_distance_pct": 5,
-          "max_extension_pct": 80
+          "max_extension_pct": 30
         }
       },
       "positions": {
@@ -732,52 +737,22 @@
       },
       "enabled": true,
       "entry": {
-        "trend_score_pct": 0.8,
-        "trend_sustain_scans": 2,
-        "entry_score_pct": 0.75,
-        "top_k": 3,
-        "retrace_min": 0.2,
-        "retrace_max": 0.6,
-        "pullback_vol_ratio": 0.8,
-        "resume_part_min": 1,
-        "episode_release_pct": 0.5,
-        "episode_release_scans": 3,
-        "breakout_enabled": true,
-        "breakout_top_k": 2,
-        "breakout_scans": 120,
-        "breakout_min_eff": 0.7,
-        "window_scans": 60,
-        "book_max_spread_pct": 5,
-        "cost_multiple": 3,
-        "charges_pct": 0.4,
-        "slippage_pct": 0.1,
-        "atr_multiple": 2,
-        "leg_fraction": 0.5,
-        "target_floor_pct": 0.5,
-        "strike_max_spread_pct": 5,
-        "veto_pct": 0.1,
-        "max_bullish_stocks": 3,
-        "max_bearish_stocks": 3,
-        "max_entries_per_symbol": 3,
-        "max_entries_per_day": 0,
+        "confirm_enabled": true,
+        "trap_enabled": true,
+        "max_bullish_stocks": 2,
+        "max_bearish_stocks": 2,
         "allow_reentry": true,
-        "nd_confidence_floor": 0,
-        "pullback_max_scans": 300,
-        "trend_stall_scans": 180
+        "max_entries_per_symbol": 2
       },
       "exit": {
-        "exit_on_structure_break": true,
-        "structure_break_buffer_pct": 0.25,
-        "exit_on_momentum_collapse": true,
-        "collapse_score_pct": 0.4,
-        "collapse_participation": 0.8,
-        "collapse_min_scans": 90,
-        "min_hold_seconds": 60
+        "exit_on_thesis_break": true,
+        "exit_on_premium_divergence": true,
+        "min_hold_seconds": 120
       }
     },
     "odc": {
       "name": "Opening Drive Capture",
-      "description": "Buys the few stocks whose opening move is a genuine, participated, one-directional break out of the opening range. Session VWAP, session ATR and per-stock volume baselines are meaningless in the first minutes, so ODC substitutes references that ARE valid at the open: the opening range for VWAP, its width for ATR, and each stock's OWN volume rate during that range as the participation baseline. The window is a deadline, not a delay \u2014 a stock that qualifies at +20s is entered at +20s.",
+      "description": "The new bootstrap: observes all 50 stocks live in the first minute, enters only names that lock BOTH cross-sectional momentum quality (efficiency, displacement, flow intensity all above the field) AND three-vote direction unanimity (spot drive, CE/PE premium divergence, aggressor flow) with an uncertainty veto. Event-driven: strong opens confirm in seconds; if nothing qualifies, nothing trades.",
       "trading_mode": {
         "mode": "paper"
       },
@@ -843,7 +818,7 @@
       "exit_conditions": {
         "stop_loss": {
           "enabled": true,
-          "percentage": -30
+          "percentage": -22
         },
         "target": {
           "enabled": false,
@@ -852,11 +827,11 @@
         "trailing_stop": {
           "enabled": true,
           "activation_pct": 8,
-          "trail_distance_pct": 5
+          "trail_distance_pct": 4
         },
         "time_exit": {
           "enabled": true,
-          "holding_seconds": 5800
+          "holding_seconds": 4800
         },
         "eod_exit": {
           "enabled": true,
@@ -867,7 +842,7 @@
           "enabled": false
         },
         "trailing_target": {
-          "enabled": false,
+          "enabled": true,
           "activation_pct": 10,
           "extend_distance_pct": 5,
           "max_extension_pct": 30
@@ -879,36 +854,13 @@
       },
       "enabled": true,
       "entry": {
-        "or_seconds": 75,
-        "entry_window_seconds": 900,
-        "window_scans": 20,
-        "top_k": 2,
-        "entry_score_pct": 0.9,
-        "min_participation": 1.2,
-        "min_eff_pct": 0.65,
-        "break_buffer_pct": 0.05,
-        "veto_pct": 0.1,
-        "book_max_spread_pct": 8,
-        "max_entries": 6,
-        "max_concurrent": 3,
-        "max_per_direction": 2,
-        "nd_confidence_floor": 0,
-        "cost_multiple": 3,
-        "charges_pct": 0.4,
-        "slippage_pct": 0.1,
-        "or_width_multiple": 1.5,
-        "escape_fraction": 0.5,
-        "target_floor_pct": 0.5,
-        "strike_max_spread_pct": 8
+        "entry_window_seconds": 300,
+        "min_confirm_scans": 3,
+        "max_stocks": 2
       },
       "exit": {
-        "exit_on_structure_break": false,
-        "structure_break_buffer_pct": 0.25,
-        "exit_on_participation_collapse": false,
-        "collapse_score_pct": 0.5,
-        "collapse_participation": 1,
-        "collapse_min_scans": 90,
-        "min_hold_seconds": 30
+        "exit_on_drive_break": true,
+        "exit_on_premium_divergence": true
       }
     }
   }
