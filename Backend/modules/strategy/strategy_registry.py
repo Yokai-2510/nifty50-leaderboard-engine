@@ -167,6 +167,17 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             "max_positions_per_symbol": positions_g.get("max_positions_per_symbol", 1),
         },
     }
+    # Every strategy inherits both order-safety guards. A block seeded
+    # before these existed would otherwise be the one strategy able to
+    # price an order at a giveaway, or to open a position moments before
+    # its own EOD square-off.
+    op = block.get("instrument_selection", {}).get("order_placement")
+    if isinstance(op, dict):
+        op.setdefault("max_limit_deviation_pct", 10.0)
+    eod = block.get("exit_conditions", {}).get("eod_exit")
+    if isinstance(eod, dict):
+        eod.setdefault("entry_cutoff_seconds", 120)
+
     # Strip _doc noise from deep copies (the UI renders its own hints)
     for section in ("instrument_selection", "exit_conditions"):
         if isinstance(block[section], dict):

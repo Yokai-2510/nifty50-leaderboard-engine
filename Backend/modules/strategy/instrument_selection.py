@@ -136,6 +136,42 @@ def _validate_option_data(option: dict) -> tuple:
 # Limit price helpers (fast fills on LIMIT orders)
 # ---------------------------------------------------------------------------
 
+def fair_value(option: dict) -> float:
+    # The honest mark: mid when both sides are quoted, LTP otherwise. Same
+    # definition the position monitor marks P&L against, so an order priced
+    # against this is priced against what the position is actually worth.
+    bid = float(option.get("best_bid", {}).get("price", 0.0) or 0.0)
+    ask = float(option.get("best_ask", {}).get("price", 0.0) or 0.0)
+    if bid > 0 and ask > 0 and ask >= bid:
+        return (bid + ask) / 2.0
+    return float(option.get("ltpc", {}).get("ltp", 0.0) or 0.0)
+
+
+def _clamp_to_fair_value(price: float, option: dict, order_cfg: dict,
+                         side: str) -> float:
+    # Refuses to price an order absurdly far from fair value.
+    #
+    # The top of book is normally within a fraction of a percent of mid and
+    # this never binds. It exists for the case where one side is junk: a bid
+    # of 49.88 against a mid of 117.50 is not a price, it is the absence of
+    # one, and crossing to it hands away 58% of the position. Measured on
+    # 2026-07-30 (ULTRACEMCO, booked -63.67% on a -13.55% move) and 07-28
+    # (BEL, Rs -25,123).
+    #
+    # 0 disables, matching how every other percentage cutoff here treats 0.
+    limit_pct = float(order_cfg.get("max_limit_deviation_pct", 10.0) or 0)
+    if limit_pct <= 0:
+        return price
+    fv = fair_value(option)
+    if fv <= 0:
+        return price
+    if side == "SELL":
+        floor = fv * (1 - limit_pct / 100.0)
+        return round(max(price, floor), 2)
+    ceiling = fv * (1 + limit_pct / 100.0)
+    return round(min(price, ceiling), 2)
+
+
 def calculate_entry_limit_price(order_cfg: dict, option: dict) -> float:
     # Use ask price + slippage buffer -> fills nearly as fast as a market order.
     slippage_pct = order_cfg.get("entry_slippage_buffer_pct", 0.2)
@@ -150,9 +186,11 @@ def calculate_entry_limit_price(order_cfg: dict, option: dict) -> float:
         return round(ltp, 2)
 
     if source == "ask" and ask > 0:
-        return round(ask * (1 + slippage_pct / 100), 2)
+        return _clamp_to_fair_value(round(ask * (1 + slippage_pct / 100), 2),
+                                    option, order_cfg, "BUY")
 
-    return round(ltp * (1 + slippage_pct / 100), 2)
+    return _clamp_to_fair_value(round(ltp * (1 + slippage_pct / 100), 2),
+                                option, order_cfg, "BUY")
 
 
 def calculate_exit_limit_price(order_cfg: dict, option: dict) -> float:
@@ -168,6 +206,7 @@ def calculate_exit_limit_price(order_cfg: dict, option: dict) -> float:
         return round(ltp, 2)
 
     if source == "bid" and bid > 0:
-        return round(bid * (1 - slippage_pct / 100), 2)
+        return _clamp_to_fair_value(round(bid * (1 - slippage_pct / 100), 2),
+                                    option, order_cfg, "SELL")
 
     return round(ltp, 2)

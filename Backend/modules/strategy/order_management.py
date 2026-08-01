@@ -112,11 +112,15 @@ def place_entry_order(state: dict, signal: dict, worker_id: int) -> Optional[dic
         lat["order_api_ms"]          = 0.0
         lat["signal_to_order_ms"]    = (order_start - signal["timestamp"]) * 1000
         position["advanced_details"]["entry_api_response"] = {}
-        _mark_entry_filled(position,
-                           _paper_fill_price(order_cfg, "BUY", entry_bid,
-                                             entry_ask, current_ltp,
-                                             entry_limit_price),
-                           signal)
+        paper_fill = _paper_fill_price(order_cfg, "BUY", entry_bid, entry_ask,
+                                       current_ltp, entry_limit_price)
+        if paper_fill is None:
+            # Not marketable at our limit - in live this order would rest
+            # unfilled, so no position is opened here either.
+            _log.info(f"WORKER-{worker_id} {signal['symbol']} paper entry not "
+                      f"marketable (ask {entry_ask} vs limit {entry_limit_price})")
+            return None
+        _mark_entry_filled(position, paper_fill, signal)
         _apply_paper_charges(position)
         _add_to_positions(state, position)
         _log_entry(position, mode)
@@ -319,13 +323,22 @@ def place_exit_order(state: dict, position: dict, worker_id: int) -> bool:
 
     # Snapshot live bid price for exit
     instr = position["instrument_details"]
+    # At the end-of-day square-off, being FLAT outranks price. These are
+    # delivery-product options with no broker auto-square-off, so an exit that
+    # rests unfilled carries the position overnight. The fair-value clamp is
+    # therefore disabled for this one trigger - and only this one.
+    exit_order_cfg = order_cfg
+    if trigger == "EOD_SQUAREOFF":
+        exit_order_cfg = dict(order_cfg)
+        exit_order_cfg["max_limit_deviation_pct"] = 0
+
     with state["locks"]["market_data"]:
         try:
             option      = (state["market_data"]["options"]
                            [instr["symbol"]]
                            [instr["option_type"]]
                            [instr["strike"]])
-            order_price = calculate_exit_limit_price(order_cfg, option)
+            order_price = calculate_exit_limit_price(exit_order_cfg, option)
             exit_bid    = option.get("best_bid", {}).get("price", 0.0)
             exit_ask    = option.get("best_ask", {}).get("price", 0.0)
             exit_ltp    = option.get("ltpc", {}).get("ltp", 0.0)
@@ -353,10 +366,14 @@ def place_exit_order(state: dict, position: dict, worker_id: int) -> bool:
 
     # ── Paper mode ────────────────────────────────────────────────────────────
     if not is_live_position:
-        return _place_paper_exit(position, order_price, lat,
-                                 _paper_fill_price(order_cfg, "SELL",
-                                                   exit_bid, exit_ask,
-                                                   exit_ltp, order_price))
+        paper_fill = _paper_fill_price(exit_order_cfg, "SELL", exit_bid,
+                                       exit_ask, exit_ltp, order_price)
+        if paper_fill is None:
+            # Resting unfilled. evaluate_position keeps looping and re-attempts
+            # on the next tick against a fresh book, which is what a real
+            # unfilled limit does. EOD square-off remains the backstop.
+            return False
+        return _place_paper_exit(position, order_price, lat, paper_fill)
 
     return _place_live_exit(
         state=state,
@@ -660,10 +677,28 @@ def _paper_fill_price(order_cfg: dict, side: str, bid: float, ask: float,
     # buffers, which exist to win the fill.
     from strategy import scoring as sc
     slip = float(order_cfg.get("paper_slippage_pct", 0.05) or 0)
-    price = sc.model_fill_price(side, float(bid or 0), float(ask or 0),
-                                float(ltp or 0), slip)
+    bid, ask = float(bid or 0), float(ask or 0)
+    price = sc.model_fill_price(side, bid, ask, float(ltp or 0), slip)
     if price is None or price <= 0:
         return limit_price
+
+    # Respect the limit that was actually sent. With the fair-value clamp in
+    # instrument_selection, a junk book yields a limit the book cannot meet
+    # (e.g. sell at 105.75 against a best bid of 49.88); in live that order
+    # rests unfilled and is re-priced a tick later, so modelling a fill at the
+    # raw bid would book a loss live would never take. None = did not fill.
+    #
+    # Only assessable with a two-sided book; otherwise the fallback above
+    # stands, which is the closed-market/testing path.
+    if bid > 0 and ask > 0 and ask >= bid and limit_price and limit_price > 0:
+        if side == "BUY":
+            if ask > limit_price:
+                return None
+            price = min(price, limit_price)      # never pay through our limit
+        else:
+            if bid < limit_price:
+                return None
+            price = max(price, limit_price)
     return round(price, 2)
 
 

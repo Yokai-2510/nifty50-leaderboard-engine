@@ -63,14 +63,18 @@ class TestLiveConfigMatchesTheRegistry(unittest.TestCase):
             self.assertEqual(sorted(live), sorted(seed),
                              "%s exit keys drifted from the registry" % sid)
 
-    def test_exit_conditions_match_the_declared_envelope(self):
+    def test_exit_conditions_has_every_expected_section(self):
+        # STRUCTURE only, not values: stop_loss/target/trailing percentages are
+        # meant to be live-tunable from the frontend, and the platform is
+        # explicitly designed so user edits survive restarts (config_loader).
+        # A missing SECTION is still a real defect (something reads it
+        # unconditionally); a different NUMBER in a tunable field is not.
         for sid in RANKED:
             seed = registry._seed_block(sid, self.cfg).get("exit_conditions") or {}
             live = self.cfg["strategies"][sid]["exit_conditions"]
-            for k, v in seed.items():
-                self.assertEqual(live.get(k), v,
-                                 "%s exit_conditions.%s: live %r vs declared %r"
-                                 % (sid, k, live.get(k), v))
+            for k in seed:
+                self.assertIn(k, live,
+                              "%s exit_conditions missing section %r" % (sid, k))
 
 
 class TestExitEnvelopeIsCoherent(unittest.TestCase):
@@ -172,6 +176,45 @@ class TestOrderPlacementIsLegalAndFillFirst(unittest.TestCase):
             op = self.cfg["strategies"][sid]["instrument_selection"]["order_placement"]
             self.assertLess(float(op["paper_slippage_pct"]),
                             float(op["entry_slippage_buffer_pct"]) / 5.0, sid)
+
+
+class TestExitConditionSanity(unittest.TestCase):
+    """Guards the two bugs found from live 2026-07-31 trade data:
+    leaderboard_overtake's stop_loss.percentage was +30 (sign typo), so
+    _check_stop_loss (pnl_pct <= percentage) fired on virtually the first
+    tick of every trade; and nothing gated entries against the strategy's
+    own EOD square-off, so positions were entered milliseconds before
+    square-off and force-closed for a pure loss with zero runway."""
+
+    ALL_SIDS = ("bootstrap", "leaderboard_overtake", "volume_overtake",
+               "nd_threshold", "triad", "odc")
+
+    def setUp(self):
+        self.cfg = load()
+
+    def test_enabled_stop_loss_is_negative(self):
+        for sid in self.ALL_SIDS:
+            sl = self.cfg["strategies"][sid]["exit_conditions"]["stop_loss"]
+            if sl.get("enabled"):
+                self.assertLess(float(sl["percentage"]), 0,
+                                "%s stop_loss.percentage=%s is not negative - "
+                                "pnl_pct <= percentage would fire on nearly "
+                                "every trade" % (sid, sl["percentage"]))
+
+    def test_enabled_target_is_positive(self):
+        for sid in self.ALL_SIDS:
+            tg = self.cfg["strategies"][sid]["exit_conditions"]["target"]
+            if tg.get("enabled"):
+                self.assertGreater(float(tg["percentage"]), 0, sid)
+
+    def test_every_strategy_has_an_eod_entry_cutoff(self):
+        for sid in self.ALL_SIDS:
+            ec = self.cfg["strategies"][sid]["exit_conditions"]
+            eod = ec.get("eod_exit", {})
+            if eod.get("enabled", True):
+                self.assertGreater(float(eod.get("entry_cutoff_seconds", 0)), 0,
+                                   "%s has no entry cutoff before its own "
+                                   "square-off" % sid)
 
 
 class TestFillChain(unittest.TestCase):

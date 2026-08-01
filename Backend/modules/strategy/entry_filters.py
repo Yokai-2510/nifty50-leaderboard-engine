@@ -29,7 +29,11 @@ Notes:
 """
 
 import time
+from datetime import datetime
 from typing import Optional
+from zoneinfo import ZoneInfo
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 # ---------------------------------------------------------------------------
@@ -52,6 +56,38 @@ class EntryDecision:
 # ---------------------------------------------------------------------------
 # Orchestrators
 # ---------------------------------------------------------------------------
+
+def _has_eod_runway(state: dict, strategy_id: Optional[str]) -> tuple:
+    # An entry with no runway before the EOD force-close pays the round-trip
+    # cost (spread + slippage + charges) with zero chance to move before the
+    # position monitor closes it again. Measured 2026-07-31: 9 positions
+    # entered in the last ~150ms before 15:28:00 were force-closed within
+    # 0.07-0.18s of fill, every one a loss.
+    #
+    # The buffer lives on the strategy's own eod_exit block
+    # (entry_cutoff_seconds) so it inherits the global default unless a
+    # strategy states its own, the same pattern square_off_time itself uses.
+    from strategy.strategy_registry import exit_conditions_for
+    if strategy_id:
+        ec = exit_conditions_for(state, strategy_id)
+    else:
+        ec = state["config"]["strategy"].get("exit_conditions", {})
+    eod = (ec or {}).get("eod_exit", {})
+    if not eod.get("enabled", True):
+        return True, ""
+    try:
+        h, m, s = (int(x) for x in str(eod["square_off_time"]).split(":"))
+    except (KeyError, ValueError, TypeError):
+        return True, ""
+    buffer_s = float(eod.get("entry_cutoff_seconds", 120) or 0)
+    if buffer_s <= 0:
+        return True, ""
+    now = datetime.now(_IST)
+    cutoff = now.replace(hour=h, minute=m, second=s, microsecond=0)
+    remaining = (cutoff - now).total_seconds()
+    if remaining <= buffer_s:
+        return False, "TOO_CLOSE_TO_EOD:%.0fs_left" % max(remaining, 0)
+    return True, ""
 
 def _resolve_direction_for(state: dict, symbol: str, category: str,
                            strategy_id: Optional[str]) -> tuple:
@@ -82,6 +118,10 @@ def evaluate_entry(state: dict, symbol: str, category: str, overtake: dict,
     from strategy.instrument_selection  import select_instrument
 
     filters_cfg = state["config"]["strategy"]["entry_filters"]
+
+    ok, reason = _has_eod_runway(state, strategy_id)
+    if not ok:
+        return EntryDecision(False, "", 0, {}, reason)
 
     with state["locks"]["market_data"]:
         stock = state["market_data"]["stocks"].get(symbol, {})
@@ -143,6 +183,10 @@ def evaluate_bootstrap_entry(state: dict, symbol: str, category: str,
     from strategy.instrument_selection  import select_instrument
 
     filters_cfg = state["config"]["strategy"]["entry_filters"]
+
+    ok, reason = _has_eod_runway(state, strategy_id)
+    if not ok:
+        return EntryDecision(False, "", 0, {}, reason)
 
     with state["locks"]["market_data"]:
         stock = state["market_data"]["stocks"].get(symbol, {})

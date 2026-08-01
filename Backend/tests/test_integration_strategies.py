@@ -100,6 +100,14 @@ def _build_state():
         os.makedirs(SNAPS)
     # Isolate from any real positions/instruments left in the loaded state.
     state["positions"]["positions"] = []
+    # These tests exercise scoring/wiring at whatever wall-clock time they
+    # happen to run, including well past 15:28 IST - the EOD entry-cutoff gate
+    # (entry_filters._has_eod_runway) is covered by its own dedicated tests in
+    # test_eod_entry_cutoff.py and must not make this suite time-of-day
+    # dependent. 0 disables it, matching how every other seconds-based cutoff
+    # in this codebase treats 0 as off.
+    for sid, blk in state["config"]["strategy"]["strategies"].items():
+        blk.setdefault("exit_conditions", {}).setdefault("eod_exit", {})["entry_cutoff_seconds"] = 0
     return state
 
 

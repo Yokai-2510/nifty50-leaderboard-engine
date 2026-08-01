@@ -384,6 +384,7 @@ export function StrategyPage() {
         <FormSection title="EOD SQUARE-OFF (Priority 6)">
           <SwitchField label="Enabled" keyPath={`${base}.eod_exit.enabled`} config={config!} onPatch={onPatch} />
           <InputField label="Square-Off Time" desc="HH:MM:SS format" keyPath={`${base}.eod_exit.square_off_time`} config={config!} onPatch={onPatch} />
+          <InputField label="Entry Cutoff" desc="Blocks NEW entries once this many seconds remain before square-off. Without it, an entry placed moments before square-off is force-closed on the next monitor tick, paying full round-trip cost for zero runway." keyPath={`${base}.eod_exit.entry_cutoff_seconds`} config={config!} onPatch={onPatch} type="number" suffix="sec" width="sm" />
         </FormSection>
       </>
     );

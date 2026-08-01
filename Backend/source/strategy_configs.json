@@ -80,7 +80,9 @@
       "order_type": "LIMIT",
       "entry_retry_attempts": 2,
       "exit_retry_attempts": 3,
-      "confirmation_timeout_seconds": 3
+      "confirmation_timeout_seconds": 3,
+      "max_limit_deviation_pct": 10.0,
+      "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables."
     },
     "strike_reference": "ITM"
   },
@@ -108,9 +110,10 @@
       "holding_seconds": 4800
     },
     "eod_exit": {
-      "_doc": "Square off all positions at square_off_time to avoid overnight risk.",
+      "_doc": "Square off all positions at square_off_time to avoid overnight risk. entry_cutoff_seconds blocks NEW entries once this many seconds remain before square_off_time - without it, an entry placed a moment before square-off is force-closed within one monitor tick, paying full round-trip cost for zero runway.",
       "enabled": true,
-      "square_off_time": "15:28:00"
+      "square_off_time": "15:28:00",
+      "entry_cutoff_seconds": 120
     },
     "dynamic_exit": {
       "_doc": "Reserved for future momentum-reversal or Greeks-based exit. Currently a no-op stub.",
@@ -151,7 +154,7 @@
       "name": "Bootstrap Orders",
       "description": "Enters the top gainer (CE) and top loser (PE) at market open, gated on the first live post-open tick of the stock and the selected strike (optionally every subscribed strike).",
       "direction": {
-        "mode": "gap_direction",
+        "mode": "strike_imbalance",
         "allow_neutral": false,
         "post_settlement_bias": {
           "bucket": "ITM",
@@ -201,14 +204,16 @@
           "order_type": "LIMIT",
           "entry_retry_attempts": 2,
           "exit_retry_attempts": 3,
-          "confirmation_timeout_seconds": 3
+          "confirmation_timeout_seconds": 3,
+          "max_limit_deviation_pct": 10.0,
+          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables."
         },
         "strike_reference": "OTM"
       },
       "exit_conditions": {
         "stop_loss": {
           "enabled": true,
-          "percentage": -8
+          "percentage": -30
         },
         "target": {
           "enabled": true,
@@ -216,8 +221,8 @@
         },
         "trailing_stop": {
           "enabled": true,
-          "activation_pct": 25,
-          "trail_distance_pct": 12
+          "activation_pct": 10,
+          "trail_distance_pct": 4
         },
         "time_exit": {
           "enabled": false,
@@ -225,13 +230,14 @@
         },
         "eod_exit": {
           "enabled": true,
-          "square_off_time": "15:28:00"
+          "square_off_time": "15:28:00",
+          "entry_cutoff_seconds": 120
         },
         "dynamic_exit": {
           "enabled": false
         },
         "trailing_target": {
-          "enabled": true,
+          "enabled": false,
           "activation_pct": 40,
           "extend_distance_pct": 5,
           "max_extension_pct": 80
@@ -273,7 +279,7 @@
       "name": "TG/TL Leaderboard Overtake",
       "description": "Enters when a new symbol takes rank 1 on the top-gainer or top-loser price leaderboard (classic rank momentum).",
       "direction": {
-        "mode": "post_settlement_bias",
+        "mode": "gap_direction",
         "allow_neutral": false,
         "post_settlement_bias": {
           "bucket": "ITM",
@@ -310,12 +316,12 @@
         }
       },
       "instrument_selection": {
-        "strike_offset": 2,
+        "strike_offset": 1,
         "order_placement": {
           "entry_price_source": "ask",
-          "entry_slippage_buffer_pct": 1.5,
+          "entry_slippage_buffer_pct": 0.5,
           "exit_price_source": "bid",
-          "exit_slippage_buffer_pct": 1,
+          "exit_slippage_buffer_pct": 0.5,
           "disable_slippage_when_no_orderbook": false,
           "entry_validity": "IOC",
           "exit_validity": "DAY",
@@ -323,14 +329,16 @@
           "order_type": "LIMIT",
           "entry_retry_attempts": 2,
           "exit_retry_attempts": 3,
-          "confirmation_timeout_seconds": 3
+          "confirmation_timeout_seconds": 3,
+          "max_limit_deviation_pct": 10.0,
+          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables."
         },
         "strike_reference": "ITM"
       },
       "exit_conditions": {
         "stop_loss": {
           "enabled": true,
-          "percentage": 10
+          "percentage": -30
         },
         "target": {
           "enabled": true,
@@ -347,7 +355,8 @@
         },
         "eod_exit": {
           "enabled": true,
-          "square_off_time": "15:28:00"
+          "square_off_time": "15:28:00",
+          "entry_cutoff_seconds": 120
         },
         "dynamic_exit": {
           "enabled": false
@@ -439,7 +448,8 @@
           "order_type": "LIMIT",
           "entry_retry_attempts": 2,
           "exit_retry_attempts": 3,
-          "confirmation_timeout_seconds": 3
+          "confirmation_timeout_seconds": 3,
+          "max_limit_deviation_pct": 10.0
         },
         "strike_reference": "ITM"
       },
@@ -463,7 +473,8 @@
         },
         "eod_exit": {
           "enabled": true,
-          "square_off_time": "15:28:00"
+          "square_off_time": "15:28:00",
+          "entry_cutoff_seconds": 120
         },
         "dynamic_exit": {
           "enabled": false
@@ -562,7 +573,9 @@
           "order_type": "LIMIT",
           "entry_retry_attempts": 2,
           "exit_retry_attempts": 3,
-          "confirmation_timeout_seconds": 3
+          "confirmation_timeout_seconds": 3,
+          "max_limit_deviation_pct": 10.0,
+          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables."
         },
         "strike_reference": "ITM"
       },
@@ -586,7 +599,8 @@
         },
         "eod_exit": {
           "enabled": true,
-          "square_off_time": "15:28:00"
+          "square_off_time": "15:28:00",
+          "entry_cutoff_seconds": 120
         },
         "dynamic_exit": {
           "enabled": false
@@ -659,12 +673,12 @@
         }
       },
       "instrument_selection": {
-        "strike_offset": 2,
+        "strike_offset": 1,
         "order_placement": {
           "entry_price_source": "ask",
-          "entry_slippage_buffer_pct": 1.5,
+          "entry_slippage_buffer_pct": 0.5,
           "exit_price_source": "bid",
-          "exit_slippage_buffer_pct": 1,
+          "exit_slippage_buffer_pct": 0.5,
           "disable_slippage_when_no_orderbook": false,
           "entry_validity": "IOC",
           "exit_validity": "DAY",
@@ -673,7 +687,9 @@
           "entry_retry_attempts": 2,
           "exit_retry_attempts": 3,
           "confirmation_timeout_seconds": 3,
-          "paper_slippage_pct": 0.05
+          "paper_slippage_pct": 0.05,
+          "max_limit_deviation_pct": 10.0,
+          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables."
         },
         "strike_reference": "ITM"
       },
@@ -697,7 +713,8 @@
         },
         "eod_exit": {
           "enabled": true,
-          "square_off_time": "15:28:00"
+          "square_off_time": "15:28:00",
+          "entry_cutoff_seconds": 120
         },
         "dynamic_exit": {
           "enabled": false
@@ -716,13 +733,13 @@
       "enabled": true,
       "entry": {
         "trend_score_pct": 0.8,
-        "trend_sustain_scans": 3,
+        "trend_sustain_scans": 2,
         "entry_score_pct": 0.75,
         "top_k": 3,
         "retrace_min": 0.2,
         "retrace_max": 0.6,
         "pullback_vol_ratio": 0.8,
-        "resume_part_min": 1.0,
+        "resume_part_min": 1,
         "episode_release_pct": 0.5,
         "episode_release_scans": 3,
         "breakout_enabled": true,
@@ -730,14 +747,14 @@
         "breakout_scans": 120,
         "breakout_min_eff": 0.7,
         "window_scans": 60,
-        "book_max_spread_pct": 5.0,
-        "cost_multiple": 3.0,
+        "book_max_spread_pct": 5,
+        "cost_multiple": 3,
         "charges_pct": 0.4,
         "slippage_pct": 0.1,
-        "atr_multiple": 2.0,
+        "atr_multiple": 2,
         "leg_fraction": 0.5,
         "target_floor_pct": 0.5,
-        "strike_max_spread_pct": 5.0,
+        "strike_max_spread_pct": 5,
         "veto_pct": 0.1,
         "max_bullish_stocks": 3,
         "max_bearish_stocks": 3,
@@ -803,12 +820,12 @@
         }
       },
       "instrument_selection": {
-        "strike_offset": 2,
+        "strike_offset": 1,
         "order_placement": {
           "entry_price_source": "ask",
-          "entry_slippage_buffer_pct": 1.5,
+          "entry_slippage_buffer_pct": 0.5,
           "exit_price_source": "bid",
-          "exit_slippage_buffer_pct": 1,
+          "exit_slippage_buffer_pct": 0.5,
           "disable_slippage_when_no_orderbook": false,
           "entry_validity": "IOC",
           "exit_validity": "DAY",
@@ -817,14 +834,16 @@
           "entry_retry_attempts": 2,
           "exit_retry_attempts": 3,
           "confirmation_timeout_seconds": 3,
-          "paper_slippage_pct": 0.05
+          "paper_slippage_pct": 0.05,
+          "max_limit_deviation_pct": 10.0,
+          "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables."
         },
         "strike_reference": "ITM"
       },
       "exit_conditions": {
         "stop_loss": {
           "enabled": true,
-          "percentage": -22
+          "percentage": -30
         },
         "target": {
           "enabled": false,
@@ -837,11 +856,12 @@
         },
         "time_exit": {
           "enabled": true,
-          "holding_seconds": 4800
+          "holding_seconds": 5800
         },
         "eod_exit": {
           "enabled": true,
-          "square_off_time": "15:28:00"
+          "square_off_time": "15:28:00",
+          "entry_cutoff_seconds": 120
         },
         "dynamic_exit": {
           "enabled": false
@@ -859,8 +879,8 @@
       },
       "enabled": true,
       "entry": {
-        "or_seconds": 75.0,
-        "entry_window_seconds": 900.0,
+        "or_seconds": 75,
+        "entry_window_seconds": 900,
         "window_scans": 20,
         "top_k": 2,
         "entry_score_pct": 0.9,
@@ -868,25 +888,25 @@
         "min_eff_pct": 0.65,
         "break_buffer_pct": 0.05,
         "veto_pct": 0.1,
-        "book_max_spread_pct": 8.0,
+        "book_max_spread_pct": 8,
         "max_entries": 6,
         "max_concurrent": 3,
         "max_per_direction": 2,
         "nd_confidence_floor": 0,
-        "cost_multiple": 3.0,
+        "cost_multiple": 3,
         "charges_pct": 0.4,
         "slippage_pct": 0.1,
         "or_width_multiple": 1.5,
         "escape_fraction": 0.5,
         "target_floor_pct": 0.5,
-        "strike_max_spread_pct": 8.0
+        "strike_max_spread_pct": 8
       },
       "exit": {
-        "exit_on_structure_break": true,
+        "exit_on_structure_break": false,
         "structure_break_buffer_pct": 0.25,
-        "exit_on_participation_collapse": true,
+        "exit_on_participation_collapse": false,
         "collapse_score_pct": 0.5,
-        "collapse_participation": 1.0,
+        "collapse_participation": 1,
         "collapse_min_scans": 90,
         "min_hold_seconds": 30
       }
