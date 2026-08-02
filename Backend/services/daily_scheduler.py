@@ -288,18 +288,28 @@ def _reset_for_next_day(state: Dict[str, Any]) -> None:
         state["strategy"]["evaluation_queue"] = []
         state["strategy"]["state"]["market_open_bootstrap_done"] = False
         state["strategy"]["state"].pop("_bootstrap_latch_checked", None)
-        # Session-scoped strategy trackers. ODC's done-latch lives in its
-        # tracker — leaving it uncleared froze the strategy AND its screener
-        # across days (observed 2026-07-20→23: /screener/odc still serving
-        # the Jul-20 09:15:59 snapshot; zero entries on the 22nd/23rd).
-        # TRIAD's tracker holds session baselines/extremes/flow history —
-        # equally meaningless across days.
-        state["strategy"]["state"].pop("odc_tracker", None)
-        state["strategy"]["state"].pop("triad_tracker", None)
-        if "overtake_churn_tracker" in state["strategy"]["state"]:
-            state["strategy"]["state"]["overtake_churn_tracker"] = {
-                "last_by_category": {}, "last_pair_ts": {}, "last_symbol_ts": {}
-            }
+        # EVERY session-scoped strategy tracker, found by suffix rather than
+        # listed by hand — a list drifts, and this one did.
+        #
+        # These hold latches, session baselines, session extremes and per-symbol
+        # previous values. None of them mean anything across midnight:
+        #   odc_tracker          a done-latch that froze the strategy AND its
+        #                        screener across days (2026-07-20→23:
+        #                        /screener/odc still served the Jul-20 09:15:59
+        #                        snapshot; zero entries on the 22nd and 23rd)
+        #   triad_tracker        session baselines/extremes/flow history; their
+        #                        accumulation decayed CONFIRM 12 → 2 → 0 on
+        #                        identical code
+        #   nd_threshold_tracker prev_nd is the reference a crossover is measured
+        #                        against, and ND is cumulative volume that resets
+        #                        daily — comparing today's open against
+        #                        yesterday's close invents or masks a crossing.
+        #                        Its `seeded` latch would also skip the pass that
+        #                        establishes today's baseline.
+        # Every tracker here is created with setdefault(), so popping is safe.
+        sstate = state["strategy"]["state"]
+        for _key in [k for k in sstate if k.endswith("_tracker")]:
+            sstate.pop(_key, None)
 
     # Clear signals
     with state["locks"]["signals"]:
