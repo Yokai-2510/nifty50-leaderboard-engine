@@ -1,485 +1,245 @@
-# TRIAD — Pullback Continuation
+# TRIAD — Confirmed Momentum and Trapped Flow
 
-Intraday options strategy for NSE single-stock options, traded across the
-Nifty 50 universe. Session 09:30 → 15:15.
+Intraday options strategy for NSE single-stock options, evaluated on every scan
+across all 50 Nifty constituents.
 
----
-
-## 1. Objective
-
-Buy options on a stock that is already in an established directional leg, at
-the moment that leg resumes after a healthy pause.
-
-The strategy does not attempt to predict direction or to catch the beginning of
-a move. An at-the-money option returns roughly 10% for a 1% move in the
-underlying, so a stock that travels 3% offers three or four separate entries,
-each sufficient. Entering late with confirmation is therefore preferred to
-entering early on prediction.
+This document describes the strategy **as implemented in
+`Backend/modules/strategy/triad.py`**. That file was restored to its
+2026-07-24 state on 2026-08-02; a later rebuild ("pullback continuation") is
+parked, unreferenced, in `modules/strategy/experimental/triad_v6.py` and is not
+what runs.
 
 ---
 
-## 2. Instruments and capacity
+## 1. Thesis
 
-| Item | Specification |
-|---|---|
-| Universe | Nifty 50 constituents |
-| Instrument | Stock options, current expiry, strike chosen per §8 |
-| Side | CE for long signals, PE for short. Buying only. |
-| Session | 09:30 → 15:15 |
-| Concurrent positions | 4 maximum |
-| Same-direction positions | 3 maximum |
-| Entries per symbol per day | 2 maximum |
+> Price decides direction. Option flow confirms it. Option-chain structure
+> vetoes it.
 
-Trading begins at 09:30 because session VWAP, volume baselines and realised
-volatility are not statistically meaningful before then. The opening window is
-covered by a separate strategy.
+Two entry types run in parallel and are independently switchable:
 
----
-
-## 3. Data required
-
-**Per stock, per tick:** last traded price, session open, previous close, day
-high and low, cumulative traded volume, session VWAP.
-
-**Per option strike, per tick:** last traded price, best bid and best ask with
-their quoted quantities, open interest, traded volume, and the feed's greeks
-(delta, gamma, implied volatility).
-
-**Derived:** net aggressive option delta (`ND`), classified by the quote rule
-(a trade at or above the ask is a buy, at or below the bid is a sell,
-otherwise split at the midpoint).
-
-### Data treatment rules
-
-- **Missing data is unknown, never false.** An absent flow reading, an
-  unrefreshed open-interest map or a missing quote reduces confidence. It never
-  disqualifies a candidate.
-- **Open interest is used as a level, never as a per-tick difference.** The
-  exchange disseminates it approximately once per minute, so a per-tick delta is
-  zero between refreshes.
-- **No signal that is unavailable for part of the universe may be a required
-  condition.**
-
----
-
-## 4. Normalisation
-
-Every quantity is made dimensionless per stock before any comparison across
-stocks.
-
-```
-ATR_fast = median |1-minute return|   over the session so far
-ATR_leg  = median |15-minute return|  over the session so far
-```
-
-Price quantities are divided by the appropriate ATR; volume quantities by that
-stock's own median rate. Raw prices, returns and volumes are never compared
-between stocks — without this, selection is permanently biased toward the
-highest-volatility names.
-
-All cross-stock comparison is by **percentile rank across the 50 stocks**,
-which is robust to the outliers that dominate this data.
-
----
-
-## 5. Metrics
-
-Four independent families. Correlated measures are collapsed; only genuinely
-separate information sources are scored.
-
-### F1 — Tape structure
-| Metric | Definition |
-|---|---|
-| Leg size | `(leg extreme − leg origin) / σ_stock` — the **extreme**, not spot |
-| Rolling efficiency | `|Δspot over W| / Σ|tick moves in W|`, ∈ [0,1] |
-| Relative strength | `return_W / ATR_fast` minus the field median of the same |
-
-Efficiency is computed on a **rolling window**, never since the open. A
-since-open denominator grows monotonically and the ratio decays mechanically
-through the session regardless of what price does.
-
-Relative strength removes index beta, isolating stock-specific movement.
-
-**Leg size must be measured to the leg's extreme, not to spot.** Measured to
-spot it falls as the stock retraces, so the leader's rank collapses during the
-pullback — at exactly the moment it becomes a candidate — and the resumption can
-never clear the rank cap. Measured end-to-end, using spot here cut resumption
-entries from 3 to 1 with the breakout path disabled, and to 0 with it enabled.
-The leg is stable across the pause, which is the entire point of tracking it.
-
-`σ_stock` is the stock's own volatility: the longer-horizon ATR once at least
-five independent samples exist, and the window's realised volatility
-(median |tick return| × √n) before that. A "median" over one or two observations
-is not a volatility estimate — it *is* the recent return, so dividing a move by
-it yields ≈1 for every stock and destroys the ranking it was meant to make
-fair.
-
-### F2 — Participation and impact
-| Metric | Definition |
-|---|---|
-| Participation | volume rate over W ÷ that stock's session median rate |
-| Impact | `|Δspot over W| / ATR_fast ÷ volume rate` |
-
-Low impact is scored favourably. A move achieved on **little** volume is
-fragile and easily reversed; a move achieved on **rising** volume with low
-price impact per unit indicates genuine absorption of opposing supply.
-
-### F3 — Option book intent
-```
-imbalance = Σ(bid_qty − ask_qty) / Σ(bid_qty + ask_qty)   over ATM ±1
-F3 = percentile( imbalance_trade_side − imbalance_opposite_side )
-```
-Quoted resting size on the option book. This updates on every quote rather than
-only on trades, and it measures intent rather than completed history. It is the
-only order-book information available anywhere in the system, as the underlying
-feed carries no bid or ask.
-
-### F4 — Option repricing
-```
-premium leadership = %Δ(mean CE premium) − %Δ(mean PE premium)   over W
-IV leadership      = %Δ(mean CE IV)      − %Δ(mean PE IV)        over W
-```
-Aggressive call buying appears as rising call premium and rising call implied
-volatility. These are present for every stock on every tick, unlike
-trade-derived flow which is frequently absent.
-
-Both changes are measured against the value **exactly W scans back**. Anchoring
-them at the first sample of the session instead lets the reference drift further
-away all day, so a single early repricing keeps reading as live call leadership
-for hours.
-
-### Composite
-```
-score = mean( F1, F2, F3, F4 )
-```
-Equal weighting across families. Weights are changed only when ablation
-measurement (§14) demonstrates that a family carries independent value.
-
----
-
-## 6. Direction
-
-**Price decides direction. The option market may veto it, never override it.**
-
-- Direction is the sign of the established leg.
-- A trade is vetoed only if F3 or F4 **actively contradicts** that direction
-  **and** sits in the bottom decile of the field.
-- Neutral, weak or missing option readings are permitted.
-
-**Volatility-repricing veto.** If CE and PE premiums are both rising
-materially, the chain is repricing volatility rather than direction. No entry
-in either direction.
-
----
-
-## 7. Entry — the state machine
-
-Each stock occupies one state.
-
-```
-        ┌──────────┐   score ≥ 80th pct, sustained ≥ 3W, direction stable
-        │ NEUTRAL  │ ────────────────────────────────────────────────►┐
-        └──────────┘                                                  │
-             ▲                                                        ▼
-             │  trend invalidated (GEOMETRY ONLY):            ┌──────────────┐
-             │  retrace > 0.6 × leg, OR                       │   TRENDING   │
-             │  no new extreme for `trend_stall_scans`        └──────────────┘
-             │                                                        │
-             │                    retrace between 0.2 and 0.6 × leg   │
-             │                    ON DECLINING VOLUME                 ▼
-             │                                                ┌──────────────┐
-             └────────────────────────────────────────────────│   PULLBACK   │
-                                                              └──────────────┘
-                                                                      │
-                              price resumes in direction AND          │
-                              participation returns (part ≥ 1.0)      ▼
-                                                              ┌──────────────┐
-                                                              │  RESUMPTION  │──► ENTER
-                                                              └──────────────┘
-```
-
-**The pullback must occur on declining volume.** A retracement on falling
-volume is profit-taking into thin opposition. A retracement on rising volume is
-genuine opposing supply and frequently marks a reversal rather than a pause.
-This single condition separates a healthy pause from a failing trend.
-
-**Retracement bounds are fractions of the leg itself**, not fixed percentages:
-shallower than 0.2 is noise, deeper than 0.6 means the leg is broken.
-
-**A leg is never invalidated on its score.** This looks like a reasonable
-safeguard and is in fact fatal: a pullback *is* a temporary score drop by
-construction — the trailing-window return turns negative on the very first scan
-of the retrace, long before the retrace approaches 0.2 of the leg. A score floor
-in TRENDING therefore fires on scan one of every pullback, returns the leader to
-NEUTRAL, and makes the PULLBACK state — and with it the entire resumption entry
-— unreachable. Measured: **zero** resumption entries across a 200-scan run.
-
-Invalidation is geometric instead:
-
-| Condition | Meaning |
-|---|---|
-| retrace > `retrace_max` | the leg is broken, not pausing |
-| no new extreme for `trend_stall_scans` and no qualifying retrace | the leg fizzled |
-| `pullback_max_scans` elapsed in PULLBACK | a pause that never resumes is not a pause |
-
-RESUMPTION returns to TRENDING, not NEUTRAL: the leg is still live and may pause
-and resume again. Dropping to NEUTRAL would discard the leg one scan after
-confirming it — and the score is still recovering from the pullback at that
-moment, so any score test there fails for the same reason as above.
-
-### Entry conditions
-
-An entry fires when a stock reaches RESUMPTION and all of the following hold:
-
-1. `score` ranks in the **top 3** of the field
-2. direction is not vetoed (§6)
-3. the cost gate passes (§9)
-4. the symbol is not already in an active episode (§10)
-5. concurrent, directional and per-symbol caps allow it (§12)
-
-### Breakout concession
-
-A stock that holds a **top-2** score for `breakout_scans` consecutive scans
-without ever pulling back, with rolling efficiency ≥ 0.7, may be entered once.
-This captures sustained moves that never offer a pullback.
-
-Two constraints keep the concession from swallowing the strategy:
-
-1. **A resumption always outranks a breakout** when filling a slot, regardless
-   of score. The pullback entry has a tighter structural stop and a better fill;
-   the breakout is a fallback for legs that never pause.
-2. **`breakout_scans` must mean minutes, not seconds.** At 5 scans (~5s) the
-   concession armed while the leg was still running, fired, opened the episode,
-   and no resumption ever got a slot — every entry in a 200-scan run was a
-   breakout. The shipped default is 120.
-
-Without both, the loosest path into a trade pre-empts the strict one it was only
-meant to supplement.
-
----
-
-## 8. Strike selection
-
-For each candidate strike within ATM ±2 on the trade side:
-
-```
-ΔS = max( atr_multiple × ATR_leg,
-          leg_fraction × |current leg|,
-          target_floor_pct )                     ... × spot
-
-expected return     = (δ·ΔS + ½·γ·ΔS²) / premium
-liquid              = spread ≤ strike_max_spread_pct
-                      AND quoted ask size ≥ intended lots
-IV penalty          = 1.5 if IV is in the top decile of that stock's session
-                      range, else 1.0
-strike score        = expected return / (round-trip cost × IV penalty)
-```
-
-The highest-scoring liquid strike is chosen. This selects delta in the
-0.35–0.60 region under most conditions and makes very low-premium strikes —
-where a single tick is a large percentage — structurally unselectable.
-
-### ΔS calibration — the arithmetic that decides whether the strategy trades
-
-ΔS must be the **leg the strategy intends to capture**, not the noise floor.
-Setting it to one unit of short-horizon ATR looks conservative and silently
-disables everything:
-
-| ΔS | Underlying move | ATM option return | 3 × cost gate | Result |
-|---|---|---|---|---|
-| 1 × 15-min ATR | ~0.4% of spot | ~4% | ~7.4% | **rejected — always** |
-| the target leg | ~1.0% of spot | ~10% | ~7.4% | passes |
-
-With a realistic round-trip cost of ~2.5% (spread 1.9% + charges 0.4% + 2 ×
-0.1% slippage) the gate demands ~7.4%. A 0.4% underlying move cannot produce
-that on any strike, so **every candidate in the universe is rejected on every
-scan, all day**, and the failure is silent: no trades is indistinguishable from
-no opportunities.
-
-The `leg_fraction` term is what makes this self-correcting — a stock that has
-already demonstrated it can travel is sized against its own realised leg rather
-than against a short-horizon average.
-
----
-
-## 9. Cost gate
-
-```
-round-trip cost = spread% + 2 × slippage buffer% + charges%
-
-REQUIRE:  expected return  ≥  3 × round-trip cost
-```
-
-Expected return is computed at the target-leg scale (§8), not at a one-minute
-scale. The gate is fully self-scaling — it responds to the instrument's own
-volatility, its live greeks and its live spread, and contains no fixed rupee or
-percentage floor. A setup that cannot pay its own transaction cost is not a
-setup.
-
----
-
-## 10. Episode hysteresis
-
-A symbol that enters RESUMPTION opens an **episode** and cannot fire again
-until its score has remained below the 50th percentile for three windows,
-returning it to NEUTRAL.
-
-Without this, a ranked system re-enters the same move repeatedly, compounding a
-single incorrect read into several positions.
-
----
-
-## 11. Confidence and sizing
-
-Confidence scales position size. It never affects eligibility.
-
-| Condition | Multiplier |
-|---|---|
-| Default, including absent flow or stale open interest | 1.00 |
-| `ND` agrees with direction and is in the top tercile by magnitude | 1.25 |
-| `ND` opposes direction and is in the top tercile by magnitude | 0.70 |
-| Spot is beyond the maximum-OI strike in the trade direction | 1.15 |
-| An unbreached maximum-OI strike lies within 1 ATR_leg ahead | 0.85 |
-
----
-
-## 12. Risk
-
-| Layer | Rule |
-|---|---|
-| Per trade | Stop at the pullback extreme ± 0.25 ATR_fast, converted to premium via delta |
-| Per symbol | Maximum 2 entries per day |
-| Concurrent | Maximum 4 open positions |
-| Directional | Maximum 3 positions in the same direction |
-| Daily | Halt entries on cumulative loss ≥ 3 × the average winner |
-
-The directional cap matters because 50 correlated large-cap names can reverse
-together on a single index move; without it a long-only options book is
-effectively one large index position.
-
----
-
-## 13. Regime
-
-A long-options book requires realised movement to cover spread and time decay.
-
-```
-dispersion = cross-sectional standard deviation of volatility-normalised
-             15-minute returns across the 50 stocks
-activity   = median participation across the field
-```
-
-| Regime | Condition | Action |
+| Entry | Trades | Config key |
 |---|---|---|
-| Active | dispersion ≥ session median | Full size |
-| Quiet | dispersion < session median | Reduced size |
-| Dead | dispersion in bottom quartile **and** activity < 1.0 | Stand aside |
-
-Note that dispersion measures how much the 50 stocks differ **from each other**,
-not how much they move. It is a proxy for "is there directional opportunity
-anywhere", not for "does movement pay for theta". The Dead rule requires low
-activity as well, which bounds the consequence of that mismatch. Sizing is
-currently taken from configuration; the regime multiplier and the confidence
-multiplier in §11 are recorded on each signal for measurement rather than
-applied.
-
-The strategy has no counter-trend mode. When conditions do not support
-directional continuation it reduces size or stops trading rather than reversing
-its logic.
+| **CONFIRM** | *with* the move, when six independent signs agree | `entry.confirm_enabled` |
+| **TRAP** | *against* accumulated flow, when a one-sided crowd is offside | `entry.trap_enabled` |
 
 ---
 
-## 14. Exits
+## 2. Per-symbol inputs
 
-Evaluated every scan. The first match acts.
+Computed each scan in `compute_snapshot()`, in two passes: pass 1 reads raw
+per-symbol values and builds the cross-sectional sets, pass 2 derives signs and
+regimes from them.
 
-Two **signal** exits, both keyed to structure, evaluated every scan:
-
-| # | Exit | Condition |
-|---|---|---|
-| X1 | **Structure break** | Spot trades back through the level the entry was built on — the pullback extreme for a resumption, the leg origin for a breakout — by more than a noise buffer |
-| X2 | **Momentum collapse** | Score **and** participation both below their floors for `collapse_min_scans` consecutive scans |
-
-Both respect `min_hold_seconds`. On top of them, the position monitor runs
-**stop-loss, trailing stop, target and end-of-day square-off from the moment of
-fill**, and those are never delayed by the grace period.
-
-X2 requires *both* conditions so that a single quiet tick cannot end a live
-trade, and several consecutive scans so that a brief lull cannot either.
-
-**Not used, and why:**
-
-- *Time-based failure exits.* An "MFE ≥ 2% within ~46s or leave" rule produced
-  36 trades and 0 winners in one session: it demanded a 2% move against a 1.9%
-  spread inside 46 seconds, and it was evaluated before the minimum-hold check,
-  so it bypassed that too.
-- *Exits keyed to the sign of a sparsely-updating derivative.* Thin option flow
-  flips sign on nearly every scan; keying an exit to it produced 2–6 second
-  holds and cut a +56% MFE trade at +4%.
-- *Scale-outs.* Partial exits raise measured win rate by construction while
-  reducing expectancy, and the platform has no partial-exit path. If they are
-  added later, expectancy per trade must be reported alongside win rate so the
-  figure is not self-flattering.
-- *Fixed-percentage trail arming levels* that never activate on a fast move.
-
----
-
-## 15. Expected behaviour
-
-| Property | Expectation |
+| Input | Source |
 |---|---|
-| Entries per session | 15–25 |
-| Median hold | Minutes; winners longer |
-| Quiet sessions | Fewer entries; a dead regime produces none |
-| Win rate | Elevated by the scale-out; judge on expectancy per trade |
+| `spot`, `vwap`, `change_pct` | live stock feed |
+| `rank`, `rank_vel` | leaderboard by `change_pct`; velocity vs previous scan |
+| `nd`, `dv`, `da` | option flow: net aggressive delta and its first/second derivative |
+| `ce_oi`, `pe_oi`, `ce_prem`, `pe_prem` | summed across subscribed strikes, `_chain_stats()` |
+| `ce_wall`, `pe_wall` | max-OI strike per side |
+| `eff_z` | z-score of impact efficiency across the field |
+| `z_slope` | change in that z-score since the previous scan |
 
-Trade count is a controlled quantity — set by the top-K selection, episode
-hysteresis and the daily caps — rather than an accidental consequence of how
-many conditions happened to align.
+### 2.1 Chain deltas are measured against a session baseline
+
+`base_chain[sym]` is captured on the first scan where the symbol has any legs.
+Everything OI- and premium-derived is a delta against that baseline, not an
+absolute:
+
+```
+ce_doi = ce_oi_now  − ce_oi_base       pe_doi = pe_oi_now  − pe_oi_base
+ce_dpr = ce_prem_now − ce_prem_base    pe_dpr = pe_prem_now − pe_prem_base
+```
+
+| Derived | Meaning |
+|---|---|
+| `floor_w = pe_doi > 0 and pe_dpr < 0` | puts being **written** since open — a floor |
+| `ceiling_w = ce_doi > 0 and ce_dpr < 0` | calls being written — a ceiling |
+| `uncertainty = ce_dpr > 0 and pe_dpr > 0` | both sides richening: volatility repricing, not direction |
+
+### 2.2 `oi_live` — unknown is not false
+
+Open interest disseminates roughly once per minute. Until the first refresh
+moves it, every OI-derived sign is **unknown**, not false.
+
+```python
+oi_live = base is not None and (abs(ce_doi) > 0 or abs(pe_doi) > 0)
+```
+
+Signs 5 and 6 fall back to permissive defaults while `oi_live` is false.
+Requiring them before the first refresh silently disabled every entry for the
+opening minute of each session.
 
 ---
 
-## 16. Known limitations
+## 3. CONFIRM
 
-**No underlying order book.** The feed provides no bid or ask for the stocks
-themselves, only for options. Underlying order flow must be inferred from price
-and volume, which is an approximation.
+### 3.1 The six core signs
 
-**Open interest cadence.** Open interest refreshes roughly once per minute, so
-all OI-derived confidence adjustments lag by up to that interval. They are
-weighted accordingly and never gate an entry.
+Bullish form; bearish is the mirror.
 
-**Option flow sparsity.** Trade-derived flow is absent for a large fraction of
-the universe at any moment. It is used only for confidence, never for
-selection.
+| # | Sign | Expression |
+|---|---|---|
+| S1 | above VWAP | `sign(spot − vwap) > 0` |
+| S2 | leaderboard advancing | `rank_vel > 0`, or already rank 1 |
+| S3 | aggressive call flow | `sign(dv) > 0` |
+| S4 | that flow accelerating | `sign(da) > 0` |
+| S5 | a floor exists | `floor_w` — or `True` while `oi_live` is false |
+| S6 | no ceiling ahead | `not ceiling_active` — or `False` while `oi_live` is false |
 
-**Correlation.** The universe is 50 large-cap names that frequently move
-together. The directional cap addresses this but does not eliminate it.
+`ceiling_active = ceiling_w and not above_ceiling` — a written-call wall only
+blocks while price is still beneath it.
 
-**Spread cost.** A round trip pays the spread twice. On wide books this exceeds
-any realistic gain, which is why the cost gate is a hard requirement rather than
-a preference.
+**All six must hold.** `bull_signs` / `bear_signs` in the screener report how
+many currently do.
+
+### 3.2 Conviction — all four
+
+```python
+conviction_bull = dominance_bull and leadership_bull and duty_bull and prem_front_bull
+```
+
+| Term | Definition |
+|---|---|
+| `dominance` | symbol is in the top-N of the universe by `abs(nd)`, with `nd` on the trade's side |
+| `leadership` | symbol sits in the displacement quintile on its side (not a fixed leaderboard top-N — rank velocity already lives in S2) |
+| `duty` | of the last ≤10 **non-zero** `dv` readings, ≥80% point the trade's way, minimum 3 readings |
+| `prem_frontier` | that side's summed premium is at its own session high |
+
+`duty` counts only non-zero readings. A zero `dv` is no observation, not an
+observation of "no flow".
+
+### 3.3 Ignition — any one
+
+```python
+ignition_bull = wall_hold_bull or cascade_bull or zone_bull
+```
+
+| Term | Definition |
+|---|---|
+| `wall_hold` | price has crossed and now holds beyond a written-option wall — the writers are trapped |
+| `cascade` | `da` has held the trade's sign for ≥3 consecutive scans |
+| `zone` | `range_pos ≥ 0.9` (bull) or `≤ 0.1` (bear) within the session range |
+
+### 3.4 Qualification and regime
+
+```python
+qual_bull = eff_z > 0 and not absorption and conviction_bull and ignition_bull
+
+regime = "CONFIRM_BULL"  if not uncertainty and all(core_bull) and qual_bull
+```
+
+`absorption = symbol in top-decile by dv AND in bottom-decile by efficiency` —
+heavy flow producing little progress means someone large is supplying the move.
+
+CONFIRM fires on the scan the qualified regime **forms**, not while it persists.
 
 ---
 
-## 17. Validation gate
+## 4. TRAP
 
-The following must be measured on logged tick data before capital is committed.
+Fires when cumulative `nd` is heavily one-sided while price sits on the
+*opposite* side of VWAP — the reading being that this crowd is offside and its
+eventual unwind pushes price further the way it is already going.
 
-1. **Ex-ante identifiability.** For every ≥1% leg that occurred, reconstruct the
-   score at the moment the leg began, using only information available then, and
-   confirm it ranked in the top 3 in real time. If large moves do not rank
-   before the fact, the scoring model is wrong and no exit adjustment corrects
-   it. **This test takes priority over all others.**
-2. **Conditional continuation.** Measure the probability of a further 1% move
-   given RESUMPTION with a top-3 score, against the unconditional base rate.
-   The lift must be material.
-3. **Family ablation.** Remove F1, F2, F3 and F4 in turn. Any family whose
-   removal does not degrade results carries no information and should be removed
-   rather than down-weighted.
-4. **Pullback versus breakout.** Measure both entry structures on identical
-   candidates to confirm the pullback preference on this instrument set.
-5. **Regime split.** Report all statistics separately for Active, Quiet and Dead
-   regimes. Aggregate figures conceal regime dependence.
-6. **Accounting.** Use one consistent mark throughout, apply verified charge
-   rates, and report expectancy per trade rather than win rate alone.
+```python
+if symbol in trap_pool and not absorption:
+    if nd > 0 and s1 < 0 and rank_vel <= 0:      # long crowd, price below VWAP
+        regime = "TRAP_PE_FIRE" if (prev_dv >= 0 and dv_s < 0) else "TRAP_PE_ARMED"
+    elif nd < 0 and s1 > 0 and rank_vel >= 0:
+        regime = "TRAP_CE_FIRE" if (prev_dv <= 0 and dv_s > 0) else "TRAP_CE_ARMED"
+```
+
+`trap_pool` is the top `trap_top_n` symbols by `abs(nd)`. It **arms** on the
+state and **fires** on the scan `dv` crosses to the price side.
+
+> **Measured performance.** Across all recorded sessions TRAP produced 87 trades
+> at a 55% win rate, but its entire lifetime profit came from one session
+> (+25,512); excluding that day its other 59 trades total **−17,487**. On the two
+> sessions with realistic fills it produced **−21,463**. On one trending session
+> it was directionally correct on **3 of 19** trades. It is retained behind
+> `entry.trap_enabled` and the operator has previously judged it unsound. The
+> 2026-07-24 restore returned `trap_enabled` to `true` — verify this is intended
+> before each session.
+
+---
+
+## 5. Selection
+
+```python
+q_score = eff_z + abs(z_slope)
+        + 2.0 if wall_hold else 0
+        + 1.0 if cascade   else 0
+        + 1.0 if zone      else 0
+```
+
+Efficiency leads; mechanism bonuses stack on top. Candidates are taken in
+`q_score` order up to `max_bullish_stocks` / `max_bearish_stocks`.
+
+---
+
+## 6. Known structural limitation
+
+CONFIRM requires **S3 (`dv ≠ 0`) and S4 (`da ≠ 0`) as mandatory signs**. Option
+flow on single stocks is sparse and bursty, so a large fraction of the universe
+carries `dv = 0` at any moment and is therefore incapable of reaching six signs
+regardless of how strongly it is moving.
+
+Measured live on 2026-08-03 at 13:20 IST:
+
+```
+of 50 stocks:  nd != 0 → 50    dv != 0 → 3    da != 0 → 4
+max bull_signs across the universe: 4   (six required)
+stocks at 6/6: 0
+```
+
+On that session TRIAD took **3 trades**; the other 24 closed positions belonged
+to `leaderboard_overtake`. Candidates are selected by *which symbols happen to
+have live flow data*, not by *which are moving*. Any change to CONFIRM's
+reachability should start here.
+
+---
+
+## 7. Configuration
+
+`strategies.triad` in `Backend/source/strategy_configs.json`.
+
+### Entry — `strategies.triad.entry`
+
+| Key | Type | Effect |
+|---|---|---|
+| `confirm_enabled` | bool | enable CONFIRM entries |
+| `trap_enabled` | bool | enable TRAP entries |
+| `max_bullish_stocks` | int | concurrent CE positions |
+| `max_bearish_stocks` | int | concurrent PE positions |
+| `allow_reentry` | bool | permit a symbol to be re-entered after an exit |
+| `max_entries_per_symbol` | int | cap per symbol per session |
+
+### Exit — `strategies.triad.exit`
+
+| Key | Type | Effect |
+|---|---|---|
+| `exit_on_thesis_break` | bool | exit when spot returns through the igniting level (+ buffer) |
+| `exit_on_premium_divergence` | bool | exit when spot makes new favourable extremes and the option's premium fails to follow |
+| `min_hold_seconds` | int | suppress strategy exits before this age; platform stops are unaffected |
+
+Direction is not configurable — price (the VWAP side) decides it. Shared
+blocks `entry_filters`, `instrument_selection`, `exit_conditions` and
+`positions` follow the platform-wide schema.
+
+---
+
+## 8. Screener
+
+`GET /screener/triad` returns one row per symbol with every field above:
+`bull_signs`, `bear_signs`, `dominance`, `leadership`, `duty`,
+`prem_frontier_*`, `wall_hold_*`, `cascade_*`, `range_pos`, `absorption`,
+`oi_live`, `uncertainty`, `q_score` and `regime`.
+
+`regime` ∈ `NOISE`, `CONFIRM_BULL`, `CONFIRM_BEAR`, `TRAP_PE_ARMED`,
+`TRAP_PE_FIRE`, `TRAP_CE_ARMED`, `TRAP_CE_FIRE`.
+
+This is exactly what the engine sees, and it is the first place to look when the
+strategy is not trading — `bull_signs`/`bear_signs` show how far from six the
+best candidate actually is.
