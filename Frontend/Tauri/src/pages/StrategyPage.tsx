@@ -409,16 +409,27 @@ export function StrategyPage() {
         <>
           <FormSection title="OPENING DRIVE CAPTURE">
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
-              The new bootstrap. Observes <strong>all 50 stocks live</strong> inside the window after
-              open and enters only names that LOCK on both: cross-sectional <strong>momentum quality</strong>
-              (trend efficiency not below the field, displacement and option-flow intensity above it)
-              and <strong>three-vote direction unanimity</strong>. Event-driven — a strong drive locks in
-              seconds; if nothing qualifies before the window closes, <strong>ODC trades nothing that day</strong>.
+              Market-open only, one entry per symbol. At 09:15 every level starts equal — return
+              since open is zero for everyone, path efficiency is 1.0 for everyone — so v2 ranks
+              <strong>rates and tilts</strong>, never levels. Four signed families vote on direction
+              (drive velocity, premium-divergence velocity, CE/PE aggression tilt and its velocity);
+              participation and path efficiency gate quality. Every threshold below is a
+              <strong>cross-sectional percentile</strong> against the other 49 names in the same scan,
+              so nothing can drift out of reach as the session moves. A family whose values have not
+              yet spread out contributes nothing rather than a misleading zero.
+              If nothing qualifies before the window closes, <strong>ODC trades nothing that day</strong>.
               Live table: Screener → ODC.
             </div>
             <InputField label="Entry Window" desc="Seconds after market open during which ODC observes and may enter. Entries fire the moment a candidate locks — this is a deadline, not a wait. 60 = entries only until 09:16:00." keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
             <InputField label="Confirm Scans" desc="Consecutive qualified ~1s scans required before a lock. A tick-count, not a clock: guards one-scan flickers. 3 → earliest entry roughly 3s after the first tick." keyPath={`strategies.${sid}.entry.min_confirm_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
             <InputField label="Max Stocks" desc="Cap on ODC positions for the session. When more names lock than slots remain, the highest quality score (efficiency + displacement + flow z) wins." keyPath={`strategies.${sid}.entry.max_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Entry Percentile" desc="How dominant a name must be against the field to qualify. 0.80 = only the top fifth by composite side-dominance. A percentile, not a magnitude, so it stays reachable in any regime." keyPath={`strategies.${sid}.entry.entry_pctile`} config={config!} onPatch={onPatch} type="number" step="0.01" width="sm" />
+            <InputField label="Family Agreement" desc="Fraction of the signed families that must point the same way. 0.66 = at least two of three present families agree. Below this the direction is called undecided and no entry is taken." keyPath={`strategies.${sid}.entry.min_agree_frac`} config={config!} onPatch={onPatch} type="number" step="0.01" width="sm" />
+            <InputField label="Participation Percentile" desc="Minimum volume-rate rank against the field. A drive on thin volume is a liquidity vacuum and retraces; this demands the move carries real participation." keyPath={`strategies.${sid}.entry.participation_pctile`} config={config!} onPatch={onPatch} type="number" step="0.01" width="sm" />
+            <InputField label="Efficiency Percentile" desc="Minimum path-efficiency rank — how much of the distance travelled became net displacement. Skipped automatically in the first scans, when every name is still monotonic and the measure carries no information." keyPath={`strategies.${sid}.entry.efficiency_pctile`} config={config!} onPatch={onPatch} type="number" step="0.01" width="sm" />
+            <InputField label="Fast Window" desc="Scans used for the fast rate-of-change. Expressed in scans rather than seconds so it self-adjusts if feed cadence changes." keyPath={`strategies.${sid}.entry.fast_window_scans`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="scans" />
+            <InputField label="Slow Window" desc="Scans used for the confirming slower rate. The fast and slow drive must agree in sign, which is what separates a sustained drive from a single spike." keyPath={`strategies.${sid}.entry.slow_window_scans`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="scans" />
+            <SwitchField label="Require Multi-Scale" desc="Enforce that the fast and slow drive point the same way. Off = a fast burst alone can qualify." keyPath={`strategies.${sid}.entry.require_multiscale`} config={config!} onPatch={onPatch} />
           </FormSection>
           {entryFiltersSection(sid)}
         </>

@@ -1,210 +1,211 @@
-# ODC — Opening Drive Capture
+# ODC — Opening Drive Capture v2
 
-Opening-window options strategy for NSE single-stock options, observing all 50
-Nifty constituents from the open.
+Market-open options strategy for NSE single-stock options. Observes all 50 Nifty
+constituents from 09:15 and enters, at most once per symbol, the few names in a
+genuine one-directional drive.
 
-This document describes the strategy **as implemented in
-`Backend/modules/strategy/odc.py`**, restored to its 2026-07-24 state on
-2026-08-02. A later rebuild is parked, unreferenced, in
-`modules/strategy/experimental/odc_v4.py` and is not what runs.
+Implemented in `Backend/modules/strategy/odc.py`. Version 2 replaced the
+three-vote design on 2026-08-05.
 
 ---
 
 ## 1. Thesis
 
 The opening auction leaves unfinished business. An unbalanced open leaves
-residual demand that must transact in the first minutes of continuous trading.
-Observe the whole universe from 09:15 and enter only the few names showing a
-genuine one-directional drive.
+residual demand that must transact in the first minutes of continuous trading,
+and ATM option premiums move violently while it does.
 
 The window is a **deadline, not a delay** — a qualifying symbol fires the moment
-it locks, often within the first 15–30 seconds. If nothing qualifies before the
-window closes, ODC trades nothing that session.
+it locks. If nothing qualifies before the window closes, ODC trades nothing that
+session.
 
 ---
 
-## 2. Per-symbol inputs
+## 2. Why v2 exists
 
-Computed each scan in `compute_scan()`.
+At 09:15 every level-based metric starts from the same place:
 
-| Input | Definition |
+| Metric at the open | Value |
 |---|---|
-| `spot` | live LTP |
-| `open` | session open (falls back to `spot` if absent) |
-| `net` | `spot − open` |
-| `ret` | `net / open` |
-| `path` | cumulative absolute tick-to-tick movement |
-| `eff` | `abs(net) / path` — path efficiency, ∈ [0, 1] |
-| `dv` | aggressive option flow |
-| `d_ce`, `d_pe` | premium change per side, summed over **fresh legs only** |
-| `vol` | cumulative traded volume |
+| return since open | 0 for every symbol |
+| path efficiency | 1.0 for every symbol |
+| premium divergence | 0 for every symbol |
 
-### 2.1 Path starts at the open, not at the first observed tick
+A cross-sectional z-score of a metric whose values are identical has **zero
+dispersion**. It is not weak — it is undefined. Measured on 2026-08-05 at
+09:15:05, the efficiency proxy across 49 symbols had `std = 0.0000`.
+
+v1 keyed direction on `sign(d_ce − d_pe)` — one metric, reduced to a single bit,
+with no magnitude and no requirement that the divergence be growing. v2 keys on
+**rates and tilts**, ranks them cross-sectionally, and refuses any family whose
+spread has not yet opened up.
+
+### 2.1 What was measured before rebuilding
+
+| Finding | Measurement |
+|---|---|
+| Pre-open settlement is the same information as the open | `corr(settlement chg, open chg) = 1.000`, same sign 45/50 |
+| …and it does not predict the move after the open | sign matched subsequent move **36%** of the time |
+| Mid-session price velocity mean-reverts | `ret_vel_30/60/180` all negatively correlated with forward return, ρ ≈ −0.07 to −0.08, n ≈ 98,000 |
+| Levels do not rank | side-dominance level score, top quintile was the **worst** at +15 and +30 min |
+
+The first two are why direction never reads a gap or a settlement print. The
+last two are why v2 gates on rate-of-change and freshness rather than standing
+imbalance — and why this strategy is confined to the opening window, where the
+continuation mechanism is structural rather than assumed.
+
+---
+
+## 3. Families
+
+Computed per symbol per scan, then converted to a cross-sectional percentile in
+`[-1, +1]` over the symbols that *have* a value.
+
+**Signed — these vote on direction:**
+
+| Family | Definition |
+|---|---|
+| `drive` | change in return-since-open over `fast_window_scans` |
+| `prem` | change in `(Δ CE premium − Δ PE premium)` over the fast window |
+| `tilt` | `((CE_buy − CE_sell) − (PE_buy − PE_sell)) / total participation` |
+| `tiltv` | change in `tilt` over the fast window |
+
+**Unsigned — these gate quality:**
+
+| Family | Definition |
+|---|---|
+| `part` | volume rate over the fast window |
+| `eff` | `abs(net) / path`, path accumulated from the open |
+
+### 3.1 Dispersion gating
+
+`_pct_rank` returns `(ranks, differentiated)`. When fewer than three symbols have
+a value, or every value is identical, **every rank is `None`** and the family
+drops out of `mean_of_present`.
+
+A zero would be indistinguishable from a genuine mid-pack reading. This is what
+makes the strategy usable in the first seconds, when `drive` and `tilt` have
+differentiated but `eff` has not.
+
+### 3.2 Path starts at the open
 
 ```python
 p = prev_p.get(sym)
 if p is None:
     p = opn                      # the open->first-tick leg belongs in the path
-path[sym] = path.get(sym, 0.0) + abs(spot - p)
+path[sym] += abs(spot - p)
 ```
 
 Net displacement is measured from the open, so the open-to-first-tick leg must
-be in the denominator. Without it, `eff` can exceed 1.0, and the first scan has
-no path at all — which delayed every lock by one scan.
+be in the denominator. Without it `eff` can exceed 1.0, and the first scan has no
+path at all — which delayed every lock by one scan.
 
-With it, `path ≥ abs(net)` always and `eff` is bounded to `[0, 1]`.
+### 3.3 Premium deltas are baselined per leg
 
-### 2.2 Premium deltas are baselined per leg
-
-`prem_delta` is built by the processor, summing each leg's change against **its
-own first post-open tick**. This makes it stale-print-proof and
-composition-safe: strikes entering or leaving the subscribed set do not create
-phantom divergence. It reports `(0, 0)` until a side has at least one leg.
+`prem_delta` is built by the caller, summing each leg's change against **its own
+first post-open tick**. Stale-print-proof and composition-safe: strikes entering
+or leaving the subscribed set cannot create phantom divergence.
 
 ---
 
-## 3. Direction — three votes, unanimous
+## 4. Direction
 
 ```python
-v1 = sign(net)                 # the drive itself
-v2 = sign(d_ce − d_pe)         # which option side is being bid
-v3 = sign(dv)                  # aggressive flow
-
-direction = v1 if (v1 != 0 and v1 == v2 == v3) else 0
+composite = mean_of_present(rank[f] for f in (drive, prem, tilt, tiltv))
+direction = sign(composite)
 ```
 
-Any disagreement, or any zero, yields **no direction** and therefore no entry.
+Then three sign tests, none of which uses a magnitude:
 
-### 3.1 Uncertainty veto
+| Test | Rejects with |
+|---|---|
+| ≥ `min_agree_frac` of present signed families share the composite's sign | `families_disagree` |
+| price itself does not contradict the composite | `price_disagrees` |
+| fast and slow drive point the same way (if `require_multiscale`) | `timescales_disagree` |
 
-```python
-uncertainty = d_ce > 0 and d_pe > 0
-```
+**Veto:** both `d_ce` and `d_pe` positive is volatility repricing, not
+direction — `vol_repricing`.
 
-Both sides richening together is volatility repricing, not direction.
-
-### 3.2 Gap alignment is informational, never a veto
-
-```python
-gap = open − prev_close
-gap_fade = direction != 0 and gap != 0 and sign(gap) == −direction
-```
-
-`gap_fade` is **reported and never gates**. Dip-then-rip openings — a drive
-against the overnight gap — are among the strongest moves of the session, and
-the three live votes already require the reversal to be real. An earlier version
-vetoed on this and was blocking the best setups. Unknown `prev_close` reports as
-no gap.
+Direction never reads the gainer/loser category, the overnight gap, or the
+pre-open settlement.
 
 ---
 
-## 4. Qualification
+## 5. Qualification
 
-### 4.1 Leadership sets, not thresholds
+All percentile-based, evaluated in order.
 
-A lock must be the **field leader**, not merely above average. Sets are
-undefined below 3 symbols, so no locks occur without a cross-section.
-
-```python
-top_k    = max(n // 10, 1)
-elig_ret = top_k symbols by abs(ret)
-elig_dv  = top_k symbols by abs(dv)
-elig_vol = top third by volume        # only when the feed carries volume
-```
-
-`vol_gate_on` is false when no symbol reports volume, and the volume gate is
-then skipped rather than failing everything — the strategy degrades gracefully
-when the feed is partial.
-
-### 4.2 Momentum gate
-
-```python
-momentum_ok = (eff_z >= 0
-               and sym in elig_ret
-               and sym in elig_dv
-               and (not vol_gate_on or sym in elig_vol))
-```
-
-Efficiency uses `>= 0`, not `> 0`, deliberately. In the first scans almost every
-symbol is still monotonic, so `eff` ties near 1.0 across the field and its
-z-score collapses to 0 for everyone. A strict `> 0` there blocks every early
-lock — which is precisely the window ODC exists to trade.
-
-Displacement, flow and volume use **leadership sets** rather than z-signs,
-because the point of the gate is that only the field's leaders qualify.
-
-### 4.3 Persistence and premium slope
-
-```python
-qualified = direction != 0 and momentum_ok and not uncertainty
-streak[sym] = streak[sym] + 1 if qualified else 0
-
-prem_ok = direction == 0 or (prem_div − prem_div_at_streak_start) * direction >= 0
-
-locked = qualified and prem_ok and streak >= max(min_confirm_scans, 1)
-```
-
-`prem_div` is captured when the streak begins. It must not have **decayed** in
-the trade direction over the streak — ties are allowed, because options print
-sparsely and a flat reading is not deterioration.
+| Gate | Rejects with |
+|---|---|
+| `abs(composite)` ≥ `entry_pctile` of the field | `below_entry_pctile` |
+| `part` rank ≥ `participation_pctile` | `participation_low` |
+| `eff` rank ≥ `efficiency_pctile` (skipped while undifferentiated) | `path_choppy` |
+| `streak` ≥ `min_confirm_scans` | `awaiting_persistence` |
 
 A failed scan resets the streak to zero.
 
----
-
-## 5. Selection
-
 ```python
-q_score = eff_z + ret_z + dv_z
+q_score = abs(composite) * coverage * agree
 ```
 
-Locked candidates are taken in `q_score` order up to `entry.max_stocks`.
+`coverage` is the fraction of signed families that produced a value. A symbol
+answering two of four does not compete on equal terms with one answering all
+four.
+
+Locked candidates are taken in `q_score` order up to `max_stocks`, and the
+caller records each symbol so it can never be entered twice in a session.
 
 ---
 
 ## 6. Configuration
 
-`strategies.odc` in `Backend/source/strategy_configs.json`.
+`strategies.odc.entry`
 
-### Entry — `strategies.odc.entry`
-
-| Key | Type | Effect |
+| Key | Default | Effect |
 |---|---|---|
-| `entry_window_seconds` | int | seconds after open during which ODC may enter. A deadline: entries fire the moment a candidate locks. `300` = entries permitted until 09:20:00 |
-| `min_confirm_scans` | int | consecutive qualified scans required before a lock |
-| `max_stocks` | int | cap on ODC positions for the session |
+| `entry_window_seconds` | 600 | seconds after open during which ODC may enter |
+| `min_confirm_scans` | 3 | consecutive qualifying scans before a lock |
+| `max_stocks` | 3 | cap on ODC positions for the session |
+| `entry_pctile` | 0.80 | composite dominance required, as a percentile |
+| `min_agree_frac` | 0.66 | fraction of signed families that must agree |
+| `participation_pctile` | 0.50 | minimum volume-rate rank |
+| `efficiency_pctile` | 0.40 | minimum path-efficiency rank |
+| `fast_window_scans` | 3 | scans for the fast rate |
+| `slow_window_scans` | 10 | scans for the confirming rate |
+| `require_multiscale` | true | enforce fast/slow sign agreement |
+| `exhaustion_pctile` | 0.95 | reserved for the extension guard |
 
-### Exit — `strategies.odc.exit`
+Windows are expressed in **scans, not seconds**, so they self-adjust if feed
+cadence changes. Every other key is a percentile — there are no magnitude
+thresholds anywhere in the entry path.
 
-| Key | Type | Effect |
-|---|---|---|
-| `exit_on_drive_break` | bool | exit when spot returns through the session open, less a volatility-scaled buffer |
-| `exit_on_premium_divergence` | bool | exit when the drive continues but the option's premium stops following |
-
-Direction is not configurable — it comes from three-vote unanimity and there is
-no selectable mode.
+`strategies.odc.exit` is unchanged: `exit_on_drive_break`,
+`exit_on_premium_divergence`, plus the platform stop, trailing stop and EOD
+square-off.
 
 ---
 
 ## 7. Screener
 
-`GET /screener/odc` returns one row per symbol: `ret_pct`, `eff`, `eff_z`,
-`ret_z`, `dv_z`, `dv`, `prem_div`, `gap`, `gap_fade`, `vol`, `leader_ret`,
-`leader_dv`, `leader_vol`, `votes`, `direction`, `uncertainty`, `streak`,
-`locked`, `q_score`.
+`GET /screener/odc` returns per symbol: `ret_pct`, `eff`, `prem_div`,
+`flow_tilt`, `drive_fast`, `drive_slow`, `prem_vel`, `vol_rate`, the six
+`rank_*` values, `composite`, `agree`, `coverage`, `direction`, `uncertainty`,
+`streak`, `locked`, `q_score`, `admitted` and `reasons`.
 
-`votes` is the `(v1, v2, v3)` tuple, so a symbol that failed on unanimity shows
-exactly which vote dissented.
+`reasons` is the ranked diagnostic: it names exactly which gate rejected a
+symbol on this scan. `admitted` lists the families that had usable dispersion,
+which is the first thing to check when nothing is qualifying early in the window.
 
 ---
 
-## 8. Operational note
+## 8. Validation status
 
-`eff` is measured from the session open and its denominator only grows, so it
-decays mechanically as the session progresses. This is correct for ODC, whose
-window closes minutes after the open, but it means the ODC screener is **not
-meaningful mid-session** — by 11:00 the whole field reads near zero. Observed
-`eff = 0.028` at 11:23 on 2026-08-03.
+The synthetic acceptance test (`tests/test_odc_v2.py`) separates five
+archetypes cleanly: 4/4 up-drivers locked CE, 3/3 down-drivers locked PE, and
+all faders, choppy and quiet names rejected with the expected reasons.
 
-Do not reuse this metric outside the opening window without a rolling
-denominator.
+**Live predictive power is unmeasured.** No opening session has been recorded at
+sufficient resolution to test it. A 1-second wide recorder is scheduled from
+09:10 daily; the first validating dataset is the next trading session. Until the
+score is shown to be monotonic in forward return across at least two sessions,
+this strategy should run in paper only.

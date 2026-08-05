@@ -996,11 +996,30 @@ def _process_odc(state: dict) -> None:
                         "prev_close": d.get("prev_close"),
                         "volume": d.get("volume")}
                   for sym, d in state["market_data"]["stocks"].items()}
-        flow = {sym: {"dv": r.get("dv")} for sym, r in
-                state["market_data"].get("option_flow", {}).get("rows", {}).items()}
+        # ODC v2 needs the per-side aggressor split, not just DV. The chain is
+        # already held in state; walking it here costs one pass and avoids a
+        # second lock acquisition inside the strategy.
+        _fr = state["market_data"].get("option_flow", {}).get("rows", {})
+        _opts = state["market_data"].get("options", {})
+        flow = {}
+        for sym, r in _fr.items():
+            ceb = ces = peb = pes = 0
+            _ch = _opts.get(sym, {})
+            for _leg in (_ch.get("CE", {}) or {}).values():
+                _f = _leg.get("flow", {}) or {}
+                ceb += int(_f.get("buy_vol", 0) or 0)
+                ces += int(_f.get("sell_vol", 0) or 0)
+            for _leg in (_ch.get("PE", {}) or {}).values():
+                _f = _leg.get("flow", {}) or {}
+                peb += int(_f.get("buy_vol", 0) or 0)
+                pes += int(_f.get("sell_vol", 0) or 0)
+            flow[sym] = {"dv": r.get("dv"), "nd": r.get("nd"), "fr": r.get("fr"),
+                         "ce_buy": ceb, "ce_sell": ces,
+                         "pe_buy": peb, "pe_sell": pes}
     prem_delta = _odc_prem_delta(state, tracker, mo_epoch)
 
-    scan = odc_mod.compute_scan(stocks, flow, prem_delta, tracker, min_scans)
+    scan = odc_mod.compute_scan(stocks, flow, prem_delta, tracker,
+                                min_scans, entry_cfg)
     state["strategy"]["odc_snapshot"] = {"ts": now, "ssos": round(ssos, 1),
                                          "rows": scan}
     if not scan or tracker.get("done"):
