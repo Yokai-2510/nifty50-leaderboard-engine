@@ -575,8 +575,8 @@
           "exit_validity": "DAY",
           "product": "D",
           "order_type": "LIMIT",
-          "entry_retry_attempts": 2,
-          "exit_retry_attempts": 3,
+          "entry_retry_attempts": 10,
+          "exit_retry_attempts": 10,
           "confirmation_timeout_seconds": 3,
           "max_limit_deviation_pct": 10,
           "_doc_max_limit_deviation_pct": "Hard cap on how far a LIMIT price may sit from the instrument's own fair value (mid). Crossing the spread for a fast fill is still the intent - on a healthy book the top of book is well inside this and it never binds. It exists to refuse a giveaway price when one side of the book is junk: a bid of 49.88 against a mid of 117.50 is not a price. 0 disables.",
@@ -586,7 +586,7 @@
       },
       "exit_conditions": {
         "stop_loss": {
-          "enabled": true,
+          "enabled": false,
           "percentage": -5
         },
         "target": {
@@ -594,8 +594,8 @@
           "percentage": 30
         },
         "trailing_stop": {
-          "enabled": true,
-          "activation_pct": 5,
+          "enabled": false,
+          "activation_pct": 15,
           "trail_distance_pct": 3
         },
         "time_exit": {
@@ -611,7 +611,7 @@
           "enabled": false
         },
         "trailing_target": {
-          "enabled": true,
+          "enabled": false,
           "activation_pct": 15,
           "extend_distance_pct": 5,
           "max_extension_pct": 40
@@ -624,7 +624,7 @@
       "enabled": true,
       "entry": {
         "nd_threshold": 2000000,
-        "exit_on_threshold": false,
+        "exit_on_threshold": true,
         "reentry_cooldown_seconds": 60,
         "bullish_nd_threshold": 2000000,
         "bearish_nd_threshold": -2000000,
@@ -856,15 +856,12 @@
       "entry": {
         "entry_window_seconds": 600,
         "min_confirm_scans": 1,
-        "max_stocks": 5,
-        "entry_pctile": 0.8,
-        "participation_pctile": 0.5,
-        "efficiency_pctile": 0.4,
-        "min_agree_frac": 0.66,
-        "fast_window_scans": 3,
-        "slow_window_scans": 10,
-        "require_multiscale": true,
-        "exhaustion_pctile": 0.95
+        "max_stocks": 8,
+        "drive_sigma_min": 8.0,
+        "efficiency_min": 0.45,
+        "volume_surge_min": 1.5,
+        "surge_lookback_scans": 10,
+        "min_samples": 10
       },
       "exit": {
         "exit_on_drive_break": true,

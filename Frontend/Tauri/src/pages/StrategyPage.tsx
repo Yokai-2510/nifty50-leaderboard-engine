@@ -409,27 +409,23 @@ export function StrategyPage() {
         <>
           <FormSection title="OPENING DRIVE CAPTURE">
             <div style={{ gridColumn: "1 / -1" }} className="text-muted text-xs">
-              Market-open only, one entry per symbol. At 09:15 every level starts equal — return
-              since open is zero for everyone, path efficiency is 1.0 for everyone — so v2 ranks
-              <strong>rates and tilts</strong>, never levels. Four signed families vote on direction
-              (drive velocity, premium-divergence velocity, CE/PE aggression tilt and its velocity);
-              participation and path efficiency gate quality. Every threshold below is a
-              <strong>cross-sectional percentile</strong> against the other 49 names in the same scan,
-              so nothing can drift out of reach as the session moves. A family whose values have not
-              yet spread out contributes nothing rather than a misleading zero.
-              If nothing qualifies before the window closes, <strong>ODC trades nothing that day</strong>.
-              Live table: Screener → ODC.
+              Market-open only, one entry per symbol, no ranking and no clock — a name fires the
+              instant its own gates hold. Every gate is <strong>scale-free per stock</strong>, so a
+              single cut is fair across all 50: drive is measured in the symbol&apos;s own tick-volatility
+              units, volume surge is its own pace against itself minutes earlier, and efficiency is
+              already bounded 0–1. Calibrated on the 2026-08-06 open — 7 entries, mean forward
+              excursion +0.55% (~+7% on an ATM option), catching TITAN and JIOFIN which the previous
+              version missed entirely. <strong>Gates were fitted in-sample; treat +0.55% as optimistic
+              until a second session confirms.</strong> Live table: Screener → ODC.
             </div>
-            <InputField label="Entry Window" desc="Seconds after market open during which ODC observes and may enter. Entries fire the moment a candidate locks — this is a deadline, not a wait. 60 = entries only until 09:16:00." keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
-            <InputField label="Confirm Scans" desc="Consecutive qualified ~1s scans required before a lock. A tick-count, not a clock: guards one-scan flickers. 3 → earliest entry roughly 3s after the first tick." keyPath={`strategies.${sid}.entry.min_confirm_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
-            <InputField label="Max Stocks" desc="Cap on ODC positions for the session. When more names lock than slots remain, the highest quality score (efficiency + displacement + flow z) wins." keyPath={`strategies.${sid}.entry.max_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
-            <InputField label="Entry Percentile" desc="How dominant a name must be against the field to qualify. 0.80 = only the top fifth by composite side-dominance. A percentile, not a magnitude, so it stays reachable in any regime." keyPath={`strategies.${sid}.entry.entry_pctile`} config={config!} onPatch={onPatch} type="number" step="0.01" width="sm" />
-            <InputField label="Family Agreement" desc="Fraction of the signed families that must point the same way. 0.66 = at least two of three present families agree. Below this the direction is called undecided and no entry is taken." keyPath={`strategies.${sid}.entry.min_agree_frac`} config={config!} onPatch={onPatch} type="number" step="0.01" width="sm" />
-            <InputField label="Participation Percentile" desc="Minimum volume-rate rank against the field. A drive on thin volume is a liquidity vacuum and retraces; this demands the move carries real participation." keyPath={`strategies.${sid}.entry.participation_pctile`} config={config!} onPatch={onPatch} type="number" step="0.01" width="sm" />
-            <InputField label="Efficiency Percentile" desc="Minimum path-efficiency rank — how much of the distance travelled became net displacement. Skipped automatically in the first scans, when every name is still monotonic and the measure carries no information." keyPath={`strategies.${sid}.entry.efficiency_pctile`} config={config!} onPatch={onPatch} type="number" step="0.01" width="sm" />
-            <InputField label="Fast Window" desc="Scans used for the fast rate-of-change. Expressed in scans rather than seconds so it self-adjusts if feed cadence changes." keyPath={`strategies.${sid}.entry.fast_window_scans`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="scans" />
-            <InputField label="Slow Window" desc="Scans used for the confirming slower rate. The fast and slow drive must agree in sign, which is what separates a sustained drive from a single spike." keyPath={`strategies.${sid}.entry.slow_window_scans`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="scans" />
-            <SwitchField label="Require Multi-Scale" desc="Enforce that the fast and slow drive point the same way. Off = a fast burst alone can qualify." keyPath={`strategies.${sid}.entry.require_multiscale`} config={config!} onPatch={onPatch} />
+            <InputField label="Entry Window" desc="Seconds after open during which ODC may enter. A deadline, not a wait — entries fire the moment gates hold. Nothing qualifying before it closes means ODC trades nothing that day." keyPath={`strategies.${sid}.entry.entry_window_seconds`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="sec" />
+            <InputField label="Max Stocks" desc="Cap on ODC positions for the session. v3 fired 7 on the calibration open, so 8 leaves headroom rather than truncating a genuine signal the way a cap of 5 did." keyPath={`strategies.${sid}.entry.max_stocks`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Confirm Scans" desc="Consecutive qualifying scans before a lock. 1 is intended here — the gates themselves carry the readiness, so a clock-based delay is redundant." keyPath={`strategies.${sid}.entry.min_confirm_scans`} config={config!} onPatch={onPatch} type="number" width="sm" />
+            <InputField label="Drive Sigma" desc="THE core gate. How far the stock has moved from its open, expressed in multiples of its OWN mean tick move. A 0.8% move is unremarkable for one name and extreme for another; this makes one threshold fair for all 50 without any cross-sectional ranking. 8.0 from the sweep." keyPath={`strategies.${sid}.entry.drive_sigma_min`} config={config!} onPatch={onPatch} type="number" step="0.5" width="sm" suffix="σ" />
+            <InputField label="Efficiency Min" desc="Net displacement divided by total distance travelled, from the open. Rejects chop. 0.45 — the earlier 0.65 was throttling entries hard (29,305 path_choppy rejections in one window)." keyPath={`strategies.${sid}.entry.efficiency_min`} config={config!} onPatch={onPatch} type="number" step="0.05" width="sm" />
+            <InputField label="Volume Surge" desc="Recent volume rate divided by its own rate one lookback earlier. Scale-free by construction — the stock is compared only to itself, never to ITC. 1.5 = participation must be half again its earlier pace." keyPath={`strategies.${sid}.entry.volume_surge_min`} config={config!} onPatch={onPatch} type="number" step="0.1" width="sm" suffix="x" />
+            <InputField label="Surge Lookback" desc="Scans used for each half of the volume-surge ratio. Counted in scans rather than seconds so it self-adjusts if feed cadence changes." keyPath={`strategies.${sid}.entry.surge_lookback_scans`} config={config!} onPatch={onPatch} type="number" width="sm" suffix="scans" />
+            <InputField label="Min Samples" desc="Tick returns required before the drive-sigma denominator is trusted. Below this the symbol reports warming_up rather than firing on a volatility estimate built from three ticks." keyPath={`strategies.${sid}.entry.min_samples`} config={config!} onPatch={onPatch} type="number" width="sm" />
           </FormSection>
           {entryFiltersSection(sid)}
         </>

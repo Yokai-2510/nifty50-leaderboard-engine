@@ -258,14 +258,11 @@ def _seed_block(sid: str, scfg: Dict[str, Any]) -> Dict[str, Any]:
             "entry_window_seconds":  300,
             # Consecutive qualified scans required before a lock (tick-count
             # persistence — guards one-tick flickers, not a clock).
-            "entry_pctile": 0.8,
-            "participation_pctile": 0.5,
-            "efficiency_pctile": 0.4,
-            "min_agree_frac": 0.66,
-            "fast_window_scans": 3,
-            "slow_window_scans": 10,
-            "require_multiscale": true,
-            "exhaustion_pctile": 0.95,
+            "drive_sigma_min": 8.0,
+            "efficiency_min": 0.45,
+            "volume_surge_min": 1.5,
+            "surge_lookback_scans": 10,
+            "min_samples": 10,
             "min_confirm_scans":     3,
             # Max ODC positions taken inside the window; when more lock than
             # slots remain, highest q_score (eff+ret+flow z) wins.
