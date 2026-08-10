@@ -9,7 +9,7 @@ path depends on it; it is a read-only HTTP consumer of the running service.
 | `~/tape2.py` | the recorder; cron `40 8 * * 1-5` |
 | `~/tape_audit.py` | post-open integrity check; cron `20 9 * * 1-5` |
 | `/market/tape` | the endpoint it reads (`Backend/services/api_server.py`) |
-| `~/tape/` | output, pruned at 21 days |
+| `~/tape/` | output, gzipped at EOD, pruned at 14 days |
 
 Replaces `wide_recorder.py` and `chain_recorder.py`, retired 2026-08-11.
 
@@ -64,22 +64,60 @@ where it does not.
 
 ---
 
-## 2. Cadence
+## 2. What "every tick" can and cannot mean
+
+**The engine does not receive a tick stream, and neither can the recorder.**
+
+`brokers/upstox/websocket.py`, the hot path:
+
+```python
+def on_message(msg):
+    for key, data in feeds.items():
+        state["market_data"]["_raw_feeds"][key] = data   # OVERWRITE, no queue
+```
+
+A separate thread then sweeps the entire map and sleeps 1 ms. Measured against
+the real instrument counts:
+
+```
+full sweep         8.69 ms/cycle   ->  115 Hz
+  stocks only      0.10 ms
+  options          8.59 ms
+```
+
+So the strategy sees **last-known-value refreshed every ~10 ms**, never a tick
+sequence. Two updates for the same instrument inside one cycle: the first is
+gone before anything reads it.
+
+That is not a client defect. **Upstox v3 "full" mode is a snapshot stream** —
+LTP, 5-level depth, OHLC and greeks pushed roughly once per second per
+instrument — not a trade-by-trade tape. There is no per-tick feed on this
+channel to capture at any polling rate.
+
+What *is* fully capturable is every distinct packet.
+
+> The option sweep is 8.59 of the 8.69 ms and holds `locks["market_data"]`
+> throughout — the same lock `on_message` needs. 86% of every cycle holds it,
+> so an arriving message can block for up to ~8.7 ms.
+
+### 2.1 Cadence
 
 | Window | Interval | Width | Purpose |
 |---|---|---|---|
-| 08:40 – 09:15 | 2.0s | all strikes | pre-open, settlement, gap discovery |
-| 09:15 – 09:30 | 0.25s | all strikes | the window ODC trades |
-| 09:30 – 09:45 | 1.0s | all strikes | |
-| 09:45 – 15:35 | 5.0s | ATM ± 3 | enough to price exits |
+| 08:40 – 09:15 | 1.0s | all strikes | pre-open, settlement, gap discovery |
+| 09:15 – 09:20 | **0.1s** | all strikes | everything the feed pushes |
+| 09:20 – 09:45 | 1.0s | all strikes | |
+| 09:45 – 15:35 | 1.0s | ATM ± 3 | enough to price exits |
 
-08:40 is chosen because the trading service brings the websocket up at 08:30
-(phase 2 = premarket 08:00 + 30 min offset), so the feed is live with margin.
+10 Hz across the open is ~10× the push rate, so a packet cannot be missed by
+sampling. 08:40 is chosen because the trading service brings the websocket up
+at 08:30 (phase 2 = premarket 08:00 + 30 min offset), so the feed is live with
+margin and 08:55 and 09:09 are both captured continuously rather than snapped.
 
 Before 08:30 the endpoint returns empty lists and the recorder writes a meta
 row with `n_stocks=0`. That row *is* the evidence of when data started flowing.
 
-### 2.1 Change-detection, not slower sampling
+### 2.2 Change-detection, not slower sampling
 
 A row is written only when something about that instrument actually moved:
 
@@ -92,11 +130,9 @@ Greeks and IV are deliberately excluded from the key — they are recomputed
 continuously off spot, so including them would defeat dedup entirely and write
 every strike on every scan.
 
-Polling at 4 Hz and discarding repeats records **every distinct exchange
-update exactly once**. That is as close to per-tick as an HTTP snapshot can
-get; it is not a claim to have tapped the socket. Because duplicates are
-dropped, the poll rate does not inflate the output — raising it only narrows
-the window in which two updates could be collapsed into one.
+Because duplicates are dropped, **the poll rate does not inflate the output** —
+raising it only narrows the window in which two updates could collapse into
+one. 10 Hz costs no more disk than 1 Hz on a quiet instrument.
 
 ---
 
@@ -110,6 +146,9 @@ Every option row carries `ltt`, the exchange's own last-trade time.
 |---|---|
 | `market_status` | the service's own view: CLOSED / PRE_OPEN / OPEN |
 | `ws_age` | seconds since the websocket processor heartbeat |
+| `feed_ts` | **the broker's own packet clock** (`msg["currentTs"]`, epoch ms) |
+| `feed_lag_ms` | `now − feed_ts` — true broker-to-us latency, per scan |
+| `n_raw_feeds` | instruments currently present in `_raw_feeds` |
 | `triad_ts` | the screener snapshot's internal timestamp |
 | `n_stocks`, `n_options` | rows the endpoint returned |
 | `n_stock_written`, `n_opt_written` | rows that survived dedup |
@@ -118,6 +157,27 @@ Every option row carries `ltt`, the exchange's own last-trade time.
 
 Any analysis can therefore filter to scans where the feed was demonstrably
 live, instead of assuming it.
+
+`feed_ts` is what makes packet loss *measurable*: if it advances by more than
+one push interval between consecutive scans, a packet was collapsed. Without
+it, "are we seeing every update?" is unanswerable from the tape.
+
+### 3.1 Latency, end to end
+
+| Stage | Cost |
+|---|---|
+| websocket message → `_raw_feeds` | microseconds |
+| `_raw_feeds` → strategy-visible state | ~10 ms (measured, §2) |
+| ODC scan cadence | **1000 ms** — `_process_odc`: `now - last_run < 1.0` |
+| `min_confirm_scans: 2` | +1 s, so 2 s minimum to lock |
+
+The binding constraint is the 1 Hz strategy scan, not the feed — the feed is
+about 100× faster than the thing consuming it. That is adequate for ODC, whose
+entries fire at +13–70 s against a 0.5% excursion over minutes. It would not be
+adequate for anything scalping.
+
+Execution *pricing* has cost far more than execution *speed*: mid-based limits
+rejected 7 of 8 ODC signals on 2026-08-07; switching to ask filled 7 of 7.
 
 ---
 
@@ -168,8 +228,8 @@ rather than at analysis time.
 The full subscribed chain is ~1,577 rows and the endpoint builds it in 0.09s,
 so width is not the constraint — cadence and dedup are.
 
-Roughly 1 GB/day uncompressed, ~150 MB gzipped. The recorder prunes `~/tape`
-at 21 days; nothing else covers that directory.
+Roughly 1.6 GB/day uncompressed, ~270 MB gzipped. The recorder prunes
+`~/tape` at 14 days; nothing else covers that directory.
 
 ---
 
@@ -178,6 +238,12 @@ at 21 days; nothing else covers that directory.
 - The recorder is read-only over `127.0.0.1:8080`. It cannot affect trading.
 - `TAPE_DIR` overrides the output directory; `TAPE_PHASE` forces one cadence
   (`preopen` / `open` / `early` / `session`) for dry runs outside market hours.
+- **Restarting the trading service leaves a duplicate process.** SIGTERM makes
+  the old run_loop take its restart path and spawn a replacement, which is
+  reparented to init when the old one exits; an explicit relaunch then makes a
+  second. Two engines both enter phase 1 at 08:00 and both would trade. After
+  any restart, keep only the process owning `:8080` — `scripts/recorder` has no
+  role here, see the restart procedure in the runbook.
 - Never analyse a tape on the box. It has 1.9 GB of RAM, and loading
   718,100 × 73 into it once already triggered the OOM killer during market
   hours. `scp` the file down and work locally, or stream it.

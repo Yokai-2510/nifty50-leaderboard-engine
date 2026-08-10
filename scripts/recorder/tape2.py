@@ -1,4 +1,4 @@
-"""Unified session recorder -- stocks and every option strike, from 08:45.
+"""Unified session recorder -- stocks and every option strike, from 08:40.
 
 Replaces wide_recorder.py + chain_recorder.py, which between them lost four
 things:
@@ -23,16 +23,31 @@ things:
      where it does not.
 
 Cadence
-    08:45 - 09:14:59   2.0s   all strikes    pre-open, settlement, gap
-    09:15 - 09:30:00   0.25s  all strikes    the window ODC trades
-    09:30 - 09:45:00   1.0s   all strikes
-    09:45 - stop       5.0s   ATM +/- 3
+    08:40 - 09:14:59   1.0s   all strikes    pre-open, settlement, gap
+    09:15 - 09:20:00   0.1s   all strikes    everything the feed pushes
+    09:20 - 09:45:00   1.0s   all strikes
+    09:45 - stop       1.0s   ATM +/- 3
 
-Volume control is by change-detection, not by sampling slower: a row is
-written only when something about that instrument actually moved. Polling at
-4 Hz and discarding repeats records every distinct exchange update once,
-which is as close to per-tick as an HTTP snapshot can get, at roughly a fifth
-of the disk a blind 4 Hz dump would cost.
+What "every tick" can and cannot mean here
+------------------------------------------
+The engine does not queue ticks and neither can we. on_message writes
+_raw_feeds[key] = data, a last-value overwrite with no queue, and a separate
+thread sweeps all ~1600 instruments every 8.7ms. So the trading engine itself
+sees last-known-value at roughly 100 Hz, never a tick sequence.
+
+That is not a client defect: Upstox v3 "full" mode is a SNAPSHOT stream --
+LTP, 5-level depth, OHLC and greeks pushed about once a second per instrument
+-- not a trade-by-trade tape. There is no per-tick stream on this channel to
+capture at any polling rate.
+
+What IS fully capturable is every distinct packet, and that is what this does:
+poll at 10 Hz across the open, roughly 10x the push rate, and write a row only
+when something about that instrument actually changed. Duplicates are dropped,
+so the poll rate does not inflate the output -- raising it only narrows the
+window in which two updates could collapse into one.
+
+meta_*.csv records feed_ts, the broker's own packet clock, so packet loss and
+true feed lag are measurable from the tape rather than assumed.
 """
 import csv
 import gzip
@@ -52,11 +67,17 @@ STOP_AT = sys.argv[1] if len(sys.argv) > 1 else "15:35"
 FORCE = os.environ.get("TAPE_PHASE", "")
 
 # (until, interval, width, label)
+#
+# The feed itself is the ceiling here. Upstox v3 "full" mode is a SNAPSHOT
+# stream -- LTP, 5-level depth, OHLC and greeks pushed roughly once a second
+# per instrument -- not a trade-by-trade tape, so there is no per-tick stream
+# to capture however fast we poll. What is capturable is every distinct packet,
+# and 10 Hz across the open leaves ~10x headroom over the push rate.
 PHASES = [
-    ("09:15", 2.0, 99, "preopen"),
-    ("09:30", 0.25, 99, "open"),
+    ("09:15", 1.0, 99, "preopen"),
+    ("09:20", 0.1, 99, "open"),
     ("09:45", 1.0, 99, "early"),
-    ("23:59", 5.0, 3, "session"),
+    ("23:59", 1.0, 3, "session"),
 ]
 
 S_FIELDS = ["ts", "symbol", "ltp", "vwap", "volume", "ltt", "open", "high",
@@ -68,8 +89,9 @@ O_FIELDS = ["ts", "symbol", "side", "strike", "is_atm", "spot", "ltp", "ltt",
             "m_open", "m_high", "m_low", "m_close", "m_volume",
             "buy_vol", "sell_vol"]
 M_FIELDS = ["ts", "phase", "market_status", "session_date", "trading_active",
-            "ws_age", "triad_ts", "n_stocks", "n_options", "n_stock_written",
-            "n_opt_written", "build_ms", "fetch_ms", "err"]
+            "ws_age", "feed_ts", "feed_lag_ms", "n_raw_feeds", "triad_ts",
+            "n_stocks", "n_options", "n_stock_written", "n_opt_written",
+            "build_ms", "fetch_ms", "err"]
 
 # fields whose change means the instrument moved. Greeks and IV are excluded:
 # they are recomputed continuously off spot, so including them would defeat
@@ -164,6 +186,9 @@ while True:
                      "session_date": meta.get("session_date"),
                      "trading_active": meta.get("trading_active"),
                      "ws_age": meta.get("ws_age"),
+                     "feed_ts": meta.get("feed_ts"),
+                     "feed_lag_ms": meta.get("feed_lag_ms"),
+                     "n_raw_feeds": meta.get("n_raw_feeds"),
                      "triad_ts": meta.get("triad_ts"),
                      "n_stocks": meta.get("n_stocks"),
                      "n_options": meta.get("n_options"),
@@ -203,7 +228,7 @@ for name in ("stk", "opt", "meta"):
         print("gzip failed for %s: %s" % (p, exc), flush=True)
 
 # Retention: the box has 12 GB free and no other cleanup covers this directory.
-cutoff = time.time() - 21 * 86400
+cutoff = time.time() - 14 * 86400
 for f in os.listdir(DIR):
     p = os.path.join(DIR, f)
     try:

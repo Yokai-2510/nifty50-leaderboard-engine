@@ -511,6 +511,12 @@ def _build_app():
         srows, orows = [], []
         try:
             with state["locks"]["market_data"]:
+                # broker packet clock, epoch ms, stamped by Upstox on each frame
+                _fts = state["market_data"].get("_feed_ts")
+                if _fts:
+                    meta["feed_ts"] = int(_fts)
+                    meta["feed_lag_ms"] = round(now * 1000.0 - float(_fts), 1)
+                meta["n_raw_feeds"] = len(state["market_data"].get("_raw_feeds") or {})
                 stocks = state["market_data"]["stocks"]
                 for sym, d in stocks.items():
                     srows.append({
