@@ -184,6 +184,12 @@ def start_trading_session(state: dict) -> None:
     run_preflight_checks(state)
     run_system_checkup(state)
 
+    try:
+        from data_management.tick_recorder import start as _start_tick_recorder
+        _start_tick_recorder(state)
+    except Exception as _e:      # never block the session on the recorder
+        log.warning(f"Tick recorder not started: {_e}")
+
     start_strategy_service(state)
     start_snapshot_service(state)
     start_background_service(state)

@@ -187,5 +187,25 @@
     "_doc": "Restart behaviour. resume_on_restart reloads ACTIVE positions and signal stats from data/{date}/strategies/{sid}/session_state.json when the saved date matches today, so a mid-session restart does not orphan open positions (left ACTIVE on disk but unmonitored, so never exited). close_positions_on_startup must stay false: it squares off BROKER positions at checkup.",
     "resume_on_restart": true,
     "close_positions_on_startup": false
+  },
+  "tick_recorder": {
+    "_doc": "Taps the live websocket callback and writes every frame inside tick_window, plus one full snapshot at each snapshot time. Runs on its own daemon thread with a bounded queue; drops frames rather than ever blocking the feed. Set enabled=false to stop it.",
+    "enabled": true,
+    "directory": "/home/ubuntu/tape",
+    "snapshots": [
+      {
+        "name": "pre_open",
+        "at": "08:55:00"
+      },
+      {
+        "name": "post_settlement",
+        "at": "09:09:00"
+      }
+    ],
+    "tick_window": {
+      "start": "09:15:00",
+      "end": "09:25:00"
+    },
+    "queue_maxsize": 200000
   }
 }

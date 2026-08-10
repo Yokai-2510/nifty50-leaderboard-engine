@@ -65,6 +65,13 @@ except ImportError:
     upstox_client = None
 
 
+try:
+    from data_management.tick_recorder import offer as _tick_offer
+except Exception:            # recorder absent or broken -> feed is unaffected
+    def _tick_offer(_msg):
+        return None
+
+
 def start_io_thread(state: dict) -> bool:
     """Start the WS_IO daemon thread. Returns True immediately."""
     threading.Thread(
@@ -145,6 +152,11 @@ def _run_io(state: dict) -> None:
                         pass
                 for key, data in feeds.items():
                     state["market_data"]["_raw_feeds"][key] = data
+        # Recorder tap. _raw_feeds is a last-value overwrite, so the frame
+        # SEQUENCE only exists here — anything reading the map afterwards can
+        # never see more than its own sample rate. Non-blocking, swallows
+        # everything, and runs after the feed write so it cannot affect it.
+        _tick_offer(msg)
 
     def on_error(err):
         print(f"[WS] ERROR: {err}")
