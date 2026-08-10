@@ -1,69 +1,90 @@
 """
-odc — Opening Drive Capture v3.
+odc — Opening Drive Capture v4.
 
 Market-open strategy. Every symbol may be entered at most once. There is no
 clock gate: a symbol fires the instant its own gates hold, whether that is
 eight seconds after the open or ninety.
 
-What changed from v2, and why
------------------------------
-v2 ranked four families cross-sectionally and took the top N. On its first live
-open (2026-08-06) it filled all five slots between +3s and +5s, on symbols that
-finished 21st, 32nd, 41st, 47th and 50th of 50 by end-of-window move. The three
-biggest opportunities of the morning -- HINDALCO -1.53%, JIOFIN +1.53%,
-TITAN +1.47%, each roughly 18% on an ATM option -- were never entered because
-the slots were gone.
+What changed in v4, and why
+---------------------------
+v3 replaced v2's cross-sectional ranking with absolute per-symbol gates, and
+that part stands. What v3 did not check is whether the numbers it was gating
+on referred to today at all.
 
-The fault was not the families. It was that a RANKING always has a top, even
-when the field has not separated. At +3s every score is near-identical and the
-ranking is noise wearing a number's clothes.
+Every quantity in this strategy is built from (spot - open). When a symbol's
+opening trade has not printed yet, the feed does not leave `open` empty -- it
+leaves it sitting at the previous close. The value is present, plausible, and
+wrong, and the strategy has no way to tell. Drive is then measured from
+yesterday's close, so ordinary overnight drift reads as opening momentum.
 
-v3 replaces ranking with absolute pass/fail gates on quantities that are
-scale-free per symbol, so a single cut is fair across all 50 names and the
-gate itself decides when the field has separated.
+Measured on the recorded tapes:
 
-Measured basis (2026-08-06 open, 50 symbols, 1s tape)
------------------------------------------------------
-A full battery -- 73 raw columns, derived velocities at three windows, ratios,
-tilts, gap and prev-close context -- was scored by AUC and by captured forward
-excursion across seven entry times. One thing was stable:
+    2026-08-07    8 of 50 symbols never got an open distinct from prev_close
+                  in the first 300 seconds
+    2026-08-10   18 of 50 symbols
 
-    |drive| weighted by participation:  0.52 0.50 0.50 0.40 0.45 0.48 0.42
-                                        (+10s through +90s)
+On 2026-08-10 that is 36% of the universe trading on a fabricated baseline,
+and those symbols produced the session's worst entries:
 
-Everything that scored higher failed to hold across time marks. Net-delta
-inversion peaked at +0.90 at +10s and fell to +0.28 by +20s; flow-agreement ran
-0.14, 0.13, 0.17, 0.79, 0.93, 0.56. Those are reshuffles of which names got
-picked, not mechanisms, and they are not used here.
+    symbol       side  gap      fwd MFE   fwd MAE
+    TMPV         PE    0.00%     +0.00%    -1.86%
+    ASIANPAINT   PE    0.00%     +0.00%    -0.55%
+    SUNPHARMA    PE    0.21%     +0.00%    -0.57%
+    MAXHEALTH    PE   -0.05%     +0.00%    -0.69%
 
-Forward CLOSE is approximately zero at every entry time while forward EXCURSION
-is +0.3 to +0.6%. The move is a spike, not a trend, so the exit must take the
-excursion rather than hold for a level.
+A forward excursion of exactly +0.00% is not a market outcome. It is what a
+symbol that is barely ticking looks like, and it is also why the damage lands
+almost entirely on the put side: with `open` pinned to the previous close,
+any drift below that close reads as a down-drive.
 
-Gate calibration
-----------------
-Swept 30 combinations against the same open. Chosen: sigma>=8, eff>=0.45,
-surge>=1.5 -- 7 entries, mean forward excursion +0.55% (~+7% on an ATM option),
-catching 4 of the session's 10 biggest movers. v2 on the same tape produced
-+0.33% on 5 entries and caught 2.
+Pooled across the three recorded sessions before this gate:
 
-sigma>=10 scored marginally higher (+0.58%) on TWO entries and was rejected: a
-two-trade optimum fitted to one session is not an optimum.
+    CE   n=16   mean MFE +0.714%   mean MAE -0.134%   ratio 5.34
+    PE   n=14   mean MFE +0.264%   mean MAE -0.592%   ratio 0.45
 
-THESE GATES ARE FITTED IN-SAMPLE. They were selected by scoring against the very
-session they are measured on, so +0.55% is an optimistic estimate. The honest
-out-of-sample expectation is lower. The first genuine test is the next open,
-which the 09:10 recorder captures without this strategy having seen it.
+That asymmetry held in all three sessions, which is exactly how a signed rule
+fitted to three days would look -- so it is NOT encoded as "prefer calls".
+The mechanism above explains the asymmetry without assuming direction, and
+G0 removes the cause rather than the symptom.
+
+Gate order
+----------
+    G0  the symbol has actually opened          (v4)
+    G1  drive in the symbol's own vol units
+    G2  participation rising against its own earlier pace
+    G3  clean path, not chop
+    veto  both premiums richening = vol repricing
+
+Calibration basis for G1-G3 is unchanged from v3: swept over the 2026-08-06
+open, sigma>=8, eff>=0.45, surge>=1.5. Those numbers are fitted in-sample and
+the honest out-of-sample expectation is lower. G0 is not fitted to anything --
+it is a data-integrity precondition, and it would be correct even if it cost
+performance.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
-import math
 
 
 def _sign(v: Optional[float]) -> int:
     if v is None:
         return 0
     return 1 if v > 0 else (-1 if v < 0 else 0)
+
+
+def _epoch_seconds(ltt: Any) -> Optional[float]:
+    """Feed last-trade-time -> epoch seconds.
+
+    Upstox sends milliseconds, and the state layer stores it as a string that
+    is empty until the first tick. Anything unparseable is None, never 0: a
+    zero would compare as 1970 and silently pass a staleness test.
+    """
+    try:
+        v = float(ltt)
+    except (TypeError, ValueError):
+        return None
+    if v <= 0:
+        return None
+    return v / 1000.0 if v > 1e11 else v
 
 
 def compute_scan(stocks: Dict[str, Dict[str, Any]],
@@ -74,11 +95,11 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
                  cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
     """One observation scan. row["locked"] marks a symbol that passes every gate.
 
-    stocks     : {sym: {ltp, open, prev_close, volume}}
+    stocks     : {sym: {ltp, open, prev_close, volume, vwap, ltt}}
     flow       : {sym: {dv, nd, fr, ce_buy, ce_sell, pe_buy, pe_sell}}
     prem_delta : {sym: (d_ce, d_pe)} premium change per side, fresh legs only
     tracker    : mutated; holds per-symbol history
-    cfg        : entry block
+    cfg        : entry block; market_open_epoch is injected by the caller
     """
     cfg = cfg or {}
     K_SIGMA = float(cfg.get("drive_sigma_min", 8.0))
@@ -86,6 +107,8 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
     SURGE_MIN = float(cfg.get("volume_surge_min", 1.5))
     VOL_LOOK = int(cfg.get("surge_lookback_scans", 10))
     MIN_SAMPLES = int(cfg.get("min_samples", 10))
+    NEED_OPEN = bool(cfg.get("require_real_open", True))
+    MO_EPOCH = float(cfg.get("market_open_epoch", 0.0) or 0.0)
 
     hist = tracker.setdefault("hist", {})
     path = tracker.setdefault("path", {})
@@ -99,6 +122,39 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
         spot = float(sd.get("ltp", 0) or 0)
         opn = float(sd.get("open", 0) or 0) or spot
         if spot <= 0 or opn <= 0:
+            continue
+
+        # ---- G0: has this symbol actually opened? -----------------------
+        # Checked before anything is accumulated, and the accumulators are
+        # left untouched while it fails: a symbol whose open is still the
+        # previous close would otherwise poison its own path length and
+        # realised-vol history with pre-open drift, and those persist after
+        # the real open arrives.
+        opened, open_reason = True, None
+        if NEED_OPEN:
+            lt = _epoch_seconds(sd.get("ltt"))
+            pc = float(sd.get("prev_close", 0) or 0)
+            if lt is not None and MO_EPOCH > 0:
+                if lt < MO_EPOCH:
+                    opened, open_reason = False, "no_opening_trade"
+            elif pc > 0 and abs(opn - pc) < 1e-9:
+                # no usable ltt: fall back to the weaker test rather than
+                # trading blind. A genuine flat open is rejected too, which
+                # costs one candidate and is the right side to err on.
+                opened, open_reason = False, "open_equals_prev_close"
+
+        if not opened:
+            streak[sym] = 0
+            out[sym] = {
+                "symbol": sym, "spot": spot, "open": opn, "ret_pct": None,
+                "eff": None, "drive_sigma": None, "surge": None,
+                "prem_div": 0.0, "dv": float((flow.get(sym) or {}).get("dv") or 0),
+                "nd": (flow.get(sym) or {}).get("nd"),
+                "vol": float(sd.get("volume", 0) or 0),
+                "uncertainty": False, "direction": 0, "streak": 0,
+                "locked": False, "reasons": [open_reason], "q_score": 0.0,
+                "opened": False,
+            }
             continue
 
         # ---- path from the OPEN, so efficiency is bounded [0,1] ---------
@@ -197,6 +253,7 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
             "locked": locked,
             "reasons": reasons,
             "q_score": round(q, 3),
+            "opened": True,
         }
 
     return out

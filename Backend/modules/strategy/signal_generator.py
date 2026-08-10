@@ -992,9 +992,14 @@ def _process_odc(state: dict) -> None:
     # froze the scan, so /screener/odc silently served a days-old snapshot —
     # observed 2026-07-22/23 still showing Jul-20 09:15:59.)
     with state["locks"]["market_data"]:
+        # ltt is the exchange's own last-trade time and is what G0 uses to
+        # tell a real opening print from a previous close the feed left in
+        # place. vwap rides along for the screener display.
         stocks = {sym: {"ltp": d.get("ltp"), "open": d.get("open"),
                         "prev_close": d.get("prev_close"),
-                        "volume": d.get("volume")}
+                        "volume": d.get("volume"),
+                        "vwap": d.get("vwap"),
+                        "ltt": d.get("ltt")}
                   for sym, d in state["market_data"]["stocks"].items()}
         # ODC v2 needs the per-side aggressor split, not just DV. The chain is
         # already held in state; walking it here costs one pass and avoids a
@@ -1018,8 +1023,12 @@ def _process_odc(state: dict) -> None:
                          "pe_buy": peb, "pe_sell": pes}
     prem_delta = _odc_prem_delta(state, tracker, mo_epoch)
 
+    # market_open_epoch is derived here, not in the strategy, so the strategy
+    # stays a pure function of what it is handed.
+    scan_cfg = dict(entry_cfg)
+    scan_cfg["market_open_epoch"] = mo_epoch
     scan = odc_mod.compute_scan(stocks, flow, prem_delta, tracker,
-                                min_scans, entry_cfg)
+                                min_scans, scan_cfg)
     state["strategy"]["odc_snapshot"] = {"ts": now, "ssos": round(ssos, 1),
                                          "rows": scan}
     if not scan or tracker.get("done"):

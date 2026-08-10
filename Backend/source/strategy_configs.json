@@ -155,7 +155,7 @@
       "name": "Bootstrap Orders",
       "description": "Enters the top gainer (CE) and top loser (PE) at market open, gated on the first live post-open tick of the stock and the selected strike (optionally every subscribed strike).",
       "direction": {
-        "mode": "strike_imbalance",
+        "mode": "gap_direction",
         "allow_neutral": false,
         "post_settlement_bias": {
           "bucket": "ITM",
@@ -735,9 +735,9 @@
         "position_size_lots": 1,
         "max_positions_per_symbol": 1
       },
-      "enabled": true,
+      "enabled": false,
       "entry": {
-        "confirm_enabled": true,
+        "confirm_enabled": false,
         "trap_enabled": false,
         "max_bullish_stocks": 2,
         "max_bearish_stocks": 2,
@@ -797,10 +797,10 @@
       "instrument_selection": {
         "strike_offset": 1,
         "order_placement": {
-          "entry_price_source": "mid",
-          "entry_slippage_buffer_pct": 0.3,
-          "exit_price_source": "mid",
-          "exit_slippage_buffer_pct": 0.3,
+          "entry_price_source": "ask",
+          "entry_slippage_buffer_pct": 0.5,
+          "exit_price_source": "bid",
+          "exit_slippage_buffer_pct": 0.5,
           "disable_slippage_when_no_orderbook": false,
           "entry_validity": "IOC",
           "exit_validity": "DAY",
@@ -855,13 +855,15 @@
       "enabled": true,
       "entry": {
         "entry_window_seconds": 600,
-        "min_confirm_scans": 1,
+        "min_confirm_scans": 2,
         "max_stocks": 8,
-        "drive_sigma_min": 8.0,
+        "drive_sigma_min": 8,
         "efficiency_min": 0.45,
         "volume_surge_min": 1.5,
         "surge_lookback_scans": 10,
-        "min_samples": 10
+        "min_samples": 10,
+        "require_real_open": true,
+        "_doc_g0": "require_real_open: reject a symbol whose opening trade has not printed. The feed leaves open sitting at prev_close until then, so drive would be measured from yesterday's close. 18 of 50 symbols were in that state for the whole first 5 minutes on 2026-08-10."
       },
       "exit": {
         "exit_on_drive_break": true,
