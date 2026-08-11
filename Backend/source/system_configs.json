@@ -204,8 +204,9 @@
     ],
     "tick_window": {
       "start": "09:15:00",
-      "end": "09:25:00"
+      "end": "09:40:00"
     },
-    "queue_maxsize": 200000
+    "queue_maxsize": 200000,
+    "_doc_window": "Extended 09:25 -> 09:40 on 2026-08-11. Exit rules cannot be fitted on paths that stop at 09:25: every hold-to-end figure is a mark rather than an exit, and any rule that would fire later is unevaluable. ODC entries land at +13-90s, so 25 minutes of forward path covers the trade."
   }
 }

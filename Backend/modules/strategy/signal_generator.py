@@ -1006,6 +1006,38 @@ def _process_odc(state: dict) -> None:
         # second lock acquisition inside the strategy.
         _fr = state["market_data"].get("option_flow", {}).get("rows", {})
         _opts = state["market_data"].get("options", {})
+        def _atm_spread(_ch, _side, _spot):
+            """Relative bid/ask spread (%) of the ATM strike on one side.
+
+            ODC v5 gates on this: it is the cost paid the moment the position
+            opens, and on both recorded option sessions a tight spread also
+            marked the symbols that actually moved (magnitude AUC 0.24-0.33,
+            inverted). Returns None when there is no two-sided quote -- unknown
+            must not read as zero, which would look like a perfect spread.
+            """
+            legs = _ch.get(_side) or {}
+            if not legs or not _spot:
+                return None
+            try:
+                _ks = sorted(float(k) for k in legs.keys())
+            except (TypeError, ValueError):
+                return None
+            if not _ks:
+                return None
+            _atm = min(_ks, key=lambda k: abs(k - _spot))
+            _leg = (legs.get(_atm) or legs.get(int(_atm))
+                    or legs.get(str(_atm)) or {})
+            _b = (_leg.get("best_bid") or {}).get("price")
+            _a = (_leg.get("best_ask") or {}).get("price")
+            try:
+                _b, _a = float(_b or 0), float(_a or 0)
+            except (TypeError, ValueError):
+                return None
+            if _b <= 0 or _a <= 0 or _a < _b:
+                return None
+            _mid = (_a + _b) / 2.0
+            return ((_a - _b) / _mid * 100.0) if _mid > 0 else None
+
         flow = {}
         for sym, r in _fr.items():
             ceb = ces = peb = pes = 0
@@ -1018,9 +1050,12 @@ def _process_odc(state: dict) -> None:
                 _f = _leg.get("flow", {}) or {}
                 peb += int(_f.get("buy_vol", 0) or 0)
                 pes += int(_f.get("sell_vol", 0) or 0)
+            _sp = (stocks.get(sym) or {}).get("ltp")
             flow[sym] = {"dv": r.get("dv"), "nd": r.get("nd"), "fr": r.get("fr"),
                          "ce_buy": ceb, "ce_sell": ces,
-                         "pe_buy": peb, "pe_sell": pes}
+                         "pe_buy": peb, "pe_sell": pes,
+                         "ce_spread": _atm_spread(_ch, "CE", _sp),
+                         "pe_spread": _atm_spread(_ch, "PE", _sp)}
     prem_delta = _odc_prem_delta(state, tracker, mo_epoch)
 
     # market_open_epoch is derived here, not in the strategy, so the strategy

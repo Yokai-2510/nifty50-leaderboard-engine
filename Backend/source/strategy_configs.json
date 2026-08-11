@@ -249,7 +249,7 @@
         "position_size_lots": 1,
         "max_positions_per_symbol": 3
       },
-      "enabled": true,
+      "enabled": false,
       "entry": {
         "wait_for_first_tick": true,
         "wait_for_all_strikes": false,
@@ -817,8 +817,8 @@
       },
       "exit_conditions": {
         "stop_loss": {
-          "enabled": false,
-          "percentage": -5
+          "enabled": true,
+          "percentage": -15
         },
         "target": {
           "enabled": true,
@@ -827,7 +827,7 @@
         "trailing_stop": {
           "enabled": true,
           "activation_pct": 5,
-          "trail_distance_pct": 3
+          "trail_distance_pct": 5
         },
         "time_exit": {
           "enabled": true,
@@ -846,13 +846,14 @@
           "activation_pct": 10,
           "extend_distance_pct": 5,
           "max_extension_pct": 30
-        }
+        },
+        "_doc_exit": "Fitted on the real premium paths of both recorded option sessions, ask-in/bid-out, in the parameterisation the engine implements (trail_distance_pct is a FIXED distance below peak, not a fraction of it). arm 5 / trail 5pp scored +6.7% mean, +6.7% median, 83% win against +5.9% for the previous 3pp and +3.7% for holding. A stop tighter than the trail HURT: -10% cut mean to +4.5% and made the worst case -10.0%, so the stop sits at -15% where it is inert on everything observed and exists only for the tail. Target is inert at every level tested and is left as-is. n=6 paths truncated at 09:25 -- this establishes the SHAPE, not precise parameters; arm 10/12 and trail 3/5 were indistinguishable."
       },
       "positions": {
         "position_size_lots": 1,
         "max_positions_per_symbol": 1
       },
-      "enabled": true,
+      "enabled": false,
       "entry": {
         "entry_window_seconds": 600,
         "min_confirm_scans": 2,
@@ -863,7 +864,9 @@
         "surge_lookback_scans": 10,
         "min_samples": 10,
         "require_real_open": true,
-        "_doc_g0": "require_real_open: reject a symbol whose opening trade has not printed. The feed leaves open sitting at prev_close until then, so drive would be measured from yesterday's close. 18 of 50 symbols were in that state for the whole first 5 minutes on 2026-08-10."
+        "_doc_g0": "require_real_open: reject a symbol whose opening trade has not printed. The feed leaves open sitting at prev_close until then, so drive would be measured from yesterday's close. 18 of 50 symbols were in that state for the whole first 5 minutes on 2026-08-10.",
+        "max_option_spread_pct": 2.0,
+        "_doc_g4": "max_option_spread_pct: reject when the ATM option on the trade side quotes wider than this. Both a cost control -- it is paid on entry -- and the only selection metric that survived cross-session validation (magnitude AUC 0.30/0.24 at +30s, 0.33/0.30 at +45s, inverted, on sessions with opposite base rates)."
       },
       "exit": {
         "exit_on_drive_break": true,

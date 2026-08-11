@@ -1,4 +1,4 @@
-# ODC — Opening Drive Capture v4
+# ODC — Opening Drive Capture v5
 
 Market-open options strategy for NSE single-stock options. Observes all 50 Nifty
 constituents from 09:15 and enters, at most once per symbol, the few names in a
@@ -12,6 +12,7 @@ Implemented in `Backend/modules/strategy/odc.py`.
 | v2 | 2026-08-05 | cross-sectional percentile ranking of rate families |
 | v3 | 2026-08-06 | ranking deleted; absolute per-symbol gates |
 | v4 | 2026-08-11 | G0 data-integrity gate; persistence raised to 2 |
+| v5 | 2026-08-12 | G4 liquidity gate; exit trail widened |
 
 ---
 
@@ -133,6 +134,94 @@ in-sample and remain the weakest part of the design.
 
 ---
 
+## 3A. Why v5 adds only a liquidity gate
+
+A full battery ran over all four recorded sessions with per-strike option data
+on the last two, scoring magnitude and direction separately and with AUC rather
+than raw accuracy (the two sessions had opposite base rates — 76-80% CE-better
+on 08-10, 34-42% on 08-11 — so raw accuracy measures the session, not the
+metric). Full results in `METRICS.md`.
+
+**One metric survived: ATM option relative spread, inverted.**
+
+| | 08-10 | 08-11 |
+|---|---|---|
+| magnitude AUC @30s | 0.30 | 0.24 |
+| magnitude AUC @45s | 0.33 | 0.30 |
+
+Tight spreads mark the symbols that move, and the spread is also a certain cost
+paid on entry rather than a prediction. That becomes **G4**.
+
+**Nothing survived for direction.** Premium divergence inverts outright
+(0.31 vs 0.82), and it is what v1 keyed direction on. Open-interest tilt looked
+like the exception at 0.59-0.73 both days, but the OI *change* scores 0.56/0.45
+and 0.51/0.36 — the level correlates r=0.636 across sessions and holds its sign
+on 78% of symbols, so it is a static per-symbol bias, not a read on today.
+
+Price drive, which is what this strategy keys direction on, held on three
+sessions and inverted on the fourth:
+
+| 08-06 | 08-07 | 08-10 | 08-11 |
+|---|---|---|---|
+| 52% | 64% | **40%** | 61% |
+
+08-10 was a reverting open. **This is the strategy's unresolved risk.** No
+regime detector is proposed, because four sessions cannot support one and a
+fitted regime flag is the most dangerous kind of overfit. v5 therefore improves
+selection and cost, and leaves the residual to the exit.
+
+### Measured effect of G4
+
+Replayed on both option sessions, real fills, ask-in/bid-out:
+
+| gate | n | mean MFE | mean MAE | at 09:25 | entries by day |
+|---|---|---|---|---|---|
+| none | 12 | +9.8% | −8.1% | +0.9% | 08-10: 5, 08-11: 7 |
+| ≤ 3.0% | 8 | +11.2% | −7.1% | +2.8% | 08-10: 2, 08-11: 6 |
+| **≤ 2.0%** | 6 | **+11.4%** | **−5.2%** | **+3.7%** | 08-10: 1, 08-11: 5 |
+| ≤ 1.5% | 2 | +16.7% | −2.1% | +11.3% | 08-10: 0, 08-11: 2 |
+
+It improves both sides monotonically, and it removes four of the five entries
+on the reverting session while keeping five of seven on the trending one. 1.5%
+scores better still but leaves one trade per day, which is too few to run.
+
+---
+
+## 3B. Exit
+
+Fitted on the real premium paths of both option sessions, in the
+parameterisation the engine implements — `trail_distance_pct` is a **fixed
+distance** below the peak, not a fraction of it.
+
+| rule | mean | median | win% | worst |
+|---|---|---|---|---|
+| hold to 09:25 | +3.7% | +5.5% | 67% | −5.8% |
+| arm +5%, trail 3pp *(previous)* | +5.9% | +5.6% | 83% | −5.6% |
+| **arm +5%, trail 5pp** | **+6.7%** | **+6.7%** | **83%** | **−5.6%** |
+| stop −10% + arm 8 trail 5pp | +4.5% | +6.7% | 67% | −10.0% |
+| target 20 / 30 / 50 / none | identical — inert | | | |
+
+Only one change is justified: `trail_distance_pct` 3 → 5.
+
+A stop **tighter than the trail actively hurts** — at −10% it cuts the mean to
++4.5% and makes the worst case −10.0%, because it fires on positions that
+recover. It is set to −15%, where it is inert on everything observed and exists
+only for the tail.
+
+An earlier sweep appeared to show every trail losing to holding. That was a bug
+in the simulator, not the market: it applied the give-back with no activation
+threshold, so a 20% give-back on a 2% peak exited at 1.6% — inside the first
+seconds of quote noise. **A trail on option premium must not arm until the
+position is up enough that a give-back means something.**
+
+> **n = 6 paths, all truncated at 09:25.** This establishes the *shape* — that
+> activation matters, that a tight stop hurts, that targets are inert — and not
+> the precise parameters: arm 10/12/15 and trail 3/5 were indistinguishable.
+> The recorder window was widened to 09:40 so the next fit has forward path to
+> work with.
+
+---
+
 ## 4. Gates
 
 Evaluated in order, per symbol, per scan. No gate consults any other symbol.
@@ -186,6 +275,22 @@ not level, so no cross-symbol normalisation is needed.
 `[0, 1]`. The open-to-first-tick leg belongs in the denominator; without it
 `eff` can exceed 1.0.
 
+### G4 — the option we would buy has to be tradeable
+
+Relative bid/ask spread of the ATM strike **on the side the drive points at**,
+supplied by the caller from the chain it already walks:
+
+```python
+opt_spread = fr.get("ce_spread") if side > 0 else fr.get("pe_spread")
+if opt_spread is None:      reject("no_quote")
+elif opt_spread > SPREAD_MAX: reject("spread_too_wide")
+```
+
+A missing quote rejects rather than passing: unknown must not read as a perfect
+spread. Spread also breaks ties in `q_score`, since it is the one measured
+selector.
+
+
 ### Veto — both premiums richening
 
 `d_ce > 0 and d_pe > 0` is volatility repricing, not direction —
@@ -233,6 +338,7 @@ one thing the strategy gates on.
 | `volume_surge_min` | 1.5 | G2 threshold |
 | `surge_lookback_scans` | 10 | scans per volume block |
 | `min_samples` | 10 | ticks before `drive_sigma` is computed at all |
+| `max_option_spread_pct` | 2.0 | G4 — max ATM relative spread on the trade side |
 
 `market_open_epoch` is injected by the caller, not configured — the strategy
 stays a pure function of what it is handed.

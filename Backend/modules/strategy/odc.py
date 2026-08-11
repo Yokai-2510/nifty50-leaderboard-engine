@@ -1,65 +1,65 @@
 """
-odc — Opening Drive Capture v4.
+odc — Opening Drive Capture v5.
 
 Market-open strategy. Every symbol may be entered at most once. There is no
-clock gate: a symbol fires the instant its own gates hold, whether that is
-eight seconds after the open or ninety.
+clock gate: a symbol fires the instant its own gates hold.
 
-What changed in v4, and why
----------------------------
-v3 replaced v2's cross-sectional ranking with absolute per-symbol gates, and
-that part stands. What v3 did not check is whether the numbers it was gating
-on referred to today at all.
+Version history
+---------------
+    v2  2026-08-05  cross-sectional percentile ranking of rate families
+    v3  2026-08-06  ranking deleted; absolute per-symbol gates
+    v4  2026-08-11  G0, the data-integrity gate on the opening print
+    v5  2026-08-12  G4, the liquidity gate
 
-Every quantity in this strategy is built from (spot - open). When a symbol's
-opening trade has not printed yet, the feed does not leave `open` empty -- it
-leaves it sitting at the previous close. The value is present, plausible, and
-wrong, and the strategy has no way to tell. Drive is then measured from
-yesterday's close, so ordinary overnight drift reads as opening momentum.
+What v5 adds, and what the search for more direction signal actually found
+--------------------------------------------------------------------------
+A full battery was run over four recorded sessions -- 08-06, 08-07, 08-10,
+08-11 -- with per-strike option data on the last two. Scoring separated the two
+decisions ODC makes, because a metric can be good at one and useless at the
+other:
 
-Measured on the recorded tapes:
+    MAGNITUDE  is this symbol worth trading?   AUC of |metric| on top movers
+    DIRECTION  which side?                     AUC of metric on CE-better
+                                               vs PE-better -- base-rate
+                                               invariant, which matters because
+                                               08-10 was 76-80% CE-better and
+                                               08-11 was 34-42%
 
-    2026-08-07    8 of 50 symbols never got an open distinct from prev_close
-                  in the first 300 seconds
-    2026-08-10   18 of 50 symbols
+Exactly one thing survived on both option sessions:
 
-On 2026-08-10 that is 36% of the universe trading on a fabricated baseline,
-and those symbols produced the session's worst entries:
+    ATM option relative spread, INVERTED
+        magnitude AUC   0.30 / 0.24 at +30s
+                        0.33 / 0.30 at +45s
 
-    symbol       side  gap      fwd MFE   fwd MAE
-    TMPV         PE    0.00%     +0.00%    -1.86%
-    ASIANPAINT   PE    0.00%     +0.00%    -0.55%
-    SUNPHARMA    PE    0.21%     +0.00%    -0.57%
-    MAXHEALTH    PE   -0.05%     +0.00%    -0.69%
+Tight spreads mark the symbols that move. That is also mechanically true rather
+than merely fitted: the spread is a certain cost paid on entry, so a 3% spread
+starts the trade 3% down, and it was already the cause of 7 of 8 signals being
+rejected on 2026-08-07.
 
-A forward excursion of exactly +0.00% is not a market outcome. It is what a
-symbol that is barely ticking looks like, and it is also why the damage lands
-almost entirely on the put side: with `open` pinned to the previous close,
-any drift below that close reads as a down-drive.
+NOTHING survived for direction:
 
-Pooled across the three recorded sessions before this gate:
+    O_prem_div      0.41 / 0.35 / 0.31   vs   0.65 / 0.68 / 0.82   FLIPS
+    O_ret_tilt      flips
+    O_iv_skew       flips
+    S_accel         flips
+    O_oi_tilt       scores 0.59-0.73 both days, but the OI CHANGE scores
+                    0.55/0.46, 0.51/0.36 -- useless. The per-symbol tilt
+                    correlates r=0.636 across sessions and keeps the same sign
+                    on 78% of symbols, so the level is a STATIC structural bias,
+                    not a read on today. Rejected.
 
-    CE   n=16   mean MFE +0.714%   mean MAE -0.134%   ratio 5.34
-    PE   n=14   mean MFE +0.264%   mean MAE -0.592%   ratio 0.45
+Price drive itself, which is what this strategy keys direction on, held on
+three sessions and inverted on the fourth:
 
-That asymmetry held in all three sessions, which is exactly how a signed rule
-fitted to three days would look -- so it is NOT encoded as "prefer calls".
-The mechanism above explains the asymmetry without assuming direction, and
-G0 removes the cause rather than the symptom.
+    S_drive direction accuracy   08-06 52%   08-07 64%   08-10 40%   08-11 61%
 
-Gate order
-----------
-    G0  the symbol has actually opened          (v4)
-    G1  drive in the symbol's own vol units
-    G2  participation rising against its own earlier pace
-    G3  clean path, not chop
-    veto  both premiums richening = vol repricing
+08-10 was a reverting open and every metric inverted with it. No session-level
+detector for that is proposed here, because four sessions cannot establish one
+and a fitted regime flag is the most dangerous kind of overfit.
 
-Calibration basis for G1-G3 is unchanged from v3: swept over the 2026-08-06
-open, sigma>=8, eff>=0.45, surge>=1.5. Those numbers are fitted in-sample and
-the honest out-of-sample expectation is lower. G0 is not fitted to anything --
-it is a data-integrity precondition, and it would be correct even if it cost
-performance.
+The conclusion drawn is therefore deliberately modest: direction cannot be
+improved with the evidence available, so v5 improves SELECTION and COST, and
+leaves the residual risk to the exit.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -74,9 +74,9 @@ def _sign(v: Optional[float]) -> int:
 def _epoch_seconds(ltt: Any) -> Optional[float]:
     """Feed last-trade-time -> epoch seconds.
 
-    Upstox sends milliseconds, and the state layer stores it as a string that
-    is empty until the first tick. Anything unparseable is None, never 0: a
-    zero would compare as 1970 and silently pass a staleness test.
+    Upstox sends milliseconds and the state layer stores it as a string that is
+    empty until the first tick. Anything unparseable is None, never 0: a zero
+    would compare as 1970 and silently pass the staleness test.
     """
     try:
         v = float(ltt)
@@ -96,7 +96,8 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
     """One observation scan. row["locked"] marks a symbol that passes every gate.
 
     stocks     : {sym: {ltp, open, prev_close, volume, vwap, ltt}}
-    flow       : {sym: {dv, nd, fr, ce_buy, ce_sell, pe_buy, pe_sell}}
+    flow       : {sym: {dv, nd, fr, ce_buy, ce_sell, pe_buy, pe_sell,
+                        ce_spread, pe_spread}}  spreads are RELATIVE, in %
     prem_delta : {sym: (d_ce, d_pe)} premium change per side, fresh legs only
     tracker    : mutated; holds per-symbol history
     cfg        : entry block; market_open_epoch is injected by the caller
@@ -109,6 +110,8 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
     MIN_SAMPLES = int(cfg.get("min_samples", 10))
     NEED_OPEN = bool(cfg.get("require_real_open", True))
     MO_EPOCH = float(cfg.get("market_open_epoch", 0.0) or 0.0)
+    SPREAD_MAX = cfg.get("max_option_spread_pct", 2.0)
+    SPREAD_MAX = float(SPREAD_MAX) if SPREAD_MAX is not None else None
 
     hist = tracker.setdefault("hist", {})
     path = tracker.setdefault("path", {})
@@ -124,12 +127,13 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
         if spot <= 0 or opn <= 0:
             continue
 
+        fr = flow.get(sym) or {}
+
         # ---- G0: has this symbol actually opened? -----------------------
-        # Checked before anything is accumulated, and the accumulators are
-        # left untouched while it fails: a symbol whose open is still the
-        # previous close would otherwise poison its own path length and
-        # realised-vol history with pre-open drift, and those persist after
-        # the real open arrives.
+        # Checked before anything is accumulated, and the accumulators are left
+        # untouched while it fails: a symbol whose open is still the previous
+        # close would otherwise poison its own path length and realised-vol
+        # history with pre-open drift, and those persist after the real open.
         opened, open_reason = True, None
         if NEED_OPEN:
             lt = _epoch_seconds(sd.get("ltt"))
@@ -138,9 +142,6 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
                 if lt < MO_EPOCH:
                     opened, open_reason = False, "no_opening_trade"
             elif pc > 0 and abs(opn - pc) < 1e-9:
-                # no usable ltt: fall back to the weaker test rather than
-                # trading blind. A genuine flat open is rejected too, which
-                # costs one candidate and is the right side to err on.
                 opened, open_reason = False, "open_equals_prev_close"
 
         if not opened:
@@ -148,12 +149,11 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
             out[sym] = {
                 "symbol": sym, "spot": spot, "open": opn, "ret_pct": None,
                 "eff": None, "drive_sigma": None, "surge": None,
-                "prem_div": 0.0, "dv": float((flow.get(sym) or {}).get("dv") or 0),
-                "nd": (flow.get(sym) or {}).get("nd"),
-                "vol": float(sd.get("volume", 0) or 0),
-                "uncertainty": False, "direction": 0, "streak": 0,
-                "locked": False, "reasons": [open_reason], "q_score": 0.0,
-                "opened": False,
+                "opt_spread": None, "prem_div": 0.0,
+                "dv": float(fr.get("dv") or 0), "nd": fr.get("nd"),
+                "vol": float(sd.get("volume", 0) or 0), "uncertainty": False,
+                "direction": 0, "streak": 0, "locked": False,
+                "reasons": [open_reason], "q_score": 0.0, "opened": False,
             }
             continue
 
@@ -179,22 +179,20 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
         pl = path.get(sym, 0.0)
         drive_pct = net / opn * 100.0
         eff = (abs(net) / pl) if pl > 0 else None
+        side = _sign(drive_pct)
 
         reasons: List[str] = []
 
         # ---- G1: drive in the symbol's OWN realised-vol units -----------
         # A 0.8% move is unremarkable for one name and extreme for another.
-        # Dividing by the symbol's own realised volatility since the open
-        # makes one cut fair across all 50 without any cross-sectional rank.
+        # Dividing by the symbol's own realised volatility makes one cut fair
+        # across all 50 without any cross-sectional rank.
         rr = [x for x in (rets.get(sym) or []) if x]
         drive_sigma = None
         if len(rr) >= MIN_SAMPLES:
-            # Per-tick volatility, NOT scaled by sample count. An earlier
-            # version multiplied by sqrt(n), so the denominator grew as the
-            # session went on and the gate silently loosened toward the open --
-            # it fired at +13s for that reason alone. Mean absolute tick return
-            # is a stable scale for the symbol regardless of how long we have
-            # been watching.
+            # NOT scaled by sqrt(n): an earlier version multiplied by
+            # sqrt(len(rr)), so the denominator grew as the session went on and
+            # the gate silently loosened toward the open.
             tick_vol = (sum(rr) / len(rr)) * 100.0
             if tick_vol > 0:
                 drive_sigma = drive_pct / tick_vol
@@ -219,7 +217,26 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
         elif eff < EFF_MIN:
             reasons.append("path_choppy")
 
+        # ---- G4: the option we would buy has to be tradeable ------------
+        # Relative spread on the side the drive points at. Both a selection
+        # signal (tight spreads marked the movers on both recorded option
+        # sessions, AUC 0.24-0.33 inverted) and a hard cost: this much is
+        # given up the moment the position opens.
+        opt_spread = fr.get("ce_spread") if side > 0 else fr.get("pe_spread")
+        try:
+            opt_spread = float(opt_spread) if opt_spread is not None else None
+        except (TypeError, ValueError):
+            opt_spread = None
+        if SPREAD_MAX is not None and side != 0:
+            if opt_spread is None:
+                reasons.append("no_quote")
+            elif opt_spread > SPREAD_MAX:
+                reasons.append("spread_too_wide")
+
         # ---- veto: both premiums richening is vol repricing --------------
+        # Kept as an uncertainty test, not a direction read. The SIGNED premium
+        # divergence flips between sessions (AUC 0.31 vs 0.82) and is not used
+        # anywhere in this strategy.
         d_ce, d_pe = prem_delta.get(sym, (0.0, 0.0))
         uncertainty = (d_ce > 0 and d_pe > 0)
         if uncertainty:
@@ -232,10 +249,13 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
         if passed and not locked:
             reasons.append("awaiting_persistence")
 
-        direction = _sign(drive_pct) if locked else 0
+        direction = side if locked else 0
 
-        # score is for display and slot ordering only; it gates nothing
+        # score orders locked candidates into the free slots; it gates nothing.
+        # Tighter quotes break ties, since spread is the one measured selector.
         q = abs(drive_sigma) if drive_sigma is not None else 0.0
+        if opt_spread is not None and opt_spread > 0:
+            q = q / (1.0 + opt_spread)
 
         out[sym] = {
             "symbol": sym, "spot": spot, "open": opn,
@@ -243,9 +263,10 @@ def compute_scan(stocks: Dict[str, Dict[str, Any]],
             "eff": round(eff, 3) if eff is not None else None,
             "drive_sigma": round(drive_sigma, 3) if drive_sigma is not None else None,
             "surge": round(surge, 3) if surge is not None else None,
+            "opt_spread": round(opt_spread, 3) if opt_spread is not None else None,
             "prem_div": round(d_ce - d_pe, 3),
-            "dv": float((flow.get(sym) or {}).get("dv") or 0),
-            "nd": (flow.get(sym) or {}).get("nd"),
+            "dv": float(fr.get("dv") or 0),
+            "nd": fr.get("nd"),
             "vol": float(sd.get("volume", 0) or 0),
             "uncertainty": uncertainty,
             "direction": direction,
