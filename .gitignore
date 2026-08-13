@@ -74,3 +74,11 @@ Backend/.venv/
 
 # bytecode under the force-included tests tree
 Backend/tests/**/__pycache__/
+
+# --- research pack -------------------------------------------------------
+# The recorded market data IS the deliverable in research/, so it is exempt
+# from the blanket data/ and *.csv rules above. Git cannot re-include a file
+# whose parent directory is excluded, so the directory is un-ignored first.
+# Nothing else under any other data/ becomes tracked by this.
+!research/data/
+!research/data/**
