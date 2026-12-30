@@ -9,7 +9,7 @@ A complete reference for setting up, deploying, and maintaining the Rank Momentu
 1. [System Overview](#1-system-overview)
 2. [AWS EC2 Setup](#2-aws-ec2-setup)
 3. [SSH Setup](#3-ssh-setup)
-4. [EC2 Server Setup](#4-ec2-server-setup)
+4. [EC2 Server Setup](#4-ec2-server-setup--automated-deploy)
 5. [Log Size Limits (Do This First)](#5-log-size-limits-do-this-first)
 6. [Python Environment and Dependencies](#6-python-environment-and-dependencies)
 7. [Credentials Setup](#7-credentials-setup)
@@ -37,7 +37,7 @@ A complete reference for setting up, deploying, and maintaining the Rank Momentu
 ### Folder Structure
 
 ```
-vijay_trading_setup/
+nifty50-leaderboard-engine/
 ├── Backend/
 │   ├── trading_automation_service.py   # Production entry point
 │   ├── pyrightconfig.json              # IDE import resolution
@@ -139,7 +139,7 @@ After SSHing into the instance for the first time, run the **one-command deploy 
 
 ```bash
 # Clone and deploy in one shot
-git clone https://github.com/Yokai-2510/rank_mementum_setup_vijay.git ~/trade_backend \
+git clone https://github.com/Yokai-2510/nifty50-leaderboard-engine.git ~/trade_backend \
   && bash ~/trade_backend/scripts/deploy.sh
 ```
 
@@ -243,7 +243,7 @@ Fill in the following fields:
 > The `totp_seed` is the long base32 string shown when you set up 2FA (e.g., `JBSWY3DPEHPK3PXP`). It is NOT the 6-digit code you type when logging in.
 
 Also verify `Backend/source/system_configs.json` for:
-- `gui_auth.username` and `gui_auth.password` (default: `admin` / `trading123`)
+- `gui_auth.username` (default `admin`) and the private `GUI_PASSWORD` environment variable
 - `daily_scheduler.enabled`: `true` for production
 - `quick_links.cloud_server_url`: set to `http://<EC2-IP>:8080`
 

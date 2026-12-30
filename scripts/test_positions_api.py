@@ -1,9 +1,10 @@
 """Quick debug script: polls /status and /positions, prints what the frontend sees."""
+import os
 import requests
 import json
 import sys
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://3.6.128.21:8080"
+BASE = sys.argv[1] if len(sys.argv) > 1 else os.getenv("API_HOST", "http://127.0.0.1:8080")
 
 print(f"=== Testing {BASE} ===\n")
 

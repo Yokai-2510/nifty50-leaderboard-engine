@@ -4,9 +4,9 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   schemaVersion: 1,
   updatedAt: new Date().toISOString(),
   backend: {
-    baseUrl: "http://127.0.0.1:8080",
+    baseUrl: import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8080",
     username: "admin",
-    password: "trading123",
+    password: "",
   },
   polling: {
     statusMs: 700,

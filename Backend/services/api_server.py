@@ -12,6 +12,7 @@ during early startup when state is sparse.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from datetime import datetime
@@ -251,9 +252,9 @@ def _build_app():
     def auth_login(body: dict):
         gui_auth = _state_ref.get("config", {}).get("gui_auth", {})
         stored_user = gui_auth.get("username", "admin")
-        stored_pass = gui_auth.get("password", "trading123")
+        stored_pass = os.environ.get("GUI_PASSWORD") or gui_auth.get("password")
 
-        if (body.get("username") == stored_user
+        if (stored_pass and body.get("username") == stored_user
                 and body.get("password") == stored_pass):
             return {"ok": True, "message": "Authenticated"}
         raise HTTPException(401, "Invalid credentials")

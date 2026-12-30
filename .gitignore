@@ -1,5 +1,5 @@
 # ===========================================
-# Vijay Trading Setup - .gitignore
+# Nifty 50 Leaderboard - .gitignore
 # ===========================================
 
 # Python
@@ -69,8 +69,19 @@ claude/
 .DS_Store
 Thumbs.db
 desktop.ini
-# virtualenv (never commit)
-Backend/.venv/
+# Local environments and build output
+.venv/
+node_modules/
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+Frontend/Tauri/src-tauri/target/
+
+# Local client settings and generated service state
+Frontend/CTK/**/app_config.enc
+Backend/system_status.json
+Backend/source/system_status.json
 
 # bytecode under the force-included tests tree
 Backend/tests/**/__pycache__/

@@ -1,0 +1,25 @@
+# Include only the Python service and dependency manifest.
+**
+!Backend/requirements.txt
+!Backend/trading_automation_service.py
+!Backend/brokers/**/*.py
+!Backend/modules/**/*.py
+!Backend/services/**/*.py
+
+# Keep host state out even if the source patterns are expanded later.
+.git
+**/.venv
+**/.env*
+**/__pycache__
+**/*.log
+**/logs
+**/credentials*.json
+**/*_credentials.json
+**/access_token*.json
+**/*.pem
+**/*.key
+Backend/source
+Backend/data
+research/data
+Frontend/Tauri/node_modules
+Frontend/Tauri/src-tauri/target

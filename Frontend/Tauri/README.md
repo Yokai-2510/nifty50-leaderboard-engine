@@ -1,4 +1,4 @@
-# Rank Momentum Tauri Desktop
+# Nifty 50 Leaderboard · Tauri desktop
 
 This folder contains the new desktop frontend implementation using:
 - Tauri (native shell),
@@ -19,7 +19,7 @@ This folder contains the new desktop frontend implementation using:
 
 ```bash
 cd Frontend/Tauri
-npm install
+npm ci
 ```
 
 ## Run in Development
@@ -52,10 +52,12 @@ The Tauri app stores a single desktop config file:
 - location resolved by Tauri app data directory at runtime.
 
 It contains:
-- backend URL and GUI login credentials,
+- backend URL and username,
 - polling intervals,
 - UI preferences (theme/accent/layout),
-- cached config snapshots and last status snapshot.
+- cached strategy settings and the last status snapshot.
+
+New saves omit the GUI password, system settings and broker credential cache. Clear older local storage or desktop configuration before sharing a device. Browser mode uses local storage when the Tauri API is unavailable.
 
 ## Polling and UI Safety
 

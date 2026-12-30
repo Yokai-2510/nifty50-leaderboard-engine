@@ -56,7 +56,12 @@ export async function loadAppConfigFromStorage(): Promise<StorageLoadResult> {
 }
 
 export async function saveAppConfigToStorage(config: AppConfig): Promise<string> {
-  const payload = JSON.stringify(config, null, 2);
+  // Keep passwords and broker responses out of browser and Tauri storage.
+  const payload = JSON.stringify({
+    ...config,
+    backend: { ...config.backend, password: "" },
+    cache: { ...config.cache, credentialsConfig: null, systemConfig: null },
+  }, null, 2);
   const invoke = await getInvoke();
 
   if (invoke) {

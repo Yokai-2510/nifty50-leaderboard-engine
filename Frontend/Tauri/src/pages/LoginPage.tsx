@@ -80,7 +80,7 @@ export function LoginPage({
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="trading123"
+                placeholder="Enter your password"
               />
             </div>
             <button type="submit" className="btn primary wide" disabled={busy}>

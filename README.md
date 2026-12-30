@@ -1,306 +1,132 @@
+# Nifty 50 Leaderboard Execution Platform
 
----
+[![CI](https://github.com/Yokai-2510/nifty50-leaderboard-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/Yokai-2510/nifty50-leaderboard-engine/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB)
+![FastAPI](https://img.shields.io/badge/API-FastAPI-009688)
+![React 18 and TypeScript](https://img.shields.io/badge/React_18-TypeScript-3178C6)
+![Tauri](https://img.shields.io/badge/desktop-Tauri-43606A)
+[![291 passing tests](https://img.shields.io/badge/pytest-291_passed-26734D)](Backend/tests/)
+[![MIT license](https://img.shields.io/badge/license-MIT-475569)](LICENSE)
 
-## Rank Momentum v3
+**Leaderboard Overtake + Gap** watches all 50 Nifty stocks through the Upstox WebSocket feed. When a stock displaces the #1 gainer or loser, the strategy checks the entry filters, uses the stock’s move from its previous close to choose a call or put, and selects a strike around ATM. Workers handle orders and position exits while the leaderboard keeps updating.
 
-Automated high-frequency options trading for Nifty 50 via Upstox.
+[Strategy specification](Docs/STRATEGY_SPEC.md) · [Architecture case study](Docs/ARCHITECTURE_DECISIONS.md) · [Live demo (planned)](https://nifty50-leaderboard-engine.pages.dev)
 
----
+## What counts as an overtake?
 
-## What It Is
+Suppose B moves from third to first on the gainer board. Its price is ₹99 against a ₹100 previous close. B leads the field but is still down 1%. With gap direction enabled, a qualifying entry buys a **put**. A new symbol with no prior rank cannot trigger that event.
 
-Rank Momentum v3 is a fully automated intraday options trading system for the Indian equity derivatives market. It monitors all 50 Nifty 50 stocks in real time via the Upstox WebSocket feed, detects when a stock displaces another from the #1 gainer or #1 loser position on the live leaderboard, and uses that overtake event as a momentum signal to enter ATM call or put options. Positions are managed autonomously with configurable stop-loss, target, trailing stop, time exit, and EOD square-off conditions.
+| Decision | Checked-in behavior |
+| --- | --- |
+| Rank | Use percentage change from the previous close. Require 30 valid stocks to refresh the board. |
+| Detect | Compare successive leaders on each end. Reject immediate A → B → A reversals during entry evaluation. |
+| Choose | Positive gap selects a call, negative selects a put. A neutral gap falls back to the leaderboard side. |
+| Select a contract | The overtake profile uses ITM with offset 1, two available strikes inside ATM. ATM with offset 0 selects the nearest strike. |
+| Manage | Apply position limits, price guards, stop loss, target, trailing rules, holding time and end-of-day exits. |
 
-The system runs on a Python backend deployed on AWS EC2. A Tauri desktop application (React + TypeScript) serves as the control and monitoring interface, communicating with the backend over a FastAPI REST server on port 8080.
+**Default configuration.** The [strategy file](Backend/source/strategy_configs.json) enables net-delta crossings in paper mode. The leaderboard runs, but overtake entries are off. For an isolated paper evaluation, enable `strategies.leaderboard_overtake.enabled`, disable `strategies.nd_threshold.enabled` and keep global and per-strategy modes at `paper`.
 
+The [strategy registry](Backend/modules/strategy/strategy_registry.py) also supports Bootstrap, Opening Drive Capture (ODC) and TRIAD. [Archived experiments](Backend/modules/strategy/experimental/) stay outside the active strategy paths.
 
----
+## System design
 
-## Architecture Overview
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│  Tauri Desktop App  (React + TypeScript)                    │
-│  Dashboard · Trades · Analytics · Reports · Strategy ·      │
-│  System · Credentials · Logs · Connections · Status         │
-└──────────────────────┬──────────────────────────────────────┘
-                       │  HTTP REST  :8080
-┌──────────────────────▼──────────────────────────────────────┐
-│  FastAPI Server  (api_server.py)                            │
-│  /status · /positions · /control/* · /config/* · /logs      │
-│  /scheduler/status · /analytics · /artifacts                │
-└──────────┬────────────────────┬─────────────────────────────┘
-           │                    │
-┌──────────▼──────────┐  ┌──────▼────────────────────────────┐
-│  Orchestrator       │  │  Daily Scheduler                  │
-│  13-step startup    │  │  Phase 1 @ 08:00 · Phase 2 @ 08:45│
-│  (orchestrator.py)  │  │  (daily_scheduler.py)             │
-└──────┬──────┬───────┘  └───────────────────────────────────┘
-       │      │
-  ┌────▼──┐ ┌─▼──────────────────┐ ┌─────────────────────────┐
-  │  WS   │ │  Strategy Service  │ │  Snapshot Service       │
-  │Service│ │  Leaderboard 50ms  │ │  09:09 · 09:15 · EOD    │
-  │       │ │  SignalGen  50ms   │ │                         │
-  │Upstox │ │  PositionEval 25ms │ │  Background Service     │
-  │ticks  │ └────────────────────┘ │  Capital sync · broker  │
-  └───────┘                        │  position poll          │
-                                   └─────────────────────────┘
-```
-
-**Deployment:** EC2 Ubuntu, `systemd` service (`Restart=always`). The daily scheduler runs inside the process — no external cron is needed. The backend is reachable via Elastic IP on port 8080. The AWS Security Group should restrict that port to the operator's IP.
-
----
-
-## Quick Start
-
-### Prerequisites
-
-- Python 3.10+
-- Node.js 18+ and npm (for frontend)
-- Rust toolchain (for Tauri build)
-- An Upstox developer account with API key, secret, and TOTP seed
-
-### 1. Clone
-
-```bash
-git clone <repo-url>
-cd vijay_trading_setup
+```mermaid
+flowchart TD
+    S[Scheduler] --> F[Upstox feed]
+    F --> M[Market data]
+    F --> R[Recorder]
+    M --> L[Leaderboard]
+    L --> G[Gap and gates]
+    G --> Q[Signal queue]
+    Q --> W[Workers]
+    W <--> B[Orders]
+    W --> P[Positions]
+    P --> A[FastAPI]
+    L --> A
+    A <--> U[React / Tauri]
 ```
 
-### 2. Backend dependencies
+- **Two startup phases.** The daily scheduler prepares the session at 08:00 IST and normally starts market services at 08:45. The trading gate opens at 09:15.
+- **Separate polling loops.** Ranking and signal generation sleep 50 ms between active cycles. Position evaluation sleeps 25 ms. Actual latency includes processing, queueing and broker calls.
+- **Two market views.** The engine reads the latest instrument values. A separate recorder captures frames for later analysis and counts drops when its queue fills.
 
-```bash
-cd Backend
-pip install -r requirements.txt
-playwright install chromium
+## Quick start
+
+### Offline tests
+
+Use Python 3.12. The tests run without an Upstox account.
+
+```sh
+git clone https://github.com/Yokai-2510/nifty50-leaderboard-engine.git
+cd nifty50-leaderboard-engine
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r Backend/requirements.txt
+python -m pytest -q -rs
 ```
 
-### 3. Configure credentials
+On Windows PowerShell, use `py -3.12 -m venv .venv` and `.\.venv\Scripts\Activate.ps1`. The local run passed 291 tests. The [archived integration suite](Backend/tests/experimental/test_integration_v6.py) skips 27 cases for processors outside the running engine. [Leaderboard tests](Backend/tests/test_leaderboard_strategy.py) cover ranking, displacement, reversals, gap direction and strike offsets.
 
-```bash
+### Local backend
+
+> **Keep the operator API private.** GUI login alone does not protect the credentials, trading controls or WebSocket routes. Use a separate, isolated demo with no broker secrets for public hosting. See [execution and confirmation limits](Docs/STRATEGY_SPEC.md#operator-controls-and-confirmation-limits) before interpreting local position status.
+
+From the repository root on a fresh checkout, copy the broker template once.
+
+```sh
 cp Backend/source/credentials_example.json Backend/source/credentials.json
-# Edit credentials.json — fill in Upstox API key, secret, TOTP seed
-# credentials.json is gitignored and must never be committed
 ```
 
-Review `Backend/source/system_configs.json` and `Backend/source/strategy_configs.json` and adjust settings as needed (server IP, market timing overrides, strategy parameters).
+Fill in the ignored credentials locally. The live feed and broker login are needed even for paper execution. In [system settings](Backend/source/system_configs.json), choose a writable `tick_recorder.directory` for your machine. Use an IST host for the recorder’s local clock.
 
-### 4. Run the backend
+Set `GUI_PASSWORD` in the process environment. The following Bash commands prompt without echoing it.
 
-**Production (crash-recovery + daily scheduler):**
 ```bash
+python -m playwright install chromium
+read -rsp 'Local GUI password: ' GUI_PASSWORD
+export GUI_PASSWORD
 python Backend/trading_automation_service.py
 ```
 
-**Development / single-shot (no crash recovery):**
-```bash
-python Backend/services/orchestrator.py
-```
+Check [API health](http://127.0.0.1:8080/health). The default username is `admin`. The native service uses loopback port 8080 with the supplied configuration.
 
-The service authenticates with Upstox via headless Playwright 2FA, fetches the Nifty 50 list, builds instrument maps, connects the WebSocket, and begins the trading session automatically.
+### Docker Compose alternative
 
-### 5. Run the frontend
+After preparing `Backend/source/credentials.json`, copy [the environment template](.env.example) to `.env` and set a private `GUI_PASSWORD`. Run `docker compose up --build` from the root with Docker Compose v2.
 
-```bash
+Compose mounts the credentials and two settings files read-only. On Linux, grant UID 10001 read access to these inputs. The container uses its own settings copies and a named data volume. Startup rejects live modes. Changes made through the API can still alter runtime settings. Restarting restores the host configuration.
+
+### Web dashboard and Tauri desktop
+
+Use Node.js 20 and npm in a second terminal from the repository root.
+
+```sh
 cd Frontend/Tauri
-npm install
-npm run tauri dev
+npm ci
+npm run dev
 ```
 
-The desktop app opens. Log in with the credentials set in `system_configs.json → gui_auth` (default: `admin` / `trading123`). Set the host field to `http://<EC2-IP>:8080` for a remote server, or `http://localhost:8080` for local use.
+Open [localhost:1420](http://localhost:1420). To run the desktop shell instead, stop the web dev server and run `npm run tauri dev` with the [native build prerequisites](Frontend/Tauri/README.md) installed.
 
----
+`npm run build` checks TypeScript and builds the static site in `dist/`. For Cloudflare Pages, use `Frontend/Tauri` as the root, `npm run build` as the command and `dist` as the output. Set only the public demo endpoint in `VITE_API_BASE_URL`. Vite embeds it in the client bundle.
 
-## Folder Structure
+## Dashboard Preview
 
-```
-vijay_trading_setup/
-├── Backend/
-│   ├── trading_automation_service.py   # Entry point — crash recovery + daily scheduler
-│   ├── pyrightconfig.json              # IDE import resolution (extraPaths: modules, .)
-│   ├── services/
-│   │   ├── orchestrator.py             # 13-step startup sequence
-│   │   ├── api_server.py               # FastAPI on :8080
-│   │   ├── daily_scheduler.py          # 2-phase daily lifecycle
-│   │   ├── schedule_service.py         # Market hours gating (trading_active flag)
-│   │   ├── websocket_service.py        # Upstox WebSocket IO + data processor threads
-│   │   ├── strategy_service.py         # Leaderboard + signal generator + position workers
-│   │   ├── snapshot_service.py         # Timed market snapshots (09:09, 09:15, EOD)
-│   │   └── background_service.py       # Capital sync, broker position polling
-│   ├── modules/
-│   │   ├── strategy/
-│   │   │   ├── signal_generator.py     # Overtake → entry filters → signal emission
-│   │   │   ├── entry_filters.py        # Sequential entry gate
-│   │   │   ├── direction_prediction.py # basic / post_settlement_bias
-│   │   │   ├── instrument_selection.py # ATM strike selection
-│   │   │   ├── position_evaluation.py  # Full position lifecycle (25ms monitor loop)
-│   │   │   ├── exit_condition.py       # Exit trigger evaluation (pure, no I/O)
-│   │   │   └── order_management.py     # Paper simulation / live broker API
-│   │   ├── data_management/
-│   │   │   ├── leaderboard.py          # 50ms rank cycle + overtake detection
-│   │   │   ├── instruments_manager.py  # NSE master contract + instrument maps
-│   │   │   ├── nifty_50_fetcher.py     # Fetches current Nifty 50 constituent list
-│   │   │   └── websocket_data.py       # Tick parser → SSOT market_data
-│   │   ├── snapshots/
-│   │   │   ├── pre_market_settlement.py
-│   │   │   ├── market_open_leaderboard.py
-│   │   │   └── eod_leaderboard.py
-│   │   └── utils/
-│   │       ├── premarket_checks.py     # Phase 1 preflight checks
-│   │       ├── config_loader.py
-│   │       ├── initialize_state.py
-│   │       ├── upstox_auth.py          # Playwright headless TOTP auth
-│   │       ├── session_restore.py      # Resume positions after crash/restart
-│   │       └── system_checkup.py       # Data + WS + config health checks
-│   ├── brokers/upstox/                 # Upstox v2 REST client + WebSocket client
-│   └── source/
-│       ├── system_configs.json         # 10-section system configuration
-│       ├── strategy_configs.json       # 7-section strategy configuration
-│       └── credentials.json            # NEVER committed — gitignored
-├── Frontend/
-│   ├── Tauri/                          # React + TypeScript + Tauri v1 desktop app
-│   │   ├── src/
-│   │   │   ├── pages/                  # Dashboard, Trades, Analytics, Reports,
-│   │   │   │                           # Strategy, System, Credentials, Logs,
-│   │   │   │                           # Connections, Status
-│   │   │   ├── components/             # Sidebar, StatCard, FormField, LoadingScreen
-│   │   │   └── state/                  # AppConfigContext, RuntimeContext
-│   │   └── src-tauri/                  # Rust shell, Tauri config, build config
-│   └── CTK/                            # Legacy CustomTkinter desktop app (archived)
-└── Docs/
-    ├── Strategy.md                     # Strategy design, pipeline, parameter reference
-    ├── TDD.md                          # Technical design document
-    ├── Developer_Guide.md              # Developer setup and contribution guide
-    └── User_Guide.md                   # Operator guide for the desktop GUI
-```
+Planned screenshots will show a leaderboard change and the resulting paper position.
 
----
+## Documentation index
 
-## Key Files
+| Document | Focus |
+| --- | --- |
+| [Strategy specification](Docs/STRATEGY_SPEC.md) | Overtake detection, gap rules, execution and exits |
+| [Architecture decisions](Docs/ARCHITECTURE_DECISIONS.md) | Threading, startup, recovery and deployment trade-offs |
+| [Developer guide](Docs/Developer_Guide.md) · [User guide](Docs/User_Guide.md) | Historical setup and operator workflows |
+| [Runbook](Docs/RUNBOOK.md) · [Design document](Docs/TDD.md) | Host operations and original system design |
+| [Strategy notes](Docs/Strategy.md) · [Metrics](Docs/METRICS.md) | Earlier specifications and research context |
+| [ODC](Docs/ODC.md) · [TRIAD](Docs/TRIAD.md) | Additional intraday strategy designs |
+| [GRS](Docs/GRS_STRATEGY.md) · [IFC](Docs/IFC_STRATEGY.md) | Other research designs outside the current registry |
+| [Research pack](research/README.md) | Recorded sessions and analysis scripts |
 
-| File | Purpose |
-|---|---|
-| `Backend/trading_automation_service.py` | Production entry point. Wraps the orchestrator in a crash-recovery loop and runs the daily scheduler. |
-| `Backend/services/orchestrator.py` | 13-step startup: state init → config load → auth → Nifty 50 fetch → instrument maps → session restore → schedule service → WebSocket → system checkup → strategy / snapshot / background services → keep-alive loop. |
-| `Backend/services/api_server.py` | FastAPI server on `:8080`. All REST endpoints consumed by the frontend. Handles auth, status, positions, config read/write, control actions, logs, and artifacts. |
-| `Backend/source/system_configs.json` | System-level settings: broker API limits, auth timing, market calendar, data logging, snapshot schedule, API server, daily scheduler. |
-| `Backend/source/strategy_configs.json` | Strategy settings: trading mode, leaderboard, entry filters, direction prediction, instrument selection, exit conditions, position sizing. |
-| `Backend/source/credentials.json` | Upstox API key, secret, TOTP seed. **Never committed.** |
+For current behavior, start with the strategy specification and architecture decisions. Review the [EC2 deployment script](scripts/deploy.sh) before use. It disables unattended OS updates and changes host-wide logging. Its systemd unit reads an optional private `.env` file in the installation directory.
 
----
-
-## Daily Scheduler (2-Phase System)
-
-The backend manages its own daily lifecycle. No external cron or systemd timer is required.
-
-| Phase | Default Time | Actions |
-|---|---|---|
-| Phase 1 | 08:00 IST | Upstox auth, fetch Nifty 50 list, build instrument maps, preflight connectivity checks |
-| Phase 2 | 08:45 IST (market open − 30 min) | Start full trading session (skips all Phase 1 fetches) |
-
-If Phase 1 fails, trading is blocked for the day and the reason is stored in `state["system"]["preflight_result"]`. With `auto_continue_daily=true`, the scheduler resets automatically for the next trading day. Set `use_manual_timings=true` to override both times for testing.
-
-Scheduler phase is tracked in `state["system"]["scheduler_phase"]`:
-
-```
-IDLE → PHASE_1 → PHASE_1_DONE → PHASE_2 → STOPPED
-                      └→ PHASE_1_FAIL (no trading today)
-```
-
-Relevant API endpoints:
-
-| Endpoint                      | Description                                         |
-| ----------------------------- | --------------------------------------------------- |
-| `GET /scheduler/status`       | Current phase, preflight result, auto_continue flag |
-| `POST /control/start_day`     | Manually trigger Phase 1                            |
-| `POST /control/auto_continue` | Toggle auto_continue_daily                          |
-
----
-
-## Thread Model
-
-| Thread | Cycle | Purpose |
-|---|---|---|
-| WS_IO | event-driven | Receive Upstox WebSocket ticks |
-| WS_DataProcessor | event-driven | Parse ticks → SSOT `market_data` |
-| Leaderboard | 50 ms | Rank 50 stocks, detect overtakes |
-| SignalGenerator | 50 ms | Evaluate overtakes, emit signals |
-| PositionEval-0..N | 25 ms | Per-position exit monitoring (one thread per open position) |
-| SnapshotService | scheduled | Timed CSV snapshots (09:09, 09:15, EOD, live leaderboard 1 s) |
-| BackgroundService | 1–10 s | Capital sync, broker position poll (live mode), system_status.json write |
-| APIServer | event-driven | FastAPI HTTP on :8080 |
-
----
-
-## REST API (Selected Endpoints)
-
-| Method | Path | Description |
-|---|---|---|
-| `POST` | `/auth/login` | GUI authentication |
-| `GET` | `/health` | Liveness check |
-| `GET` | `/status` | Full system status (phase, services, PnL summary) |
-| `GET` | `/positions/active` | Live open positions |
-| `GET` | `/positions/closed` | Closed positions for the session |
-| `GET` | `/config/strategy` | Read strategy_configs.json |
-| `POST` | `/config/strategy` | Write strategy_configs.json |
-| `GET` | `/config/system` | Read system_configs.json |
-| `POST` | `/config/system` | Write system_configs.json |
-| `POST` | `/control/start` | Start trading session |
-| `POST` | `/control/stop` | Stop trading session |
-| `POST` | `/control/kill_switch` | Emergency close all positions + stop |
-| `POST` | `/control/exit_position/{id}` | Manually close one position |
-| `GET` | `/scheduler/status` | Scheduler phase, preflight result, auto_continue flag |
-| `POST` | `/control/start_day` | Manually trigger Phase 1 |
-| `GET` | `/logs` | Structured log tail |
-| `GET` | `/artifacts/list` | List generated session artifacts (CSV, XLSX) |
-
----
-
-## Configuration Quick Reference
-
-### system_configs.json (10 sections)
-
-| Section | Key settings |
-|---|---|
-| `broker` | API rate limits, request timeouts |
-| `auth` | Token reset time (03:30), headless Playwright args |
-| `market` | Market open/close, Upstox calendar API integration, instrument fetch config, WebSocket settings |
-| `data` | Log level, rotation (10 MB), retention (7 days), clear-on-startup rules |
-| `snapshots` | 4 timed triggers (08:55, 09:09, 09:15, 15:30) + live leaderboard (1 s) |
-| `services` | Resume-on-restart, close-positions-on-startup, broker sync interval |
-| `api_server` | Host `0.0.0.0`, port `8080`, CORS, state broadcast interval |
-| `gui_auth` | Frontend login `username` / `password` |
-| `daily_scheduler` | Phase 1 time, Phase 2 offset, auto_continue, manual timing overrides |
-| `quick_links` | Upstox URL, user guide path, cloud server URL |
-
-### strategy_configs.json (7 sections)
-
-| Section | Key settings |
-|---|---|
-| `trading_mode` | `paper` or `live`; controls whether real orders are placed |
-| `leaderboard` | Circuit limit filter (±20%), suspended stock filter |
-| `entry_filters` | Bootstrap orders, change % threshold, discard overtakes (pair flip / cooldown), premium range |
-| `direction_prediction` | Mode (`basic` or `post_settlement_bias`), conflict gate, `allow_neutral`, smoothing |
-| `instrument_selection` | Strike offset, strike reference (ATM/ITM/OTM), entry/exit slippage buffer % |
-| `exit_conditions` | Stop loss, target, trailing target, trailing stop, time exit, EOD square-off |
-| `positions` | Max concurrent positions, lot size, monitor interval (25 ms), max per symbol, broker sync |
-
----
-
-## Security Notes
-
-- `Backend/source/credentials.json` is listed in `.gitignore` and must never be committed to version control.
-- The AWS Security Group should restrict port 8080 to the operator's IP address only.
-- GUI auth credentials are stored in `system_configs.json → gui_auth`. Change the defaults (`admin` / `trading123`) before deploying to production.
-- `trading_mode.mode` is `"paper"` by default — no real orders are placed until this is explicitly changed to `"live"`.
-
----
-
-## Documentation
-
-| Document | Path |
-|---|---|
-| Strategy design, pipeline, and parameter reference | `Docs/Strategy.md` |
-| Technical design document | `Docs/TDD.md` |
-| Developer guide | `Docs/Developer_Guide.md` |
-| Operator / user guide | `Docs/User_Guide.md` |
+[MIT License](LICENSE) · Copyright 2026 Eshaan Sharma

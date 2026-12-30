@@ -1,4 +1,4 @@
-"""Functional test for ODC v2 against a synthetic market open.
+"""Functional test for ODC v5 against a synthetic market open.
 
 Five archetypes across 50 symbols:
   DRIVER  strong clean one-directional drive, rising volume, CE demand
@@ -10,10 +10,10 @@ Five archetypes across 50 symbols:
 A correct implementation locks DRIVER and DOWNER, and rejects the rest.
 """
 import random
+from pathlib import Path
 import sys
 
-sys.path.insert(0, "/home/ubuntu/trade_backend/Backend")
-sys.path.insert(0, "/home/ubuntu/trade_backend/Backend/modules")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules"))
 
 from strategy import odc  # noqa: E402
 
@@ -25,10 +25,7 @@ SYMS = {"S%02d" % i: KINDS[i] for i in range(len(KINDS))}
 
 OPEN = 1000.0
 tracker = {}
-CFG = {"entry_pctile": 0.80, "participation_pctile": 0.50,
-       "efficiency_pctile": 0.40, "min_agree_frac": 0.66,
-       "fast_window_scans": 3, "slow_window_scans": 10,
-       "require_multiscale": True}
+CFG = {"market_open_epoch": 1786419900}
 
 N = 40
 vol = {s: 100000.0 for s in SYMS}
@@ -59,7 +56,7 @@ for k in range(N):
             px = OPEN * (1 + random.gauss(0, 0.0006))
             dv, dceb, dpes = 2000, 100, 100
 
-        vol[s] += max(dv, 100)
+        vol[s] += max(dv, 100) * (2 if kind in ("DRIVER", "DOWNER") and k >= 30 else 1)
         if SYMS[s] == "DRIVER":
             ce_b[s] += dceb; pe_s[s] += dpes; ce_s[s] += 100; pe_b[s] += 80
         elif SYMS[s] == "DOWNER":
@@ -67,10 +64,12 @@ for k in range(N):
         else:
             ce_b[s] += dceb; ce_s[s] += dceb; pe_b[s] += dpes; pe_s[s] += dpes
 
-        stocks[s] = {"ltp": px, "open": OPEN, "prev_close": OPEN, "volume": vol[s]}
+        stocks[s] = {"ltp": px, "open": OPEN, "prev_close": OPEN, "volume": vol[s],
+                     "ltt": CFG["market_open_epoch"] + k}
         flow[s] = {"dv": 1.0, "nd": 1.0, "fr": 1.0,
                    "ce_buy": ce_b[s], "ce_sell": ce_s[s],
-                   "pe_buy": pe_b[s], "pe_sell": pe_s[s]}
+                   "pe_buy": pe_b[s], "pe_sell": pe_s[s],
+                   "ce_spread": 0.5, "pe_spread": 0.5}
         # premium divergence tracks the drive, richer for the demanded side
         drift = (px - OPEN) / OPEN * 100.0
         # CE richens / PE cheapens with an up-drive; mirrored for a down-drive.
@@ -80,31 +79,9 @@ for k in range(N):
 
     scan = odc.compute_scan(stocks, flow, prem, tracker, 3, CFG)
 
-print("admitted families:", scan[list(scan)[0]]["admitted"] if scan else "none")
-print()
-agg = {}
-for s, kind in SYMS.items():
-    r = scan.get(s) or {}
-    a = agg.setdefault(kind, {"n": 0, "locked": 0, "ce": 0, "pe": 0, "reasons": {}})
-    a["n"] += 1
-    if r.get("locked"):
-        a["locked"] += 1
-        a["ce" if r["direction"] > 0 else "pe"] += 1
-    for x in (r.get("reasons") or []):
-        a["reasons"][x] = a["reasons"].get(x, 0) + 1
-
-print("%-8s %4s %7s %4s %4s  reasons" % ("kind", "n", "locked", "CE", "PE"))
-for kind in ("DRIVER", "DOWNER", "FADER", "CHOPPY", "QUIET"):
-    a = agg[kind]
-    print("%-8s %4d %7d %4d %4d  %s"
-          % (kind, a["n"], a["locked"], a["ce"], a["pe"], a["reasons"]))
-
-print()
-print("locked, by q_score:")
-lk = sorted((r for r in scan.values() if r["locked"]), key=lambda r: -r["q_score"])
-for r in lk:
-    print("   %-6s %-7s dir=%+d q=%.3f comp=%+.3f agree=%.2f cov=%.2f ret=%+.2f%% streak=%d"
-          % (r["symbol"], SYMS[r["symbol"]], r["direction"], r["q_score"],
-             r["composite"], r["agree"], r["coverage"], r["ret_pct"], r["streak"]))
-if not lk:
-    print("   NONE")
+assert set(scan) == set(SYMS)
+for symbol, kind in SYMS.items():
+    row = scan[symbol]
+    expected = {"DRIVER": 1, "DOWNER": -1}.get(kind, 0)
+    assert row["locked"] == bool(expected), (symbol, kind, row)
+    assert row["direction"] == expected, (symbol, kind, row)

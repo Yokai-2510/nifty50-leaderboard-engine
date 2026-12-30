@@ -225,7 +225,7 @@ export function ControlsPage({ status, activeCount, onControl }: ControlsPagePro
           <input
             type="text"
             value={newIp}
-            placeholder={ipState.publicIp ? `New primary IP (this server: ${ipState.publicIp})` : "New primary IP (e.g. 13.235.100.86)"}
+            placeholder={ipState.publicIp ? `New primary IP (this server: ${ipState.publicIp})` : "New primary IP (e.g. 203.0.113.42)"}
             onChange={(e) => setNewIp(e.target.value)}
             style={{ minWidth: 300 }}
           />

@@ -356,7 +356,7 @@ Backend/data/{YYYY-MM-DD}/strategies/default/
 
 ## 8. Operational constraints
 
-- **`13.235.100.86` is the registered Upstox static IP.** Do not stop/start the
+- **Keep the registered Upstox static IP fixed (example `203.0.113.42`).** Do not stop/start the
   instance — the IP would change and require re-registration. Restart the
   process only.
 - **Never restart the engine while the market is open** unless the change is

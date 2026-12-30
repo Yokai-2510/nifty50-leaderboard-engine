@@ -7,7 +7,7 @@
 # pip install, Playwright, credentials, systemd, log limits, cron.
 #
 # Usage (fresh server):
-#   curl -sL https://raw.githubusercontent.com/Yokai-2510/rank_mementum_setup_vijay/main/scripts/deploy.sh | bash
+#   curl -sL https://raw.githubusercontent.com/Yokai-2510/nifty50-leaderboard-engine/main/scripts/deploy.sh | bash
 #
 # Usage (existing server — redeploy/update):
 #   cd ~/trade_backend && bash scripts/deploy.sh
@@ -30,7 +30,7 @@
 set -euo pipefail
 
 # ── Config ────────────────────────────────────────────────────────────
-REPO_URL="git@github.com:Yokai-2510/rank_mementum_setup_vijay.git"
+REPO_URL="git@github.com:Yokai-2510/nifty50-leaderboard-engine.git"
 INSTALL_DIR="$HOME/trade_backend"
 SERVICE_NAME="rankmomentum"
 VENV_DIR="$INSTALL_DIR/Backend/.venv"
@@ -119,12 +119,10 @@ fi
 # Activate and install
 source "$VENV_DIR/bin/activate"
 
-# Find requirements.txt (check Backend/ first, then Docs/)
+# Install the backend dependency manifest
 REQ_FILE=""
 if [[ -f "$BACKEND_DIR/requirements.txt" ]]; then
     REQ_FILE="$BACKEND_DIR/requirements.txt"
-elif [[ -f "$INSTALL_DIR/Docs/requirements.txt" ]]; then
-    REQ_FILE="$INSTALL_DIR/Docs/requirements.txt"
 fi
 
 if [[ -n "$REQ_FILE" ]]; then
@@ -279,6 +277,7 @@ After=network.target
 Type=simple
 User=$USER
 WorkingDirectory=$INSTALL_DIR
+EnvironmentFile=-$INSTALL_DIR/.env
 ExecStart=$VENV_DIR/bin/python $BACKEND_DIR/trading_automation_service.py
 Restart=always
 RestartSec=5
@@ -369,6 +368,6 @@ echo "  View logs:     sudo journalctl -fu $SERVICE_NAME"
 echo "  Restart:       sudo systemctl restart $SERVICE_NAME"
 echo "  Stop:          sudo systemctl stop $SERVICE_NAME"
 echo ""
-echo "  The bot starts in SETUP mode — add credentials via the"
-echo "  frontend Credentials page and click 'Connect Upstox'."
+echo "  Set GUI_PASSWORD in $INSTALL_DIR/.env (chmod 600) and restart."
+echo "  Keep the API private. Use localhost or a private tunnel for setup."
 echo ""

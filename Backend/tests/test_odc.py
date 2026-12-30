@@ -1,55 +1,25 @@
-"""Unit tests for odc.compute_scan — the ODC (S6) lock logic.
+"""ODC v5 uses each symbol's own drive, participation and spread.
 
-ODC fires inside the first seconds after 09:15 and gets exactly one chance
-per day, so its gate logic cannot be debugged live: a misfire costs the whole
-window until tomorrow. These tests pin the behaviour that live observation
-cannot practically check, including three defects found during development:
-
-  * efficiency exceeding 1.0 when the path skipped the open->first-tick leg
-  * the early-lock deadlock (all-monotonic field => eff z collapses to 0)
-  * the both-sides-rising uncertainty veto
-
-Run:  python -m unittest discover -s Backend/tests
+The earlier cross-sectional ranks, flow votes and gap_fade fields were
+retired. Feed successive observations so a real lock has to pass warm-up.
 """
-
-import importlib.util
-import os
 import unittest
 
-_ODC = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                    os.pardir, "modules", "strategy", "odc.py")
-_spec = importlib.util.spec_from_file_location("odc", os.path.normpath(_ODC))
-odc = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(odc)
+import pytest
+
+from strategy import odc
 
 
-# ── helpers ──────────────────────────────────────────────────────────────
-
-def field(leader_ltp=102.0, leader_dv=5000.0, leader_ce=10.0, leader_pe=-5.0,
-          n_others=4):
-    """A universe with one obvious leader and n_others quiet names.
-
-    The quiet names exist to give the cross-sectional z-scores something to
-    rank against — ODC has no fixed thresholds, so a leader is only a leader
-    relative to a field.
-    """
-    stocks = {"LEAD": {"ltp": leader_ltp, "open": 100.0}}
-    flow = {"LEAD": {"dv": leader_dv}}
-    prem = {"LEAD": (leader_ce, leader_pe)}
-    for i in range(n_others):
-        s = "Q%d" % i
-        stocks[s] = {"ltp": 100.1, "open": 100.0}
-        flow[s] = {"dv": 100.0}
-        prem[s] = (0.5, 0.2)
-    return stocks, flow, prem
+def field(leader_ltp=102.0):
+    return ({"LEAD": {"ltp": leader_ltp, "open": 100.0}},
+            {"LEAD": {"ce_spread": 0.5, "pe_spread": 0.5}},
+            {"LEAD": (1.0, -1.0)})
 
 
-def scan(stocks, flow, prem, tracker=None, min_confirm=1):
+def scan(stocks, flow, prem, tracker=None):
     tracker = {} if tracker is None else tracker
-    return odc.compute_scan(stocks, flow, prem, tracker, min_confirm), tracker
+    return odc.compute_scan(stocks, flow, prem, tracker, 1), tracker
 
-
-# ── efficiency ───────────────────────────────────────────────────────────
 
 class TestEfficiency(unittest.TestCase):
 
@@ -58,7 +28,7 @@ class TestEfficiency(unittest.TestCase):
 
         Seeding from the first tick left the open->first-tick leg out of the
         denominator while it stayed in the numerator, so efficiency could
-        exceed 1.0 — a nonsense ratio that also flattered the eff z-score.
+        exceed 1.0.
         """
         stocks, flow, prem = field()
         tracker = {}
@@ -72,8 +42,8 @@ class TestEfficiency(unittest.TestCase):
     def test_first_scan_has_a_path(self):
         """A straight drive from the open is perfectly efficient on scan 1.
 
-        If the path were empty on the first scan, eff would be 0.0 and every
-        lock would be delayed by a scan for no reason.
+        If the path were empty on the first scan, eff would be 0.0 even though the
+        spot has already moved from its open.
         """
         stocks, flow, prem = field(leader_ltp=102.0)
         rows, _ = scan(stocks, flow, prem)
@@ -97,226 +67,106 @@ class TestEfficiency(unittest.TestCase):
         self.assertGreater(rows_s["LEAD"]["eff"], rows_z["LEAD"]["eff"])
 
 
-# ── the early-lock deadlock ──────────────────────────────────────────────
-
-class TestEarlyLockDeadlock(unittest.TestCase):
-
-    def test_uniform_efficiency_field_still_locks(self):
-        """Regression: eff gate is >= 0, not > 0.
-
-        In the first scans nearly every stock is still monotonic (too few
-        ticks to zigzag), so efficiency ties near 1.0 across the field and its
-        z-score collapses to exactly 0 for everyone. A strict `> 0` there read
-        "carries no information yet" as "disqualified" and blocked every early
-        lock — precisely the trades ODC exists to take.
-        """
-        stocks, flow, prem = field()
-        rows, _ = scan(stocks, flow, prem, min_confirm=1)
-        self.assertEqual(rows["LEAD"]["eff_z"], 0.0,
-                         "test premise: the field should be tied on efficiency")
-        self.assertTrue(rows["LEAD"]["locked"],
-                        "a tied-efficiency field must not block the lock")
-
-    def test_quiet_names_do_not_lock(self):
-        """The gate still discriminates: only the leader qualifies."""
-        stocks, flow, prem = field()
-        rows, _ = scan(stocks, flow, prem, min_confirm=1)
-        for sym in rows:
-            if sym != "LEAD":
-                self.assertFalse(rows[sym]["locked"], "%s should not lock" % sym)
+def observe(tracker, i, *, sign=1, volume=0, premium=(1, -1), confirm=1,
+            dv=100, prev_close=99, spread=0.5, cfg=None):
+    stock = {"ltp": 100 + sign * i / 10, "open": 100, "prev_close": prev_close,
+             "volume": volume}
+    flow = {"dv": dv, "ce_spread": spread, "pe_spread": spread}
+    return odc.compute_scan({"A": stock}, {"A": flow}, {"A": premium},
+                            tracker, confirm, cfg)["A"]
 
 
-# ── direction: three-vote unanimity ──────────────────────────────────────
-
-class TestDirection(unittest.TestCase):
-
-    def test_unanimous_bullish(self):
-        rows, _ = scan(*field(leader_ltp=102.0, leader_dv=5000.0,
-                              leader_ce=10.0, leader_pe=-5.0))
-        r = rows["LEAD"]
-        self.assertEqual(r["votes"], (1, 1, 1))
-        self.assertEqual(r["direction"], 1)
-        self.assertTrue(r["locked"])
-
-    def test_unanimous_bearish(self):
-        rows, _ = scan(*field(leader_ltp=98.0, leader_dv=-5000.0,
-                              leader_ce=-5.0, leader_pe=10.0))
-        r = rows["LEAD"]
-        self.assertEqual(r["votes"], (-1, -1, -1))
-        self.assertEqual(r["direction"], -1)
-        self.assertTrue(r["locked"])
-
-    def test_flow_disagreeing_blocks_direction(self):
-        """Spot up + premium up but flow selling => no direction, no lock."""
-        rows, _ = scan(*field(leader_ltp=102.0, leader_dv=-5000.0,
-                              leader_ce=10.0, leader_pe=-5.0))
-        r = rows["LEAD"]
-        self.assertEqual(r["votes"], (1, 1, -1))
-        self.assertEqual(r["direction"], 0)
-        self.assertFalse(r["locked"])
-
-    def test_premium_disagreeing_blocks_direction(self):
-        rows, _ = scan(*field(leader_ltp=102.0, leader_dv=5000.0,
-                              leader_ce=-10.0, leader_pe=5.0))
-        r = rows["LEAD"]
-        self.assertEqual(r["direction"], 0)
-        self.assertFalse(r["locked"])
-
-    def test_flat_spot_gives_no_direction(self):
-        """A zero vote is not agreement — unanimity requires a real sign."""
-        rows, _ = scan(*field(leader_ltp=100.0, leader_dv=5000.0))
-        self.assertEqual(rows["LEAD"]["direction"], 0)
-        self.assertFalse(rows["LEAD"]["locked"])
-
-    def test_uncertainty_veto_blocks_lock(self):
-        """CE and PE premiums BOTH rising = uncertainty repricing, not a
-        directional drive, even when all three votes agree."""
-        rows, _ = scan(*field(leader_ltp=102.0, leader_dv=5000.0,
-                              leader_ce=10.0, leader_pe=5.0))
-        r = rows["LEAD"]
-        self.assertEqual(r["direction"], 1, "votes still agree")
-        self.assertTrue(r["uncertainty"])
-        self.assertFalse(r["locked"], "uncertainty must veto the lock")
+def drive(**kwargs):
+    tracker = {}
+    return [observe(tracker, i, **kwargs) for i in range(1, 13)]
 
 
-# ── persistence ──────────────────────────────────────────────────────────
-
-class TestPersistence(unittest.TestCase):
-
-    def test_lock_requires_consecutive_confirming_scans(self):
-        stocks, flow, prem = field()
-        tracker = {}
-        for i in (1, 2):
-            rows, tracker = scan(stocks, flow, prem, tracker, min_confirm=3)
-            self.assertEqual(rows["LEAD"]["streak"], i)
-            self.assertFalse(rows["LEAD"]["locked"], "locked early at scan %d" % i)
-        rows, tracker = scan(stocks, flow, prem, tracker, min_confirm=3)
-        self.assertEqual(rows["LEAD"]["streak"], 3)
-        self.assertTrue(rows["LEAD"]["locked"])
-
-    def test_streak_resets_on_a_disqualifying_scan(self):
-        """Persistence must be CONSECUTIVE — a flicker restarts the count."""
-        stocks, flow, prem = field()
-        tracker = {}
-        rows, tracker = scan(stocks, flow, prem, tracker, min_confirm=3)
-        self.assertEqual(rows["LEAD"]["streak"], 1)
-
-        flow["LEAD"]["dv"] = -5000.0                      # votes now disagree
-        rows, tracker = scan(stocks, flow, prem, tracker, min_confirm=3)
-        self.assertEqual(rows["LEAD"]["streak"], 0)
-
-        flow["LEAD"]["dv"] = 5000.0                       # agreement returns
-        rows, tracker = scan(stocks, flow, prem, tracker, min_confirm=3)
-        self.assertEqual(rows["LEAD"]["streak"], 1, "streak must restart, not resume")
-        self.assertFalse(rows["LEAD"]["locked"])
+def test_no_lock_before_ten_nonzero_steps():
+    rows = drive()
+    assert all("warming_up" in r["reasons"] and not r["locked"] for r in rows[:9])
+    assert rows[9]["locked"] and rows[9]["eff"] == 1
 
 
-# ── degenerate inputs ────────────────────────────────────────────────────
-
-class TestDegenerateInputs(unittest.TestCase):
-
-    def test_non_positive_ltp_is_skipped(self):
-        stocks, flow, prem = field()
-        stocks["DEAD"] = {"ltp": 0.0, "open": 100.0}
-        flow["DEAD"] = {"dv": 0.0}
-        prem["DEAD"] = (0.0, 0.0)
-        rows, _ = scan(stocks, flow, prem)
-        self.assertNotIn("DEAD", rows, "a zero-LTP feed row must not be ranked")
-
-    def test_universe_too_small_for_zscores_locks_nothing(self):
-        """Under 3 names there is no cross-section: the z-scores return 0
-        and the leadership sets stay empty, so nothing can lock."""
-        stocks = {"A": {"ltp": 102.0, "open": 100.0},
-                  "B": {"ltp": 100.1, "open": 100.0}}
-        flow = {"A": {"dv": 5000.0}, "B": {"dv": 100.0}}
-        prem = {"A": (10.0, -5.0), "B": (0.5, 0.2)}
-        rows, _ = scan(stocks, flow, prem)
-        self.assertFalse(any(r["locked"] for r in rows.values()))
-
-    def test_missing_open_falls_back_to_spot(self):
-        """No open => net displacement is 0 => no spot vote => no lock.
-        Must not divide by zero."""
-        stocks, flow, prem = field()
-        stocks["LEAD"] = {"ltp": 102.0, "open": 0.0}
-        rows, _ = scan(stocks, flow, prem)
-        r = rows["LEAD"]
-        self.assertEqual(r["open"], 102.0)
-        self.assertEqual(r["direction"], 0)
-        self.assertFalse(r["locked"])
-
-    def test_missing_flow_and_premium_rows_are_tolerated(self):
-        """The feeds are independent; a symbol can be missing from either."""
-        stocks, _, _ = field()
-        rows, _ = scan(stocks, {}, {})
-        self.assertIn("LEAD", rows)
-        self.assertFalse(any(r["locked"] for r in rows.values()))
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("dv", [-5000, 5000])
+def test_drive_sets_direction_independently_of_flow(sign, dv):
+    r = drive(sign=sign, dv=dv)[-1]
+    assert r["direction"] == sign and r["locked"]
 
 
-# ── v2 gates: leadership, gap alignment veto, volume commitment ──────────
-
-class TestLeadershipGate(unittest.TestCase):
-
-    def test_above_average_but_not_leader_does_not_lock(self):
-        """v2's core: the lock must BE the field's top-decile leader on both
-        axes. A second mover with a positive z but a lower rank was lockable
-        under the old above-the-field gates and must not be now."""
-        stocks, flow, prem = field()              # LEAD: ret 2.0%, dv 5000
-        stocks["RUNNER"] = {"ltp": 101.2, "open": 100.0}   # ret 1.2% — z > 0
-        flow["RUNNER"] = {"dv": 3000.0}                    # strong, not top
-        prem["RUNNER"] = (8.0, -4.0)                       # unanimous bull
-        rows, _ = scan(stocks, flow, prem)
-        self.assertTrue(rows["LEAD"]["locked"], "the leader still locks")
-        r = rows["RUNNER"]
-        self.assertEqual(r["direction"], 1, "votes are unanimous")
-        self.assertGreater(r["ret_z"], 0, "premise: RUNNER is above average")
-        self.assertFalse(r["locked"], "above-average is not leadership")
+@pytest.mark.parametrize("prev_close", [None, 0, 99, 103])
+def test_gap_does_not_override_drive(prev_close):
+    assert drive(prev_close=prev_close)[-1]["direction"] == 1
 
 
-# ── v2 gates: gap alignment veto + volume commitment ─────────────────────
-
-class TestGapVetoAndVolume(unittest.TestCase):
-
-    def test_dip_then_rip_against_the_gap_still_locks(self):
-        """Gap alignment is REPORTED, never a veto: a stock that gaps down
-        and then rips upward is among the strongest drives of the day. The
-        three live votes already require the rip to be real."""
-        stocks, flow, prem = field()
-        stocks["LEAD"]["prev_close"] = 103.0   # gapped DOWN, driving UP
-        rows, _ = scan(stocks, flow, prem)
-        self.assertTrue(rows["LEAD"]["gap_fade"], "the fade is flagged...")
-        self.assertTrue(rows["LEAD"]["locked"], "...but never blocks")
-
-    def test_aligned_gap_locks(self):
-        stocks, flow, prem = field()
-        stocks["LEAD"]["prev_close"] = 99.0    # gapped UP, driving UP
-        rows, _ = scan(stocks, flow, prem)
-        self.assertFalse(rows["LEAD"]["gap_fade"])
-        self.assertTrue(rows["LEAD"]["locked"])
-
-    def test_unknown_prev_close_reports_no_gap(self):
-        """Unknown is unknown — a missing prev_close reports as no-gap."""
-        rows, _ = scan(*field())
-        self.assertFalse(rows["LEAD"]["gap_fade"])
-        self.assertTrue(rows["LEAD"]["locked"])
-
-    def test_low_volume_leader_fails_the_commitment_gate(self):
-        """Price/flow leadership without traded volume behind it is not a
-        committed drive — the volume gate rejects it."""
-        stocks, flow, prem = field()
-        stocks["LEAD"]["volume"] = 100.0
-        for s in stocks:
-            if s != "LEAD":
-                stocks[s]["volume"] = 10000.0
-        rows, _ = scan(stocks, flow, prem)
-        self.assertFalse(rows["LEAD"]["locked"])
-
-    def test_volume_gate_skipped_when_feed_has_no_volume(self):
-        """No volume anywhere in the feed = the gate is unavailable, not
-        failed — it must degrade gracefully."""
-        rows, _ = scan(*field())
-        self.assertIsNone(rows["LEAD"]["leader_vol"])
-        self.assertTrue(rows["LEAD"]["locked"])
+def test_uncertainty_veto_overrides_an_otherwise_valid_drive():
+    r = drive(premium=(10, 5))[-1]
+    assert r["uncertainty"] and r["reasons"] == ["vol_repricing"]
+    assert r["direction"] == 0 and not r["locked"]
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+def test_flat_spot_never_warms_up():
+    r = drive(sign=0)[-1]
+    assert "no_path" in r["reasons"] and "warming_up" in r["reasons"]
+    assert not r["locked"] and r["direction"] == 0
+
+
+def test_lock_requires_consecutive_confirming_scans():
+    rows = drive(confirm=3)[-3:]
+    assert [r["streak"] for r in rows] == [1, 2, 3]
+    assert [r["locked"] for r in rows] == [False, False, True]
+
+
+def test_bad_spread_resets_the_streak():
+    tracker = {}
+    for i in range(1, 11):
+        row = observe(tracker, i, confirm=3)
+    assert row["streak"] == 1
+    assert observe(tracker, 11, spread=2.01, confirm=3)["streak"] == 0
+    retry = observe(tracker, 12, spread=2, confirm=3)
+    assert retry["streak"] == 1 and not retry["locked"]
+
+
+@pytest.mark.parametrize("ltp", [-1, 0])
+def test_non_positive_ltp_is_skipped(ltp):
+    assert scan(*field(ltp))[0] == {}
+
+
+def test_missing_open_falls_back_to_spot():
+    stocks, flow, prem = field()
+    stocks["LEAD"]["open"] = 0
+    row = scan(stocks, flow, prem)[0]["LEAD"]
+    assert row["open"] == 102 and row["direction"] == 0 and not row["locked"]
+
+
+def test_missing_flow_and_premiums_do_not_supply_a_quote():
+    row = scan(field()[0], {}, {})[0]["LEAD"]
+    assert "no_quote" in row["reasons"] and not row["locked"]
+
+
+@pytest.mark.parametrize("recent, locked", [(100, False), (150, True), (200, True)])
+def test_volume_gate_compares_two_windows_of_the_same_symbol(recent, locked):
+    tracker = {}
+    for i in range(1, 22):
+        volume = min(i, 11) * 100 + max(0, i - 11) * recent
+        row = observe(tracker, i, volume=volume)
+    assert row["surge"] == recent / 100
+    assert row["locked"] is locked
+    assert ("volume_not_surging" in row["reasons"]) is (not locked)
+
+
+def test_unavailable_volume_does_not_block_a_clean_drive():
+    row = drive(volume=0)[-1]
+    assert row["surge"] is None and row["locked"]
+
+
+def test_quiet_and_trending_names_are_evaluated_independently():
+    tracker = {}
+    for i in range(1, 13):
+        stocks = {name: {"ltp": price, "open": 100}
+                  for name, price in [("FAST", 100 + i), ("SLOW", 100 + i / 10),
+                                      ("QUIET", 100.0)]}
+        flow = {name: {"ce_spread": 1} for name in stocks}
+        rows = odc.compute_scan(stocks, flow, {}, tracker, 1)
+    assert rows["FAST"]["locked"] and rows["SLOW"]["locked"]
+    assert not rows["QUIET"]["locked"]

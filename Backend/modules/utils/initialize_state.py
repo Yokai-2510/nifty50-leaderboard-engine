@@ -69,7 +69,7 @@ def initialize_state() -> Dict[str, Any]:
         "config": {},
 
         "system": {
-            "app_id":             f"VijayTrading_{int(time.time())}",
+            "app_id":             f"NiftyLeaderboard_{int(time.time())}",
             "session_date":       datetime.now(_IST).strftime("%Y-%m-%d"),
             "session_started_at": 0.0,
             "is_running":         False,

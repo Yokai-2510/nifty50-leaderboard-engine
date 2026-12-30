@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Vijay Trading System — Control Panel
+Nifty 50 Leaderboard — Control Panel
 Standalone GUI. Run independently: python gui.py
 No dependency on main.py or the trading engine.
 """

@@ -66,6 +66,6 @@ ss -ltnp | grep 8080
 ## Never during market hours
 
 - restart the service
-- stop/start the EC2 instance (13.235.100.86 is the registered Upstox static IP)
+- stop/start the EC2 instance (use the registered Upstox static IP in place of the example 203.0.113.42)
 - analyse a tape on the box (1.9 GB RAM; loading 718,100 x 73 once triggered
   the OOM killer mid-session)

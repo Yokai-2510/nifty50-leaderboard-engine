@@ -1,8 +1,7 @@
 """Invariants on the live config and the order/fill chain.
 
 Deliberately scoped to EXECUTION, not to any strategy's signal parameters. The
-live TRIAD/ODC signal logic is the 2026-07-24 version and its tunables live in
-their own blocks; assertions about a particular generation's knobs belong with
+live strategies have version-specific tunables in their own blocks; assertions about a particular generation's knobs belong with
 that generation (see tests/experimental/). What is asserted here holds no matter
 which strategy version is wired in.
 
@@ -69,8 +68,17 @@ class TestLiveConfigMatchesTheRegistry(unittest.TestCase):
             seed = registry._seed_block(sid, self.cfg)
             live = self.cfg["strategies"][sid]
             for section in ("entry", "exit"):
-                self.assertEqual(sorted(live.get(section, {})),
-                                 sorted(seed.get(section, {})),
+                expected = set(seed.get(section, {}))
+                if (sid, section) == ("odc", "entry"):
+                    # v5 consumes two settings beyond the base registry schema.
+                    # Require both settings and their docs. Other drift still fails.
+                    expected.update({"require_real_open", "max_option_spread_pct",
+                                     "_doc_g0", "_doc_g4"})
+                    self.assertIsInstance(live[section]["require_real_open"], bool)
+                    spread = live[section]["max_option_spread_pct"]
+                    if spread is not None:
+                        self.assertGreater(spread, 0)
+                self.assertEqual(set(live.get(section, {})), expected,
                                  "%s.%s drifted from the registry" % (sid, section))
 
     def test_every_expected_exit_condition_section_exists(self):

@@ -50,11 +50,12 @@ export function SwitchField({ label, desc, keyPath, config, onPatch }: BaseProps
 /* ── Text / Number Input ──────────────────────────────────────── */
 interface InputProps extends BaseProps {
   type?: "text" | "number";
+  step?: string | number;
   width?: string;
   placeholder?: string;
   suffix?: string;
 }
-export function InputField({ label, desc, keyPath, config, onPatch, type = "text", width, placeholder, suffix }: InputProps) {
+export function InputField({ label, desc, keyPath, config, onPatch, type = "text", step, width, placeholder, suffix }: InputProps) {
   const raw = getNestedValue(config, keyPath);
   const prevRef = useRef(String(raw ?? ""));
   const localRef = useRef(String(raw ?? ""));
@@ -86,6 +87,7 @@ export function InputField({ label, desc, keyPath, config, onPatch, type = "text
         {suffix && <span className="text-xs text-muted">{suffix}</span>}
         <input
           type={type}
+          step={step}
           className={width === "sm" ? "input-sm" : width === "lg" ? "input-lg" : "input-md"}
           defaultValue={configStr}
           key={configStr}

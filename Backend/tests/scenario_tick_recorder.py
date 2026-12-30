@@ -8,7 +8,7 @@ import sys
 import importlib.util
 import queue
 
-MOD = sys.argv[1] if len(sys.argv) > 1 else "src/tick_recorder.py"
+MOD = sys.argv[1]
 spec = importlib.util.spec_from_file_location("tr", MOD)
 tr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tr)

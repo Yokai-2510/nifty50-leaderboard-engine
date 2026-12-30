@@ -1,0 +1,63 @@
+services:
+  backend:
+    build: .
+    init: true
+    environment:
+      GUI_PASSWORD: "${GUI_PASSWORD:?Set GUI_PASSWORD in the root .env file}"
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ./Backend/source/credentials.json
+        target: /app/Backend/source/credentials.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./Backend/source/system_configs.json
+        target: /inputs/system_configs.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./Backend/source/strategy_configs.json
+        target: /inputs/strategy_configs.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - sessions:/app/Backend/data
+
+    # Keep host settings untouched. The service migrates and edits its own copies.
+    command:
+      - python
+      - -c
+      - |
+        import json, os, sys
+        from pathlib import Path
+
+        def read(name):
+            return json.loads((Path("/inputs") / name).read_text(encoding="utf-8-sig"))
+
+        system = read("system_configs.json")
+        strategy = read("strategy_configs.json")
+        for block in [strategy, *strategy.get("strategies", {}).values()]:
+            if block.get("trading_mode", {}).get("mode", "paper").lower() != "paper":
+                sys.exit("Set global and per-strategy trading modes to paper before starting Compose")
+
+        system["api_server"].update(enabled=True, host="0.0.0.0", port=8080, cors_origins=[
+            "http://localhost:1420", "http://127.0.0.1:1420",
+            "tauri://localhost", "https://tauri.localhost",
+        ])
+        system["tick_recorder"]["directory"] = "/app/Backend/data/tape"
+        Path("source/system_configs.json").write_text(json.dumps(system), encoding="utf-8")
+        Path("source/strategy_configs.json").write_text(json.dumps(strategy), encoding="utf-8")
+        os.execl(sys.executable, sys.executable, "trading_automation_service.py")
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+volumes:
+  sessions:

@@ -4,27 +4,25 @@ the files it writes.
 The thread only starts in phase 2 (08:30), so without this the first proof it
 works would arrive at the open. This drives the whole path -- start, snapshot
 trigger, queue drain, tick window, meta counters -- against a fake state in
-/tmp.
+a fresh test directory.
 """
 import csv
 import glob
 import importlib.util
 import os
-import shutil
 import sys
 import threading
 import time
 from datetime import datetime, timedelta
 
 MOD = sys.argv[1]
-OUT = "/tmp/rec_e2e"
+OUT = sys.argv[2]
 
 spec = importlib.util.spec_from_file_location("tr", MOD)
 tr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tr)
 
-shutil.rmtree(OUT, ignore_errors=True)
-os.makedirs(OUT, exist_ok=True)
+os.makedirs(OUT, exist_ok=False)
 
 now = datetime.now()
 snap_at = (now + timedelta(seconds=3)).strftime("%H:%M:%S")

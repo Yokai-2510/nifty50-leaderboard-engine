@@ -80,11 +80,11 @@ npm run tauri dev
 
 ### 2.3 Change Default Credentials Before First Use
 
-The default login is `admin / trading123`. **Change this before deploying to production.**
+The default user is `admin`. Set `GUI_PASSWORD` in the service environment. Keep the API on a private network.
 
 1. SSH into the EC2 server
-2. Edit `Backend/source/system_configs.json`
-3. Find the `gui_auth` section and update `username` and `password`
+2. Set the username in `Backend/source/system_configs.json` under `gui_auth`
+3. Set the password in a private service environment file outside Git
 4. Restart the backend:
    ```bash
    sudo systemctl restart rankmomentum
@@ -100,7 +100,7 @@ When the app opens, you are presented with the login screen.
 |-------|-------------|---------|
 | Host | Backend URL including port | `http://203.0.113.42:8080` |
 | Username | Set in `system_configs.json → gui_auth` | `admin` |
-| Password | Set in `system_configs.json → gui_auth` | `trading123` |
+| Password | Set `GUI_PASSWORD` on the server | None |
 
 - **For EC2 deployment**: Host is `http://<your-EC2-elastic-IP>:8080`
 - **For local testing**: Host is `http://localhost:8080`
@@ -645,7 +645,7 @@ Before going live with real money, confirm every item in this checklist:
 
 | Item | How to Verify |
 |------|---------------|
-| Default password changed | Try logging in with old `admin / trading123` — it should fail |
+| GUI password configured | Verify that an incorrect password fails |
 | Port 8080 restricted to your IP | AWS Console → Security Group → Inbound Rules — no `0.0.0.0/0` on port 8080 |
 | Trading mode is `paper` initially | Strategy page → `trading_mode.mode` shows `paper` |
 | `credentials.json` not in Git history | Run: `git log --all --full-history -- Backend/source/credentials.json` (should be empty) |

@@ -156,17 +156,20 @@
   },
   "api_server": {
     "enabled": true,
-    "host": "0.0.0.0",
+    "host": "127.0.0.1",
     "port": 8080,
     "instance_id": "local",
     "cors_origins": [
-      "*"
+      "http://localhost:1420",
+      "http://127.0.0.1:1420",
+      "tauri://localhost",
+      "https://tauri.localhost"
     ],
     "state_broadcast_interval_seconds": 3
   },
   "gui_auth": {
     "username": "admin",
-    "password": "trading123"
+    "password": ""
   },
   "daily_scheduler": {
     "enabled": true,

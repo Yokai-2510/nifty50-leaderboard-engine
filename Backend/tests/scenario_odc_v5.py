@@ -7,7 +7,7 @@ and turning it off must restore v4 behaviour exactly.
 import sys
 import importlib.util
 
-MOD = sys.argv[1] if len(sys.argv) > 1 else "src/odc_v5.py"
+MOD = sys.argv[1]
 spec = importlib.util.spec_from_file_location("odc", MOD)
 odc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(odc)
